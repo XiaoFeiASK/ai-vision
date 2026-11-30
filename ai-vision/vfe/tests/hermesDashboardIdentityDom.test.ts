@@ -103,6 +103,7 @@ function renderEntry({
     },
     "@/agents/registry/capabilities": {
       resolveCapabilities: () => ({ supportsDashboard: true }),
+      isServiceIdentity: () => false,
     },
     "@/lib/timeFilter": {
       getPresetTimeWindow: () => ({

@@ -457,6 +457,18 @@
     "sectionNavigation": "Dashboard sections"
   },
   "metrics": {
+    "powerContextServer": {
+      "title": "PowerContext Server service view",
+      "description": "This identity represents the whole PowerContext Server, not a single Agent turn. It summarizes memory calls reported by the Server; open Memory observability and Traces for the detailed chain and content.",
+      "openMemory": "Open Memory observability",
+      "openTrace": "Open Traces",
+      "error": "Couldn’t load memory calls. Check the data plane and retry.",
+      "retry": "Retry",
+      "empty": "No PowerContext Server calls recorded in this time range.",
+      "emptyHelp": "This means no calls were recorded; it does not prove tracing is off. Check the Server tracing configuration, export window, and sampling.",
+      "servers": "Servers",
+      "serverCalls": "{{calls}} calls · {{errors}} failed"
+    },
     "dashboardCost": {
       "label": "Model costs",
       "empty": "No model calls recorded in this time range",
@@ -553,6 +565,7 @@
     "allAgents": "All Agents",
     "ecosystem": "Agent Framework",
     "thirdParty": "Third Party",
+    "service": "Shared services",
     "noAgent": "No Agent"
   },
   "hint": {
@@ -2665,6 +2678,8 @@
     "pluginDescription": "Install the collection plugin on the machine running the Agent to send task data to the current AI Vision space",
     "builtInGroup": "Agent Framework",
     "thirdPartyGroup": "Agent applications",
+    "serviceGroup": "Shared services",
+    "serviceGroupHint": "Observability identities for shared services, not Agent runtimes. Select one to open its service view.",
     "connection": {
       "title": "Connection details",
       "dialogTitle": "{{name}} · Connection details",
@@ -3598,6 +3613,11 @@
       },
       "serverList": "Memory Providers",
       "searchPlaceholder": "Search memory providers",
+      "scope": {
+        "agent": "Current Agent",
+        "space": "Whole space",
+        "spaceHint": "Aggregates memory calls from every Agent and shared service identity in this space. Each call keeps its original source; ownership is unchanged."
+      },
       "overview": {
         "servers": "Memory Providers",
         "serversHelp": "Distinct memory providers observed in this space, plus imported memory providers with no calls in the selected scope. This is not a live availability count.",

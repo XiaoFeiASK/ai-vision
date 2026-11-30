@@ -458,6 +458,18 @@
     "sectionNavigation": "看板章节导航"
   },
   "metrics": {
+    "powerContextServer": {
+      "title": "PowerContext Server 服务视图",
+      "description": "该身份代表整个 PowerContext Server，而不是单个 Agent 轮次。这里汇总 Server 上报的记忆调用；详细调用链和内容请查看记忆观测与轨迹。",
+      "openMemory": "查看记忆观测",
+      "openTrace": "查看轨迹",
+      "error": "记忆调用读取失败，请检查数据平面后重试。",
+      "retry": "重试",
+      "empty": "当前时间范围内没有记录到 PowerContext Server 调用。",
+      "emptyHelp": "这表示没有调用记录，不等同于追踪已关闭；请检查 Server 的 tracing 配置、上报窗口和采样设置。",
+      "servers": "Server 列表",
+      "serverCalls": "{{calls}} 次调用 · {{errors}} 次失败"
+    },
     "dashboardCost": {
       "label": "模型费用",
       "empty": "所选时段内没有模型调用记录",
@@ -554,6 +566,7 @@
     "allAgents": "全部 Agent",
     "ecosystem": "Agent 开发框架",
     "thirdParty": "第三方",
+    "service": "共享服务",
     "noAgent": "暂无 Agent"
   },
   "hint": {
@@ -2665,6 +2678,8 @@
     "pluginDescription": "在 Agent 所在机器安装采集插件，任务数据上报到当前 AI Vision 空间",
     "builtInGroup": "Agent 开发框架",
     "thirdPartyGroup": "Agent 应用接入",
+    "serviceGroup": "共享服务",
+    "serviceGroupHint": "用于观测共享服务本身，不是 Agent 运行时；选择后查看服务视图。",
     "connection": {
       "title": "接入信息",
       "dialogTitle": "{{name}} · 接入信息",
@@ -3595,6 +3610,11 @@
       },
       "serverList": "记忆引擎",
       "searchPlaceholder": "搜索记忆引擎",
+      "scope": {
+        "agent": "当前 Agent",
+        "space": "整个空间",
+        "spaceHint": "汇总该空间内所有 Agent 与共享服务身份的记忆调用；来源仍按 Agent 标注，不改变调用归属。"
+      },
       "overview": {
         "servers": "记忆引擎",
         "serversHelp": "当前空间中已识别的记忆引擎，加上已导入记忆配置但在筛选范围内无调用的引擎，按名称去重；不代表实时在线数量。",

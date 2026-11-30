@@ -15,6 +15,18 @@ export interface AgentCapabilities {
   traceDisabledTip?: string
 }
 
+/**
+ * A service identity is an OTLP credential for a shared service (for example
+ * a memory server), not an Agent runtime that produces turns. It is shown in
+ * the selector so its data can be viewed, but it is grouped separately from
+ * Agent products in the market and fleet views.
+ */
+export function isServiceIdentity(
+  capabilities: Record<string, unknown> | null | undefined
+): boolean {
+  return capabilities?.service_identity === true
+}
+
 export function resolveCapabilities(
   agentProduct: string,
   agentTypes: AgentType[],

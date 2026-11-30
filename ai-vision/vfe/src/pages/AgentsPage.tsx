@@ -74,6 +74,7 @@ import {
 import { cn } from "@/lib/utils"
 import { resolveAgentDisplayName } from "@/agents/lib/agent-display"
 import { buildAgentDashboardUrl } from "@/agents/lib/agentDashboardRoute"
+import { isServiceIdentity } from "@/agents/registry/capabilities"
 import {
   detectPlatform,
   isConfigGuideV2,
@@ -294,17 +295,26 @@ function AgentFleetContent({
     const category = agentTypeByProductOrName.get(agentProduct)?.category
     return category === "BUILT_IN" || category === "BUILTIN" || !category
   }
+  const isService = (agentProduct: string) =>
+    isServiceIdentity(agentTypeByProductOrName.get(agentProduct)?.capabilities)
 
+  const serviceFleet = allFleetAgents.filter((agent) =>
+    isService(agent.agent_product)
+  )
   const builtInFleet = allFleetAgents.filter(
     (agent) =>
+      !isService(agent.agent_product) &&
       isBuiltIn(agent.agent_product) &&
       !getIntegrationProjectIdentity(agent, agentTypes)
   )
-  const integrationFleet = allFleetAgents.filter((agent) =>
-    getIntegrationProjectIdentity(agent, agentTypes)
+  const integrationFleet = allFleetAgents.filter(
+    (agent) =>
+      !isService(agent.agent_product) &&
+      getIntegrationProjectIdentity(agent, agentTypes)
   )
   const customFleet = allFleetAgents.filter(
     (agent) =>
+      !isService(agent.agent_product) &&
       !isBuiltIn(agent.agent_product) &&
       !getIntegrationProjectIdentity(agent, agentTypes)
   )
@@ -447,6 +457,7 @@ function AgentFleetContent({
   return (
     <>
       <div className="space-y-8">
+        {renderGroup(t("agentAccess.serviceGroup"), serviceFleet, true)}
         {renderGroup(t("langfuseOnboarding.fleetGroupTitle"), integrationFleet)}
         {renderGroup(t("agentAccess.builtInGroup"), builtInFleet)}
         {renderGroup(t("agentAccess.thirdPartyGroup"), customFleet, true)}
@@ -521,6 +532,7 @@ function AgentMarketContent({
     integrations,
     builtInAgents,
     pluginAgents: customAgents,
+    serviceAgents,
   } = getAgentMarketGroups(agentTypes)
   const builtInThemes = getCardThemes(
     builtInAgents.map((agentType) => agentType.agent_product)
@@ -777,6 +789,27 @@ function AgentMarketContent({
 
   return (
     <div data-product-guide="agent-market" className="space-y-8">
+      {serviceAgents.length > 0 && (
+        <div className="space-y-3">
+          <div>
+            <h3 className="text-sm font-medium text-foreground">
+              {t("agentAccess.serviceGroup")}
+            </h3>
+            <p className="text-xs text-muted-foreground">
+              {t("agentAccess.serviceGroupHint")}
+            </p>
+          </div>
+          <div className={CARD_GRID}>
+            {serviceAgents.map((agentType, index) =>
+              renderMarketCard(agentType, {
+                background: getMarketTheme(agentType.agent_product, index)
+                  .gradientCss,
+              })
+            )}
+          </div>
+        </div>
+      )}
+
       {integrations.length > 0 && (
         <div className="space-y-3">
           <h3 className="text-sm font-medium text-foreground">

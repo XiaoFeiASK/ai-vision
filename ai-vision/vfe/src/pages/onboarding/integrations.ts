@@ -29,6 +29,7 @@ type CatalogEntry = {
   display_scope?: string | null
   sort_order?: number
   config_guide?: unknown
+  capabilities?: Record<string, unknown> | null
 }
 
 export type AgentIntegration = IntegrationMetadata & {
@@ -156,10 +157,15 @@ export function getAgentMarketGroups<T extends CatalogEntry>(agentTypes: T[]) {
   const integrations: AgentIntegration[] = []
   const builtInAgents: T[] = []
   const pluginAgents: T[] = []
+  const serviceAgents: T[] = []
   const visibleTypes = agentTypes
     .filter((entry) => entry.display_scope !== "HIDDEN")
     .sort((left, right) => (left.sort_order ?? 0) - (right.sort_order ?? 0))
   for (const entry of visibleTypes) {
+    if (entry.capabilities?.service_identity === true) {
+      serviceAgents.push(entry)
+      continue
+    }
     const integration = getAgentIntegration(entry)
     if (integration) {
       integrations.push(integration)
@@ -188,7 +194,7 @@ export function getAgentMarketGroups<T extends CatalogEntry>(agentTypes: T[]) {
       }
     }
   }
-  return { integrations, builtInAgents, pluginAgents }
+  return { integrations, builtInAgents, pluginAgents, serviceAgents }
 }
 
 export function getIntegrationProjectIdentity(

@@ -21,5 +21,5 @@ export {
   resolveDashboardRuntime,
 } from "./dashboardRuntime"
 
-export { resolveCapabilities } from "./capabilities"
+export { isServiceIdentity, resolveCapabilities } from "./capabilities"
 export type { AgentCapabilities } from "./capabilities"

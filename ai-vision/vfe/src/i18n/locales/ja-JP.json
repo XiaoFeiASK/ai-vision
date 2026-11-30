@@ -440,6 +440,18 @@
     "sectionNavigation": "ダッシュボードのセクション"
   },
   "metrics": {
+    "powerContextServer": {
+      "title": "PowerContext Server サービスビュー",
+      "description": "この ID は単一の Agent ターンではなく、PowerContext Server 全体を表します。Server が報告したメモリ呼び出しを集計します。詳細な呼び出しチェーンと内容はメモリ観測とトレースで確認してください。",
+      "openMemory": "メモリ観測を開く",
+      "openTrace": "トレースを開く",
+      "error": "メモリ呼び出しを読み込めませんでした。データプレーンを確認して再試行してください。",
+      "retry": "再試行",
+      "empty": "この期間に PowerContext Server の呼び出しは記録されていません。",
+      "emptyHelp": "呼び出し記録がないことを示すだけで、トレースが無効とは限りません。Server の tracing 設定、エクスポート期間、サンプリングを確認してください。",
+      "servers": "Server 一覧",
+      "serverCalls": "{{calls}} 回 · 失敗 {{errors}} 回"
+    },
     "dashboardCost": {
       "label": "モデル費用",
       "empty": "この期間に記録されたモデル呼び出しはありません",
@@ -536,6 +548,7 @@
     "allAgents": "すべてのエージェント",
     "ecosystem": "エージェント開発フレームワーク",
     "thirdParty": "サードパーティー",
+    "service": "共有サービス",
     "noAgent": "エージェントがありません"
   },
   "hint": {
@@ -2632,6 +2645,8 @@
     "pluginDescription": "エージェントが動作するマシンに収集プラグインをインストールすると、タスクのデータが現在の AI Vision スペースに送信されます",
     "builtInGroup": "エージェント開発フレームワーク",
     "thirdPartyGroup": "Agent アプリの接続",
+    "serviceGroup": "共有サービス",
+    "serviceGroupHint": "共有サービス自体を観測するための ID で、Agent ランタイムではありません。選択するとサービスビューを表示します。",
     "connection": {
       "title": "接続情報",
       "dialogTitle": "{{name}} · 接続情報",
@@ -3598,6 +3613,11 @@
       },
       "serverList": "メモリプロバイダー",
       "searchPlaceholder": "メモリプロバイダーを検索",
+      "scope": {
+        "agent": "現在の Agent",
+        "space": "スペース全体",
+        "spaceHint": "このスペース内のすべての Agent と共有サービス ID のメモリ呼び出しを集計します。呼び出しの帰属は変更されず、元の Agent ごとに表示されます。"
+      },
       "overview": {
         "servers": "メモリプロバイダー",
         "serversHelp": "このスペースで識別されたメモリプロバイダーと、選択範囲で呼び出しがないインポート済みプロバイダーを名前で重複除去して数えます。現在の稼働数ではありません。",

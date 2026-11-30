@@ -40,7 +40,10 @@ import {
   resolveDashboardRuntime,
   resolveRuntimeType,
 } from "@/agents/registry"
-import { resolveCapabilities } from "@/agents/registry/capabilities"
+import {
+  isServiceIdentity,
+  resolveCapabilities,
+} from "@/agents/registry/capabilities"
 import type { QueryTimeRange, TraceQueryTimeRange } from "@/agents/types"
 import { getPresetTimeWindow } from "@/lib/timeFilter"
 import {
@@ -340,6 +343,13 @@ export function DashboardEntry({
   // --- State: unsupported agent ---
   const capabilities = resolveCapabilities(rawAgentProduct, agentTypes)
   const agentDisplayLabel = resolveAgentDisplayName(rawAgentProduct, agentTypes)
+  const serviceIdentity = isServiceIdentity(
+    agentTypes.find(
+      (agentType) =>
+        agentType.agent_product === rawAgentProduct ||
+        agentType.agent_name === rawAgentProduct
+    )?.capabilities
+  )
 
   if (!DashboardComponent || !capabilities.supportsDashboard) {
     return (
@@ -396,6 +406,7 @@ export function DashboardEntry({
               {supportsSourceToggle && <SourceSystemToggleHeader />}
               {dashboardContext === deferredDashboardContext &&
                 deferredDashboardContext.agentUuid &&
+                !serviceIdentity &&
                 currentSpace?.permissions?.includes("model_pricing.read") && (
                   <DashboardCost
                     spaceId={deferredDashboardContext.spaceId}

@@ -1,0 +1,887 @@
+#!/usr/bin/env python3
+"""Prove one real PowerContext Server stream reaches AI Vision.
+
+This is a live acceptance probe, not a synthetic OTLP canary. It creates an
+isolated Scope and one atomic memory, sends exactly one prepare_context and one
+capture_content_source through the real Server, then checks the Memory API and
+the same Trace chain. Run it against a quiet, dedicated Server identity so the
+two-call assertion is meaningful.
+
+The default target is 1.6.0. Pass --expected-version 1.5.0 for the regression
+baseline; 1.5.x does not emit powercontext.scope.id, so the probe verifies the
+isolated marker and parent chain instead of that attribute.
+
+Credentials are read from options or environment variables and never printed.
+Memory content and raw query text are not written to the summary.
+"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import json
+import math
+import os
+import secrets
+import sys
+import time
+from datetime import datetime, timedelta, timezone
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlencode, urlsplit
+from urllib.request import Request, urlopen
+
+AGENT_PRODUCT = "powercontext-server"
+DEFAULT_VERSION = "1.6.0"
+DEFAULT_MEMORY_INDEX_WAIT = 2.0
+OPERATIONS = ("prepare_context", "capture_content_source")
+LAYER_RANK = {"dependency": 0, "transport": 1, "application": 2}
+
+
+class AcceptanceError(AssertionError):
+    """A live acceptance failure safe to report without secrets."""
+
+
+def _json_body(value):
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode()
+
+
+class HttpTransport:
+    """Small stdlib transport so callers can inject an authenticated session."""
+
+    def __init__(self, timeout=30):
+        self.timeout = timeout
+
+    def __call__(self, method, url, *, json_body=None, headers=None):
+        data = None if json_body is None else _json_body(json_body)
+        request = Request(
+            url,
+            data=data,
+            method=method,
+            headers={"Content-Type": "application/json", **(headers or {})},
+        )
+        try:
+            with urlopen(request, timeout=self.timeout) as response:
+                status, body = response.status, response.read()
+        except HTTPError as error:
+            status, body = error.code, error.read()
+        except (URLError, TimeoutError, OSError) as error:
+            path = urlsplit(url).path
+            raise AcceptanceError(
+                f"{method} {path} could not reach the service"
+            ) from error
+        try:
+            payload = json.loads(body.decode("utf-8")) if body else {}
+        except (UnicodeDecodeError, ValueError) as error:
+            path = urlsplit(url).path
+            raise AcceptanceError(f"{method} {path} returned non-JSON") from error
+        return status, payload
+
+
+def _attributes(span):
+    attributes = span.get("attributes") or {}
+    if isinstance(attributes, str):
+        try:
+            attributes = json.loads(attributes)
+        except ValueError:
+            attributes = {}
+    result = dict(attributes) if isinstance(attributes, dict) else {}
+    result.update(
+        {
+            key[len("attributes.") :]: value
+            for key, value in span.items()
+            if key.startswith("attributes.")
+        }
+    )
+    return result
+
+
+def _span_id(span):
+    return str(span.get("span_id") or span.get("spanId") or span.get("id") or "")
+
+
+def _parent_id(span):
+    value = (
+        span.get("parent_span_id")
+        or span.get("parentSpanId")
+        or span.get("parentObservationId")
+    )
+    if value is None or set(str(value)) == {"0"}:
+        return None
+    return str(value)
+
+
+def _trace_id(span):
+    return str(span.get("trace_id") or span.get("traceId") or "")
+
+
+def _operation(span):
+    return str(_attributes(span).get("powercontext.operation.name") or "")
+
+
+def _unit(span):
+    return str(_attributes(span).get("powercontext.operation.unit") or "")
+
+
+def _scope_name(span):
+    return str(_attributes(span).get("aivision.otlp.scope.name") or "")
+
+
+def _scope_id(span):
+    return str(_attributes(span).get("powercontext.scope.id") or "")
+
+
+def _outcome(span):
+    return str(_attributes(span).get("powercontext.operation.outcome") or "")
+
+
+def _attribute_int(span, key):
+    value = _attributes(span).get(key)
+    if type(value) is int:
+        return value
+    if isinstance(value, str):
+        try:
+            return int(value)
+        except ValueError:
+            return None
+    return None
+
+
+def _iso(moment):
+    return moment.astimezone(timezone.utc).isoformat().replace(  # noqa: UP017
+        "+00:00", "Z"
+    )
+
+
+def _call_error(payload):
+    code = payload.get("code") if isinstance(payload, dict) else None
+    return f", API {code}" if type(code) is int else ""
+
+
+class PowerContextServerAcceptance:
+    def __init__(
+        self,
+        request,
+        *,
+        ai_vision_url,
+        powercontext_url,
+        space_id,
+        agent_uuid,
+        space_key="",
+        session_cookie="",
+        powercontext_token="",
+        signoz_version="",
+        expected_version=DEFAULT_VERSION,
+        skip_public_trace=False,
+        memory_index_wait=DEFAULT_MEMORY_INDEX_WAIT,
+        timeout=120,
+        poll_interval=2,
+        sleep=time.sleep,
+        monotonic=time.monotonic,
+        now=lambda: datetime.now(timezone.utc),  # noqa: UP017
+    ):
+        self.request = request
+        self.ai_vision_url = ai_vision_url.rstrip("/")
+        self.powercontext_url = powercontext_url.rstrip("/")
+        self.space_id = space_id
+        self.agent_uuid = agent_uuid
+        self.space_key = space_key
+        self.session_cookie = session_cookie
+        self.powercontext_token = powercontext_token
+        self.signoz_version = signoz_version
+        self.expected_version = expected_version
+        self.skip_public_trace = skip_public_trace
+        self.memory_index_wait = memory_index_wait
+        self.timeout = timeout
+        self.poll_interval = poll_interval
+        self.sleep = sleep
+        self.monotonic = monotonic
+        self.now = now
+
+    def _call(
+        self,
+        method,
+        url,
+        *,
+        json_body=None,
+        headers=None,
+        expected,
+        label,
+        unsupported_message=None,
+    ):
+        status, payload = self.request(
+            method, url, json_body=json_body, headers=headers
+        )
+        if status not in expected:
+            code = payload.get("code") if isinstance(payload, dict) else None
+            if code == 3011 and unsupported_message:
+                raise AcceptanceError(f"{unsupported_message} (API 3011)")
+            raise AcceptanceError(
+                f"{label} failed (HTTP {status}{_call_error(payload)})"
+            )
+        if not isinstance(payload, dict):
+            raise AcceptanceError(f"{label} returned a non-object JSON payload")
+        return payload
+
+    def _powercontext_headers(self):
+        if not self.powercontext_token:
+            return {}
+        return {"Authorization": f"Bearer {self.powercontext_token}"}
+
+    def _ai_vision_headers(self):
+        if not self.session_cookie:
+            return {}
+        return {"Cookie": self.session_cookie}
+
+    def _public_headers(self):
+        raw = f"{self.agent_uuid}:{self.space_key}".encode()
+        return {"Authorization": "Basic " + base64.b64encode(raw).decode()}
+
+    def check_ai_vision(self):
+        payload = self._call(
+            "GET",
+            self.ai_vision_url + "/api/v1/version",
+            expected={200},
+            label="AI Vision version",
+        )
+        data = payload.get("data") or {}
+        backend = data.get("backend") if isinstance(data, dict) else None
+        expected = data.get("expected") if isinstance(data, dict) else None
+        if not isinstance(backend, dict):
+            raise AcceptanceError(
+                "AI Vision version did not return backend build metadata"
+            )
+        return {
+            "backend": backend,
+            "expected": expected if isinstance(expected, dict) else None,
+        }
+
+    def check_server(self):
+        readiness = self._call(
+            "GET",
+            self.powercontext_url + "/health/ready",
+            headers=self._powercontext_headers(),
+            expected={200},
+            label="PowerContext readiness",
+        )
+        if readiness.get("status") != "ready":
+            raise AcceptanceError("PowerContext readiness is not ready")
+
+        info = self._call(
+            "GET",
+            self.powercontext_url + "/v1/server-info",
+            headers=self._powercontext_headers(),
+            expected={200},
+            label="PowerContext server-info",
+        )
+        actual = str(info.get("package_version") or "")
+        if info.get("product") != "powercontext":
+            raise AcceptanceError("server-info did not identify a PowerContext Server")
+        if actual != self.expected_version:
+            raise AcceptanceError(
+                f"PowerContext package version is {actual or 'missing'}; "
+                f"expected {self.expected_version}"
+            )
+        return info
+
+    def create_scope(self):
+        marker = secrets.token_hex(16)
+        payload = self._call(
+            "POST",
+            self.powercontext_url + "/v1/scopes",
+            json_body={
+                "title": f"AI Vision acceptance {marker}",
+                "summary": "Isolated PowerContext Server acceptance Scope.",
+                "idempotency_key": f"aivision-acceptance-{marker}",
+            },
+            headers=self._powercontext_headers(),
+            expected={201},
+            label="PowerContext Scope creation",
+        )
+        scope_id = str(payload.get("scope_id") or "")
+        if not scope_id:
+            raise AcceptanceError("Scope creation did not return scope_id")
+        return scope_id, marker
+
+    def seed_memory(self, scope_id, marker):
+        payload = self._call(
+            "POST",
+            self.powercontext_url + f"/v1/scopes/{scope_id}/artifacts",
+            json_body={
+                "family": "atomic-memory",
+                "content": {
+                    "kind": "fact",
+                    "text": f"AI Vision acceptance marker {marker}",
+                },
+            },
+            headers=self._powercontext_headers(),
+            expected={201},
+            label="PowerContext memory write",
+        )
+        if payload.get("family") != "atomic-memory":
+            raise AcceptanceError("memory write did not store atomic-memory")
+        artifact_id = str(payload.get("artifact_id") or "")
+        if not artifact_id:
+            raise AcceptanceError("memory write did not return artifact_id")
+        return artifact_id
+
+    def prepare_context(self, scope_id, marker):
+        payload = self._call(
+            "POST",
+            self.powercontext_url + "/v1/context/prepare",
+            json_body={
+                "scope_id": scope_id,
+                "query": f"AI Vision acceptance marker {marker}",
+                "max_bytes": 8000,
+                "assembly": {"sections": [{"family": "memory", "limit": 1}]},
+            },
+            headers=self._powercontext_headers(),
+            expected={200},
+            label="PowerContext prepare_context",
+        )
+        content = payload.get("content")
+        if payload.get("status") != "ready":
+            raise AcceptanceError(
+                "prepare_context did not return ready context; "
+                "check the isolated memory, FTS/hybrid recall and data plane"
+            )
+        if not isinstance(content, str) or marker not in content:
+            raise AcceptanceError(
+                "prepare_context content did not contain the seeded marker"
+            )
+        content_bytes = payload.get("content_bytes")
+        if type(content_bytes) is not int or content_bytes <= 0:
+            raise AcceptanceError("prepare_context did not report positive content_bytes")
+        if content_bytes != len(content.encode("utf-8")):
+            raise AcceptanceError("prepare_context content_bytes did not match content")
+        return payload
+
+    def capture_content(self, scope_id, marker):
+        source_id = f"aivision-acceptance-{marker}"
+        payload = self._call(
+            "POST",
+            self.powercontext_url + "/v1/sources/content",
+            json_body={
+                "scope_id": scope_id,
+                "source_id": source_id,
+                "content": f"AI Vision acceptance capture {marker}",
+            },
+            headers=self._powercontext_headers(),
+            expected={202},
+            label="PowerContext capture_content_source",
+        )
+        if payload.get("status") != "accepted":
+            raise AcceptanceError("capture_content_source was not accepted")
+        source = payload.get("source") or {}
+        if str(source.get("source_id") or "") != source_id:
+            raise AcceptanceError("capture_content_source returned another source_id")
+        return payload
+
+    def _memory_url(self, from_time, to_time):
+        query = urlencode(
+            {
+                "fromTimestamp": _iso(from_time),
+                "toTimestamp": _iso(to_time),
+                "agent_product": AGENT_PRODUCT,
+                "agent_uuid": self.agent_uuid,
+            }
+        )
+        return (
+            f"{self.ai_vision_url}/api/v2/spaces/{self.space_id}"
+            f"/labs/memory/observations?{query}"
+        )
+
+    @staticmethod
+    def _memory_calls(data):
+        calls = []
+        for server in data.get("servers") or []:
+            if server.get("serverId") != "powercontext":
+                continue
+            calls.extend(server.get("recentCalls") or [])
+        return calls
+
+    @staticmethod
+    def _complete_memory(data):
+        overview = data.get("overview") or {}
+        calls = PowerContextServerAcceptance._memory_calls(data)
+        if overview.get("calls", 0) > 2 or len(calls) > 2:
+            raise AcceptanceError(
+                "more than two memory calls were recorded in this window; "
+                "run the probe on an isolated Server or quiet window"
+            )
+        if (
+            overview.get("calls") != 2
+            or overview.get("searchCalls") != 1
+            or overview.get("totalHits") != 1
+            or overview.get("errors") != 0
+            or overview.get("unknownStatusCalls") != 0
+            or len(calls) != 2
+        ):
+            return False
+        return {call.get("toolName") for call in calls} == set(OPERATIONS)
+
+    def read_memory(self, from_time, to_time):
+        deadline = self.monotonic() + self.timeout
+        url = self._memory_url(from_time, to_time)
+        while True:
+            payload = self._call(
+                "GET",
+                url,
+                headers=self._ai_vision_headers(),
+                expected={200},
+                label="AI Vision Memory observation read",
+                unsupported_message=(
+                    "native memory observation is unavailable on this data plane"
+                ),
+            )
+            data = payload.get("data") or {}
+            if self._complete_memory(data):
+                break
+            if self.monotonic() >= deadline:
+                overview = data.get("overview") or {}
+                calls = self._memory_calls(data)
+                seen = overview.get("calls")
+                seen = seen if type(seen) is int else 0
+                if seen == 2 and len(calls) == 2:
+                    raise AcceptanceError(
+                        "two memory calls arrived but search evidence is incomplete; "
+                        "check the Server memory.search stage attributes"
+                    )
+                if seen == 0:
+                    raise AcceptanceError(
+                        "no memory calls were recorded in this window; check that "
+                        "Server tracing is enabled, spans are exported, and the probe "
+                        "used the dedicated Agent credential"
+                    )
+                raise AcceptanceError(
+                    f"only {seen} of 2 memory calls were recorded; check sampling, "
+                    "export and concurrent traffic on this Agent"
+                )
+            self.sleep(self.poll_interval)
+
+        evidence = data.get("evidence") or {}
+        overview = data.get("overview") or {}
+        servers = data.get("servers") or []
+        if (
+            evidence.get("source") != "recorded_memory_spans"
+            or evidence.get("complete") is not True
+            or evidence.get("agentProduct") != AGENT_PRODUCT
+            or evidence.get("agentUuid") != self.agent_uuid
+        ):
+            raise AcceptanceError("Memory API evidence did not identify this Agent")
+        if len(servers) != 1 or servers[0].get("serverId") != "powercontext":
+            raise AcceptanceError(
+                "Memory API window contains another memory server; use an isolated identity"
+            )
+        if servers[0].get("stats", {}).get("durationSamples") != 2:
+            raise AcceptanceError("Memory API did not report both call durations")
+
+        calls = {call["toolName"]: call for call in self._memory_calls(data)}
+        prepare = calls["prepare_context"]
+        capture = calls["capture_content_source"]
+        for call in (prepare, capture):
+            duration = call.get("durationMs")
+            if (
+                type(duration) not in (int, float)
+                or not math.isfinite(duration)
+                or duration <= 0
+            ):
+                raise AcceptanceError("Memory API returned an invalid duration")
+            if call.get("status") != "ok":
+                raise AcceptanceError("Memory API did not report both calls as ok")
+            if not call.get("traceId") or not call.get("spanId"):
+                raise AcceptanceError("Memory API did not return trace/span identity")
+        if prepare.get("category") != "search" or prepare.get("hits") != 1:
+            raise AcceptanceError("prepare_context did not report one search hit")
+        if capture.get("category") == "search" or capture.get("hits") is not None:
+            raise AcceptanceError("capture_content_source entered the search metrics")
+        if prepare.get("traceId") == capture.get("traceId"):
+            raise AcceptanceError("prepare and capture shared one trace")
+
+        overview["reportedDurationMs"] = {
+            "prepare_context": prepare["durationMs"],
+            "capture_content_source": capture["durationMs"],
+        }
+        return {"overview": overview, "calls": calls}
+
+    def _trace_url(self, trace_id, from_time, to_time):
+        query = urlencode(
+            {
+                "fromTimestamp": _iso(from_time),
+                "toTimestamp": _iso(to_time),
+                "agent_product": AGENT_PRODUCT,
+                "agent_uuid": self.agent_uuid,
+            }
+        )
+        return (
+            f"{self.ai_vision_url}/api/v1/spaces/{self.space_id}/signoz"
+            f"/trace/{trace_id}/detail?{query}"
+        )
+
+    @staticmethod
+    def _matching(spans, operation, unit):
+        return [
+            span
+            for span in spans
+            if _operation(span) == operation
+            and _unit(span) == unit
+            and _scope_name(span) == "powercontext.server"
+        ]
+
+    def read_trace(self, call, scope_id, from_time, to_time):
+        operation = call["toolName"]
+        trace_id = call["traceId"]
+        payload = self._call(
+            "GET",
+            self._trace_url(trace_id, from_time, to_time),
+            headers=self._ai_vision_headers(),
+            expected={200},
+            label=f"AI Vision Trace detail for {operation}",
+        )
+        data = payload.get("data") or {}
+        spans = data.get("spans") or []
+        if not spans:
+            raise AcceptanceError(f"Trace detail for {operation} returned no spans")
+        stored_trace_id = str(data.get("traceId") or data.get("trace_id") or "")
+        if stored_trace_id != trace_id:
+            raise AcceptanceError(f"Trace detail for {operation} returned another trace")
+
+        candidates = [
+            span
+            for span in spans
+            if _operation(span) == operation
+            and _unit(span) in LAYER_RANK
+            and _scope_name(span) == "powercontext.server"
+        ]
+        if not candidates:
+            raise AcceptanceError(f"Trace detail for {operation} lacks native spans")
+        canonical = min(candidates, key=lambda span: LAYER_RANK[_unit(span)])
+        if _span_id(canonical) != call["spanId"]:
+            raise AcceptanceError(
+                f"Memory call spanId is not the canonical {operation} span"
+            )
+
+        transport = self._matching(spans, operation, "transport")
+        application = self._matching(spans, operation, "application")
+        stage_name = "memory.search" if operation == "prepare_context" else "memory.capture"
+        stage = self._matching(spans, stage_name, "stage")
+        if len(transport) != 1 or len(application) != 1 or len(stage) != 1:
+            raise AcceptanceError(
+                f"Trace detail for {operation} does not contain one "
+                "transport -> application -> stage chain"
+            )
+        transport, application, stage = transport[0], application[0], stage[0]
+        if (
+            _span_id(transport) != _span_id(canonical)
+            and _parent_id(transport) != _span_id(canonical)
+        ):
+            raise AcceptanceError(
+                f"Trace detail for {operation} has a broken canonical parent chain"
+            )
+        if _parent_id(application) != _span_id(transport):
+            raise AcceptanceError(f"Trace detail for {operation} has a broken parent chain")
+        if _parent_id(stage) != _span_id(application):
+            raise AcceptanceError(f"Trace detail for {operation} has a broken stage parent")
+
+        for span, unit in (
+            (transport, "transport"),
+            (application, "application"),
+            (stage, "stage"),
+        ):
+            if _scope_name(span) != "powercontext.server":
+                raise AcceptanceError(f"Trace detail for {operation} lost its scope")
+            if _operation(span) != (operation if unit != "stage" else stage_name):
+                raise AcceptanceError(f"Trace detail for {operation} has a wrong operation")
+            if _unit(span) != unit:
+                raise AcceptanceError(f"Trace detail for {operation} has a wrong unit")
+            if _outcome(span) != "success":
+                raise AcceptanceError(f"Trace detail for {operation} did not report success")
+        for span in (application, stage):
+            reported_scope = _scope_id(span)
+            if reported_scope and reported_scope != scope_id:
+                raise AcceptanceError(f"Trace detail for {operation} has another Scope")
+            if not reported_scope and self.expected_version.startswith("1.6"):
+                raise AcceptanceError(
+                    f"Trace detail for {operation} did not report a Scope"
+                )
+
+        if operation == "prepare_context":
+            if _attribute_int(stage, "powercontext.memory.search.result_count") != 1:
+                raise AcceptanceError("prepare trace did not report one search result")
+        elif _attribute_int(stage, "powercontext.memory.capture.source_count") != 1:
+            raise AcceptanceError("capture trace did not report one source")
+
+        return {
+            "traceId": trace_id,
+            "spans": spans,
+            "canonical": canonical,
+            "transport": transport,
+            "application": application,
+            "stage": stage,
+        }
+
+    def verify_public_trace(self, call, operation, trace):
+        if self.skip_public_trace:
+            return None
+        if not self.space_key:
+            raise AcceptanceError(
+                "public Trace verification requires a SpaceKey; "
+                "pass --skip-public-trace to skip it explicitly"
+            )
+        trace_id = call["traceId"]
+        payload = self._call(
+            "GET",
+            f"{self.ai_vision_url}/api/public/traces/{trace_id}",
+            headers=self._public_headers(),
+            expected={200},
+            label=f"public Trace read for {operation}",
+        )
+        if payload.get("id") != trace_id:
+            raise AcceptanceError("public Trace read returned another trace")
+        observations = payload.get("observations") or []
+        by_id = {
+            str(item.get("id") or ""): item
+            for item in observations
+            if isinstance(item, dict)
+        }
+        canonical = by_id.get(call["spanId"])
+        if canonical is None:
+            raise AcceptanceError(
+                f"public Trace read lacks the canonical {operation} span"
+            )
+        if operation not in str(canonical.get("name") or ""):
+            raise AcceptanceError(
+                f"public Trace read has another canonical {operation} span"
+            )
+        stage_name = "memory.search" if operation == "prepare_context" else "memory.capture"
+        application_id = _span_id(trace["application"])
+        stage_id = _span_id(trace["stage"])
+        stage = by_id.get(stage_id)
+        if stage is None or stage_name not in str(stage.get("name") or ""):
+            raise AcceptanceError(f"public Trace read lacks the {operation} stage")
+        expected_ids = [call["spanId"]]
+        if _unit(trace["canonical"]) == "dependency":
+            expected_ids.append(_span_id(trace["transport"]))
+        expected_ids.extend((application_id, stage_id))
+
+        path = []
+        seen = set()
+        current = stage
+        while current is not None:
+            observation_id = str(current.get("id") or "")
+            if not observation_id or observation_id in seen:
+                raise AcceptanceError(
+                    f"public Trace read has a broken {operation} parent chain"
+                )
+            seen.add(observation_id)
+            path.append(observation_id)
+            if observation_id == call["spanId"]:
+                break
+            current = by_id.get(str(current.get("parentObservationId") or ""))
+        path.reverse()
+        if path != expected_ids:
+            raise AcceptanceError(
+                f"public Trace read has a broken {operation} parent chain"
+            )
+        return {
+            "traceId": trace_id,
+            "canonicalSpanId": call["spanId"],
+            "applicationSpanId": application_id,
+            "stageSpanId": stage_id,
+        }
+
+    def run(self):
+        ai_vision = self.check_ai_vision()
+        server = self.check_server()
+        scope_id, marker = self.create_scope()
+        artifact_id = self.seed_memory(scope_id, marker)
+        if self.memory_index_wait > 0:
+            self.sleep(self.memory_index_wait)
+
+        from_time = self.now() - timedelta(seconds=30)
+        self.prepare_context(scope_id, marker)
+        self.capture_content(scope_id, marker)
+        to_time = self.now() + timedelta(seconds=30)
+
+        memory = self.read_memory(from_time, to_time)
+        prepare_trace = self.read_trace(
+            memory["calls"]["prepare_context"], scope_id, from_time, to_time
+        )
+        capture_trace = self.read_trace(
+            memory["calls"]["capture_content_source"], scope_id, from_time, to_time
+        )
+
+        application_calls = [
+            span
+            for trace in (prepare_trace, capture_trace)
+            for span in trace["spans"]
+            if _unit(span) == "application" and _operation(span) in OPERATIONS
+        ]
+        if len(application_calls) != 2:
+            raise AcceptanceError(
+                "two traces did not contain exactly two application business spans"
+            )
+
+        public = {}
+        if not self.skip_public_trace:
+            traces = {
+                "prepare_context": prepare_trace,
+                "capture_content_source": capture_trace,
+            }
+            for operation in OPERATIONS:
+                result = self.verify_public_trace(
+                    memory["calls"][operation], operation, traces[operation]
+                )
+                if result is not None:
+                    public[operation] = result
+
+        return {
+            "aiVisionVersion": ai_vision,
+            "signozVersion": self.signoz_version or "unknown",
+            "packageVersion": server["package_version"],
+            "scopeId": scope_id,
+            "artifactId": artifact_id,
+            "memory": memory["overview"],
+            "traces": {
+                "prepare_context": {
+                    "traceId": prepare_trace["traceId"],
+                    "spanId": _span_id(prepare_trace["transport"]),
+                },
+                "capture_content_source": {
+                    "traceId": capture_trace["traceId"],
+                    "spanId": _span_id(capture_trace["transport"]),
+                },
+            },
+            "publicTraceChecked": not self.skip_public_trace,
+            "publicTrace": public,
+        }
+
+
+def _env_or_option(options, option, variable):
+    return getattr(options, option) or os.environ.get(variable, "")
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(
+        description="Run the real PowerContext Server acceptance probe (default 1.6.0)."
+    )
+    parser.add_argument("--ai-vision", required=True, help="AI Vision base URL")
+    parser.add_argument("--powercontext", required=True, help="PowerContext Server URL")
+    parser.add_argument(
+        "--space-id",
+        required=True,
+        help="Space UUID used to represent the whole Server stream",
+    )
+    parser.add_argument("--agent-uuid", required=True, help="Dedicated Agent UUID")
+    parser.add_argument(
+        "--session-cookie",
+        help="AI Vision session Cookie header (or AIVISION_SESSION_COOKIE)",
+    )
+    parser.add_argument(
+        "--space-key",
+        help="Dedicated Agent SpaceKey for public Trace read (or AIVISION_SPACE_KEY)",
+    )
+    parser.add_argument(
+        "--skip-public-trace",
+        action="store_true",
+        help=(
+            "Accept without the public Trace check; the summary records "
+            "publicTraceChecked=false"
+        ),
+    )
+    parser.add_argument(
+        "--powercontext-token",
+        help="PowerContext bearer token (or POWERCONTEXT_SERVER_TOKEN)",
+    )
+    parser.add_argument(
+        "--signoz-version",
+        help="SigNoz data-plane version for the receipt (or SIGNOZ_VERSION)",
+    )
+    parser.add_argument(
+        "--expected-version",
+        default=DEFAULT_VERSION,
+        help="Expected package version; use 1.5.0 for the regression baseline",
+    )
+    parser.add_argument(
+        "--memory-index-wait",
+        type=float,
+        default=DEFAULT_MEMORY_INDEX_WAIT,
+        help="Seconds to wait after the memory write before recall",
+    )
+    parser.add_argument("--timeout", type=int, default=120)
+    parser.add_argument("--poll-interval", type=float, default=2)
+    parser.add_argument("--json", action="store_true", help="Print JSON only")
+    options = parser.parse_args(argv)
+    signoz_version = _env_or_option(options, "signoz_version", "SIGNOZ_VERSION")
+    if not signoz_version:
+        parser.error(
+            "--signoz-version or SIGNOZ_VERSION is required for a reproducible receipt"
+        )
+    space_key = _env_or_option(options, "space_key", "AIVISION_SPACE_KEY")
+    if not space_key and not options.skip_public_trace:
+        parser.error(
+            "--space-key or AIVISION_SPACE_KEY is required for the public Trace "
+            "check; pass --skip-public-trace to skip it explicitly"
+        )
+
+    acceptance = PowerContextServerAcceptance(
+        HttpTransport(),
+        ai_vision_url=options.ai_vision,
+        powercontext_url=options.powercontext,
+        space_id=options.space_id,
+        agent_uuid=options.agent_uuid,
+        space_key=space_key,
+        session_cookie=_env_or_option(
+            options, "session_cookie", "AIVISION_SESSION_COOKIE"
+        ),
+        powercontext_token=_env_or_option(
+            options, "powercontext_token", "POWERCONTEXT_SERVER_TOKEN"
+        ),
+        signoz_version=signoz_version,
+        expected_version=options.expected_version,
+        skip_public_trace=options.skip_public_trace,
+        memory_index_wait=options.memory_index_wait,
+        timeout=options.timeout,
+        poll_interval=options.poll_interval,
+    )
+    try:
+        summary = acceptance.run()
+    except AcceptanceError as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 1
+
+    if options.json:
+        print(json.dumps(summary, indent=2, sort_keys=True))
+    else:
+        memory = summary["memory"]
+        backend = summary["aiVisionVersion"]["backend"]
+        if summary["publicTraceChecked"]:
+            print("PowerContext Server acceptance passed")
+        else:
+            print(
+                "PowerContext Server acceptance passed without public Trace "
+                "verification"
+            )
+        print(
+            f"  ai-vision: {backend.get('product_version') or 'unknown'} "
+            f"({backend.get('source_sha') or 'no-sha'})"
+        )
+        print(f"  signoz: {summary['signozVersion']}")
+        print(f"  version: {summary['packageVersion']}")
+        print(f"  scope: {summary['scopeId']}")
+        print(f"  memory calls: {memory['calls']}")
+        print(
+            f"  search: calls={memory['searchCalls']} "
+            f"hits={memory['totalHits']} errors={memory['errors']}"
+        )
+        print(
+            "  public trace: "
+            + ("checked" if summary["publicTraceChecked"] else "skipped")
+        )
+        for operation in OPERATIONS:
+            trace = summary["traces"][operation]
+            print(f"  {operation}: trace={trace['traceId']} span={trace['spanId']}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

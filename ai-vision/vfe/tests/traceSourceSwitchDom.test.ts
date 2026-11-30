@@ -89,6 +89,7 @@ async function setup(source: "signoz" | "langfuse", search: string) {
     },
     "@/agents/registry/capabilities": {
       resolveCapabilities: () => ({ supportsTrace: true }),
+      isServiceIdentity: () => false,
     },
     "@/agents/lib/agent-display": {
       resolveAgentDisplayName: () => "Demo",

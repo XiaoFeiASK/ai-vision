@@ -114,6 +114,42 @@ test("an empty guide only becomes a native application for enabled Hermes Relay"
   assert.deepEqual(getAgentMarketGroups(malformedEntries).pluginAgents, [])
 })
 
+test("a service identity is grouped separately from Agent application cards", () => {
+  const groups = getAgentMarketGroups([
+    {
+      agent_name: "POWERCONTEXT_SERVER",
+      agent_product: "powercontext-server",
+      category: "CUSTOM",
+      setup_mode: "OTHER",
+      display_name: "PowerContext Server",
+      capabilities: { service_identity: true },
+      config_guide: {
+        schema: "v2",
+        sections: [
+          {
+            type: "prerequisites",
+            title: "PowerContext Server",
+            items: [{ label: "Server version", value: "1.6.0" }],
+          },
+          {
+            type: "verification",
+            title: "Verify the Server stream",
+            steps: ["Run the acceptance probe."],
+          },
+        ],
+      },
+    },
+  ])
+
+  assert.deepEqual(groups.integrations, [])
+  assert.deepEqual(groups.builtInAgents, [])
+  assert.deepEqual(groups.pluginAgents, [])
+  assert.deepEqual(
+    groups.serviceAgents.map((entry) => entry.agent_product),
+    ["powercontext-server"]
+  )
+})
+
 test("legacy SDK and Relay entries appear once as integrations, never as application plugins", () => {
   const groups = getAgentMarketGroups([
     ...legacyTypes,

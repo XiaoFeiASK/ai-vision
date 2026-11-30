@@ -19,6 +19,7 @@ import {
 } from "@/components/labs/shared/LabsServerCatalogueToolbar"
 import { PageBreadcrumb } from "@/components/layout/PageBreadcrumb"
 import { Button } from "@/components/ui/button"
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import { deleteMcpConfig, listMcpConfigs } from "@/labs/mcp/mcpApi"
 import { parseMcpDrawerTab } from "@/labs/mcp/mcpDisplay"
 import type { McpHealth } from "@/labs/mcp/types"
@@ -36,6 +37,8 @@ import { listMemoryObservations } from "./memoryApi"
 import { declaredMemorySemantics } from "./memoryDisplay"
 import type { MemoryServer } from "./types"
 
+type MemoryScope = "agent" | "space"
+
 export function MemoryPage() {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
@@ -48,6 +51,7 @@ export function MemoryPage() {
   const [health, setHealth] = useState<McpHealth | "all">("all")
   const [inventory, setInventory] = useState<ServerInventoryFilter>("all")
   const [sort, setSort] = useState<ServerCatalogueSort>("name")
+  const [scope, setScope] = useState<MemoryScope>("agent")
   const [importTarget, setImportTarget] = useState<{
     spaceId: string
     serverId?: string
@@ -70,19 +74,22 @@ export function MemoryPage() {
   }
 
   const spaceId = currentSpace?.id ?? ""
+  const agentProduct =
+    scope === "space" ? "" : (currentAgent?.agent_product ?? "")
+  const agentUuid = scope === "space" ? undefined : currentAgent?.uuid
   const params = useMemo(
     () => ({
       spaceId,
-      agentProduct: currentAgent?.agent_product ?? "",
-      agentUuid: currentAgent?.uuid,
+      agentProduct,
+      agentUuid,
       timeRange,
       from: isCustom ? fromTimestamp : undefined,
       to: isCustom ? toTimestamp : undefined,
     }),
     [
       spaceId,
-      currentAgent?.agent_product,
-      currentAgent?.uuid,
+      agentProduct,
+      agentUuid,
       timeRange,
       isCustom,
       fromTimestamp,
@@ -90,7 +97,7 @@ export function MemoryPage() {
     ]
   )
 
-  const canQueryStats = !!spaceId && !!params.agentProduct
+  const canQueryStats = !!spaceId && (scope === "space" || !!params.agentProduct)
   const statsQuery = useQuery({
     queryKey: ["labs", "memory", "observations", params],
     queryFn: ({ signal }) => listMemoryObservations(params, signal),
@@ -233,24 +240,47 @@ export function MemoryPage() {
             </span>
             <PageBreadcrumb
               pageTitle={t("nav.labsMemory")}
-              agentProduct={currentAgent?.agent_product ?? ""}
+              agentProduct={agentProduct}
             />
             <MemoryIntroBanner />
           </div>
-          {canManage ? (
-            <Button
-              variant="outline"
+          <div className="flex flex-wrap items-center gap-2">
+            <ToggleGroup
+              type="single"
               size="sm"
-              className="border-[var(--color-border-labs)] text-[var(--color-labs)] hover:bg-[var(--color-bg-labs-tag)] hover:text-[var(--color-labs)] dark:hover:bg-[var(--color-bg-labs-tag)]"
-              onClick={() => setImportTarget({ spaceId })}
+              variant="outline"
+              value={scope}
+              onValueChange={(value) => {
+                if (value) setScope(value as MemoryScope)
+              }}
             >
-              <FileJson className="size-4" />
-              {t("labs.mcp.import.open")}
-            </Button>
-          ) : null}
+              <ToggleGroupItem value="agent">
+                {t("labs.memory.scope.agent")}
+              </ToggleGroupItem>
+              <ToggleGroupItem value="space">
+                {t("labs.memory.scope.space")}
+              </ToggleGroupItem>
+            </ToggleGroup>
+            {canManage ? (
+              <Button
+                variant="outline"
+                size="sm"
+                className="border-[var(--color-border-labs)] text-[var(--color-labs)] hover:bg-[var(--color-bg-labs-tag)] hover:text-[var(--color-labs)] dark:hover:bg-[var(--color-bg-labs-tag)]"
+                onClick={() => setImportTarget({ spaceId })}
+              >
+                <FileJson className="size-4" />
+                {t("labs.mcp.import.open")}
+              </Button>
+            ) : null}
+          </div>
         </div>
 
-        <LabsAgentQueryNotice />
+        {scope === "agent" ? <LabsAgentQueryNotice /> : null}
+        {scope === "space" ? (
+          <p className="text-sm text-muted-foreground">
+            {t("labs.memory.scope.spaceHint")}
+          </p>
+        ) : null}
         {canQueryStats ? (
           <LabsCatalogueOverview loading={statsQuery.isLoading}>
             {data ? (

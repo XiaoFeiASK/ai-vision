@@ -700,6 +700,7 @@ test("dashboard entry passes the selected registry semantics and exact Agent to 
       },
       "@/agents/registry/capabilities": {
         resolveCapabilities: () => ({ supportsDashboard: true }),
+        isServiceIdentity: () => false,
       },
       "@/lib/timeFilter": {},
       "@/agents/lib/agent-display": {
