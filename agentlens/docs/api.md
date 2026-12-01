@@ -55,7 +55,8 @@ x-antmonitor-token: <your-token>
 诊断记录的 `reviewed_at/diagnosed_at/target_created_at`、Job 的 `gmt_create/gmt_modified`、Task
 的时间字段及诊断统计批次 `time` 均输出带时区偏移的 ISO 8601 字符串。无时区的存储值按服务运行环境
 的本地时区补充偏移，例如 UTC 环境输出 `+00:00`，`Asia/Shanghai` 输出 `+08:00`；已有时区的值
-保留其偏移。客户端按用户本地时区展示，数据库值、调度逻辑时间和请求过滤参数的本地时间口径不变。
+保留其偏移。客户端按用户本地时区展示，数据库值和调度逻辑时间仍使用服务本地时间。Task 列表的
+带偏移时间边界按下文的 Task 查询契约转换。
 
 ---
 
@@ -943,7 +944,7 @@ PATCH 会先将请求字段与已有 Job 合并，再校验完整的 `trigger_ty
 
 ### GET /api/v1/tasks
 
-列出指定 Job 的 Task，支持按状态过滤。
+列出指定 Job 的 Task，支持按状态和调度时间过滤。`total` 是分页前满足全部过滤条件的 Task 数量。
 
 **查询参数**：
 
@@ -951,7 +952,19 @@ PATCH 会先将请求字段与已有 Job 合并，再校验完整的 `trigger_ty
 |---|---|---|---|
 | status | string | 否 | 按状态过滤（pending/dispatched/running/succeeded/failed/canceled） |
 | job_uuid | string | 是 | Job UUID |
-| limit | int | 否 | 返回数量上限，默认 50 |
+| start_time | datetime | 否 | `scheduled_at` 下界（含） |
+| end_time | datetime | 否 | `scheduled_at` 上界（含） |
+| limit | int | 否 | 返回数量上限，默认 20，范围 1–200 |
+| offset | int | 否 | 跳过的结果数，默认 0，最小值为 0 |
+| sort_by | string | 否 | `gmt_modified`（默认）或 `scheduled_at`。按所选字段降序，时间相同时按内部 ID 降序 |
+
+时间边界支持 ISO 8601。无偏移值沿用 AgentLens 服务的本地时间口径。带偏移值（包括 `Z`）先转换为
+服务本地时间，再与数据库中的 `DATETIME` 比较。例如，`Asia/Shanghai` 部署将
+`2026-06-07T00:00:00-07:00` 和 `2026-06-07T07:00:00Z` 都按本地 `2026-06-07 15:00:00` 查询。
+
+执行历史以浏览器本地午夜作为「今天」的下界，近 7 天和近 30 天分别回溯 168 和 720 小时。分页和
+轮询未结束任务时复用上下界。刷新或切换时段会重算边界并返回第一页。保持上界可以排除调度时间
+晚于上界的新任务。补发旧调度时刻的任务和删除仍可能改变分页结果。
 
 **响应 200**：
 
@@ -1325,6 +1338,16 @@ Master 推送任务给 Worker 执行。
 `user_id/session_id`。Coding trace 出现多个 CHAT anchor 时视为不可投影，不静默选择第一轮。
 trace/dataset/job 不存在时返回 `404`；不可投影的 Trace 返回 `projection_kind: raw` 和原始 `spans`。
 
+### GET /api/v1/trace/{trace_id}/source-window
+
+For an explicitly selected Trace, the required `job_uuid` identifies its fixed Dataset.
+The lookup applies the Dataset tenant, space, product, and personal identity predicates
+and matches the Job Agent UUID to the native span resource attribute `aivision.agent.id`.
+It returns the first and last matching span timestamps in epoch milliseconds
+(`{trace_id, window: {start_ms, end_ms}}`). A selected ID whose source has expired
+returns `window: null`, as does an ID with only unstamped spans or spans stamped for
+another Agent. IDs outside the fixed selection return 404.
+
 ---
 
 ## 10. 质量诊断统计
@@ -1567,6 +1590,31 @@ Prompt、key 或请求正文。token aggregate 只有字段覆盖所有 reservat
 Task safe diagnoser metadata 可额外带 builtin_key/canonical_variant/prompt_version/result_boundary，仅安全字符串。
 新的 trusted snapshot policy 不是 HTTP 任意开关，quick/retest 创建服务完成本人 Trace/Space/binding 授权后提供。
 详见 [通用 Core](diagnoser/llm/general-core.md) 和 [调度与 Task 预算](scheduling.md)。
+
+### Resolve a page of explicit trace history
+
+The internal platform-token endpoint `POST /api/v1/runs/trace-history` accepts
+`space_uuid`, `agent_uuid`, `trace_id`, and 1–20 platform-authorized receipts.
+Each receipt supplies `receipt_uuid`, `dataset_uuid`, `job_uuid`, `task_uuid`,
+the full fixed `trace_ids` and the accepted plan's `dataset_spec`. AgentLens
+validates the frozen Job, Dataset, selections, source table, runtime and the
+Space, observation subject and product column/value pairs used by the worker.
+An expired Task or inconsistent source or receipt is omitted.
+
+One telemetry query finds candidate Record UUIDs for the exact trace and Tasks.
+For those UUIDs it resolves the same tenant, Record type, 90-day window and
+descending attempt/period order as standard Record detail. Only a unique latest
+version with a readable canonical detail, consistent envelope, matching Space
+and exact check identity supplies a verdict and link. A tied latest version or
+mismatched detail leaves the check without Record evidence.
+A recorded single-trace check skip remains visible when another projection was
+incomplete. Multi-trace selections require complete all-skipped coverage to
+prove a skip without a Record. Mixed counters leave the outcome unknown.
+
+Creation and replay return the persisted Task `scheduled_at` with its UTC
+offset. The internal `POST /api/v1/runs/task-schedules` accepts up to 100
+`task_uuids` and returns their retained schedules for Django's historical
+index backfill. Django owns end-user authorization and pagination.
 
 ### Run a saved diagnoser on selected Traces
 
@@ -1815,3 +1863,77 @@ Only this explicit runtime enables imports/files/reference tests; absent fields 
 semantics. UTF-8/base64 materials are bounded to 20 files, 256 KiB each and 512 KiB total decoded.
 Unknown runtime IDs, invalid/mismatched hashes and unsafe paths are validation failures. Execution
 requires a qualified compatible sandbox and never falls back locally. See [runtime details](diagnoser/sandbox.md).
+
+### Trace-level explanations for skipped checks
+
+A frozen v3 quality point can include `check_examples`. Its optional lists use
+the same attempt, task and owner scope as the counters. Each list retains the
+first 20 distinct eligible trace/check pairs in worker order. Repeated bindings
+retain their aggregate counts and share one example for the same pair.
+Use `skip_reasons` for the complete number of skip decisions, including repeated
+bindings. A multi-metric decision contributes one reason. Individual metric skips are counted in `global.categories` as before.
+
+- `skipped[]` contains `trace_id`, `diagnoser_uuid`, `phase` (pre_evaluate,
+  applicability or evaluate), a safe reason code and an `evidence` list.
+  Gates can identify current_request, final_response, executed_artifact,
+  observed_fact_comparison, provided_context and conversation_history. The last
+  code calls for earlier user and assistant messages in order before the current request. The list describes the gate that
+  stopped execution. An empty list means the specific item was not recorded.
+- `evaluated[]` contains the two IDs and good/bad metric counts for individually
+  completed quality checks. The individual score uses that check's fully judged
+  metrics. Partial batch scores still follow the frozen lightweight-v1 policy.
+- Both lists contain only identifiers, enums and counts. IDs are restricted to
+  1–128 ASCII letters, digits, dots, underscores, colons or hyphens. Unsupported
+  identifiers retain their counters. A scoped window can return a null skipped
+  trace ID with the frozen check, phase and material codes. Unknown executor reasons map to `other`.
+  Names come from the same task's frozen definitions. The service never fetches
+  current traces, records or current check definitions to reconstruct examples.
+
+The worker writes the optional field beside `stats` in the terminal telemetry
+span body, after the terminal attempt fence. OceanBase Task stats and the
+canonical v3 counter object keep their existing shape. Older v3 readers ignore
+the envelope extension. New readers can consume older writers: an absent or
+invalid extension leaves counts and scores available with unknown detail.
+The worker emits `scoped_check_examples` only for a managed explicit selection
+whose frozen job and dataset agree on a concrete space and Agent. The selection
+must match the bounded execution policy and include the space, Agent product and
+personal observation-subject predicates. Django filters point and trend samples
+against the current receipt's Task, fixed trace IDs and frozen check definitions.
+
+For manual and scheduled SigNoz windows, the worker freezes the dataset scope
+and retains a separate `window_checks` envelope bound to the concrete space,
+Agent, Job, Task, successful attempt and owner scope. A scoped window with
+verified check decisions can supply anonymous skipped items. Owner spans use
+only their own counters and samples. Personal windows and owner-filtered reads
+supply anonymous material hints. Historical windows missing the complete scope
+retain aggregate reasons.
+
+Business windows may also supply an original ID. The worker considers only
+sampled IDs actually observed in the target read. It compares the collector's
+trusted resource space, Agent instance and product stamps on both lightweight
+and hydrated rows. Before writing the snapshot it verifies every span for each
+candidate in the native SigNoz table and tenant, including siblings outside the
+execution window. The worker authenticates the envelope and canonical counters
+with a domain-separated HMAC derived from the existing AgentLens service token.
+The reader checks it before trusting window evidence in telemetry. Readers and
+workers require the same token. After a token rotation, older window samples
+fall back to their aggregate scores and reasons. A missing stamp, different instance or unavailable identity
+query leaves the skip anonymous. Evaluated examples require a verified ID.
+The native ID path assumes the authenticated SigNoz ingestion gateway
+(`spaceauth.require_claims: true`) owns the source table and stamps.
+The evidence contains IDs, enums and counts only.
+
+Django opts in to the window envelope for one authorized Job and strips the
+envelope from the public response. Identified samples additionally require
+business trace READ and the current native route for the exact Agent. The
+source table and product participate in the upstream cache key. Django checks
+the grant, source and scope again when projecting cached data. Point reads also
+match the authorized Task attempt. Both reads retain their existing score and
+owner contracts. The browser reads the frozen stats and never refetches a trace
+to reconstruct an explanation.
+
+Older callers omit the window opt-in and receive aggregate windows. Deploy the
+updated Django proxy before exposing structured samples. AgentLens readers and
+workers can roll in either order. Older v3 readers ignore both sibling fields.
+Unverified extensions or samples exceeding the frozen verdict, skip or target
+budgets leave the canonical counters intact.

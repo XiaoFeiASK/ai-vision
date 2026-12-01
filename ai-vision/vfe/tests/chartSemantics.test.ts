@@ -169,7 +169,7 @@ test("Framework Activity marks a single bucket and breaks lines across missing i
   assert.equal(empty.emptyText, "dashboard.emptyEventTrend")
 })
 
-test("latency model isolation survives a reordered refresh with special-character model names", async () => {
+test("chart isolation follows reported metrics across result changes", async (t) => {
   const { createRequire } = await import("node:module")
   const { JSDOM } = await import("jsdom")
   const { act, createElement } = await import("react")
@@ -194,7 +194,7 @@ test("latency model isolation survives a reordered refresh with special-characte
     {},
     {
       get: (_target, key) =>
-        key === "Line"
+        key === "Line" || key === "Bar"
           ? ({ name }: { name: string }) =>
               createElement("div", { "data-model": name })
           : wrap,
@@ -246,34 +246,96 @@ test("latency model isolation survives a reordered refresh with special-characte
   const root = createRoot(dom.window.document.getElementById("root")!)
   const modelA = "vendor/a.b[0]"
   const modelB = "vendor/a_b_0"
-  const rows = [
+  const modelC = "Model C"
+  const initialRows = [
     { time: windowStart, model: modelA, value: 10 },
     { time: windowStart, model: modelB, value: 20 },
   ]
-  const render = async (items: typeof rows) => {
-    const result = helpers.pivotTimeseries(items, "model", "value", {
-      valueSemantics: "measurement",
-    })!
-    await act(async () =>
-      root.render(
-        createElement(ChartPanel, { title: "Latency", series: result.series })
-      )
-    )
-  }
+  const replacementRows = [
+    initialRows[1],
+    { time: windowStart, model: modelC, value: 30 },
+  ]
   const visibleModels = () =>
     [...dom.window.document.querySelectorAll("[data-model]")].map((node) =>
       node.getAttribute("data-model")
     )
-  try {
-    await render(rows)
-    assert.deepEqual(visibleModels(), [modelA, modelB])
-    const button = [...dom.window.document.querySelectorAll("button")].find(
-      (node) => node.textContent?.includes(modelA)
+  const modelButton = (model: string) =>
+    [...dom.window.document.querySelectorAll("button")].find((button) =>
+      button.textContent?.includes(model)
     )!
-    await act(async () => button.click())
-    assert.deepEqual(visibleModels(), [modelA])
-    await render([...rows].reverse())
-    assert.deepEqual(visibleModels(), [modelA])
+
+  try {
+    for (const mode of ["series", "bar"] as const) {
+      await t.test(mode, async () => {
+        const render = async (
+          rows: typeof initialRows,
+          state: { loading?: boolean; error?: string } = {}
+        ) => {
+          const result = helpers.pivotTimeseries(rows, "model", "value", {
+            valueSemantics: "measurement",
+          })
+          const series = result?.series
+          // Use model keys as bar metrics to exercise a changing legend.
+          const chart = mode === "series" ? { series } : { bar: series }
+          await act(async () =>
+            root.render(
+              createElement(ChartPanel, {
+                key: mode,
+                title: "Latency",
+                ...chart,
+                ...state,
+              })
+            )
+          )
+        }
+
+        await render(initialRows)
+        assert.deepEqual(visibleModels(), [modelA, modelB])
+        await act(async () => modelButton(modelA).click())
+        assert.deepEqual(visibleModels(), [modelA])
+
+        await render(initialRows, { loading: true })
+        assert.deepEqual(visibleModels(), [modelA])
+        await render([], { loading: true })
+        assert.deepEqual(visibleModels(), [])
+        await render(initialRows.toReversed())
+        assert.deepEqual(visibleModels(), [modelA])
+        assert.equal(modelButton(modelB).getAttribute("aria-pressed"), "false")
+
+        await render([], { error: "Query failed" })
+        await render(initialRows)
+        assert.deepEqual(visibleModels(), [modelA])
+
+        await render(replacementRows)
+        assert.deepEqual(visibleModels(), [modelB, modelC])
+        for (const model of [modelB, modelC]) {
+          assert.equal(modelButton(model).getAttribute("aria-pressed"), "true")
+        }
+
+        await render(initialRows)
+        assert.deepEqual(visibleModels(), [modelA, modelB])
+        await act(async () => modelButton(modelA).click())
+        assert.deepEqual(visibleModels(), [modelA])
+        await act(async () => modelButton(modelA).click())
+        assert.deepEqual(visibleModels(), [modelA, modelB])
+
+        await act(async () => modelButton(modelA).click())
+        await render(replacementRows, { loading: true })
+        assert.deepEqual(visibleModels(), [modelB, modelC])
+        await render(initialRows)
+        assert.deepEqual(visibleModels(), [modelA])
+
+        await render(replacementRows, { loading: true })
+        await act(async () => modelButton(modelB).click())
+        assert.deepEqual(visibleModels(), [modelB])
+        await render(initialRows)
+        assert.deepEqual(visibleModels(), [modelB])
+
+        await render([])
+        await render(initialRows)
+        assert.deepEqual(visibleModels(), [modelA, modelB])
+      })
+    }
   } finally {
     await act(async () => root.unmount())
     dom.window.close()

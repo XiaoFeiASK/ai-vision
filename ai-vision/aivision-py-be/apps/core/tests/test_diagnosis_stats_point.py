@@ -132,9 +132,47 @@ class DiagnosisStatsPointTests(TestCase):
             args, kw = cached.call_args
             self.assertEqual(
                 args[1],
-                {"job_uuid": ["job"], "task_uuid": ["task"], "owner_id": "caller"},
+                {
+                    "job_uuid": ["job"],
+                    "task_uuid": ["task"],
+                    "owner_id": "caller",
+                    "include_window_checks": True,
+                },
             )
             self.assertFalse(kw["cache_empty_tasks"])
+
+    def test_unverified_examples_leave_legacy_and_managed_counts_intact(self):
+        unverified = {
+            "skipped": [],
+            "evaluated": [
+                {"trace_id": "foreign", "diagnoser_uuid": "dg", "good": 1, "bad": 0}
+            ],
+        }
+        point = {
+            "task_uuid": "t",
+            "skip_reasons": {"dg": {"not_applicable": 1}},
+            "global": {"score": 100},
+            "check_examples": unverified,
+        }
+        for receipt in (
+            None,
+            SimpleNamespace(task_uuid="t", canonical_input={"trace_ids": ["own"]}),
+        ):
+            view, request = self.request(job_uuid="job")
+            request.quick_receipts = {"job": receipt} if receipt else {}
+            view.quick_contexts = {"t": (None, {"definitions": {"dg": {}}})}
+            with (
+                patch.object(proxy, "_check_space", return_value=(object(), None)),
+                patch.object(proxy, "_validate_requested_jobs", return_value=None),
+                patch.object(
+                    proxy,
+                    "_forward_get_cached",
+                    return_value=proxy.success_response({"tasks": [point]}),
+                ),
+            ):
+                result = view.get(request, "space").data["data"]["tasks"]
+                self.assertEqual(result, [{**point, "check_examples": None}])
+                self.assertEqual(point["check_examples"], unverified)
 
     def test_point_rejects_missing_or_wrong_agent_before_cache(self):
         with (

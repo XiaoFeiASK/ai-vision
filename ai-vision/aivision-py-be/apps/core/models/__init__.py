@@ -65,6 +65,7 @@ from .labs_skill import SkillConfig
 # platform control plane
 
 from .diagnosis_quick_run import DiagnosisQuickRunRequest as DiagnosisQuickRunRequest
+from .diagnosis_quick_run import DiagnosisRunTrace as DiagnosisRunTrace
 
 from .model_pricing import ModelPricingCatalogSnapshot, ModelPricingCatalogState, ModelPricingRule
 from .model_exchange_rates import ModelExchangeRateSnapshot, ModelExchangeRateState

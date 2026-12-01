@@ -285,7 +285,7 @@ class AgentLensProxyParameterTests(SimpleTestCase):
         self, check_space, forward_get_cached, scoped_resource
     ):
         check_space.return_value = (object(), None)
-        forwarded = object()
+        forwarded = Response({"code": 0, "data": {"tasks": [], "categories": []}})
         forward_get_cached.return_value = forwarded
         view = DiagnosisStatsView()
         request = view.initialize_request(
@@ -315,7 +315,7 @@ class AgentLensProxyParameterTests(SimpleTestCase):
         self, check_space, forward_get_cached, scoped_resource
     ):
         check_space.return_value = (object(), None)
-        forwarded = object()
+        forwarded = Response({"code": 0, "data": {"tasks": [], "categories": []}})
         forward_get_cached.return_value = forwarded
         view = DiagnosisStatsView()
         request = view.initialize_request(

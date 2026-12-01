@@ -1,3 +1,4 @@
+import { ApiBusinessError } from "@/lib/api"
 import { writeClipboardText } from "@/lib/clipboard"
 import { parseStructuredTraceJson } from "@/components/traces/shared/traceJson"
 import {
@@ -51,6 +52,7 @@ import {
   HoverCardContent,
   HoverCardTrigger,
 } from "@/components/ui/hover-card"
+import { TraceDiagnosisHistory } from "@/components/diagnose/TraceDiagnosisHistory"
 import { IOSection, DetailSection, MetadataTree } from "./shared/MetadataTree"
 import { formatJsonHighlighted } from "./shared/JsonDetailWidgets"
 import {
@@ -427,11 +429,9 @@ export function NativeTraceDetail({
     refetchOnWindowFocus: false,
     retry: false,
   })
-  const permissionLost =
-    !!error &&
-    typeof error === "object" &&
-    "statusCode" in error &&
-    error.statusCode === 403
+  const statusCode =
+    error && "statusCode" in error ? error.statusCode : undefined
+  const permissionLost = statusCode === 403
   useEffect(() => {
     if (!permissionLost) return
     queryClient.removeQueries({
@@ -443,6 +443,16 @@ export function NativeTraceDetail({
   const traceDetail =
     externalTraceData ?? (!isError && data?.code === 0 ? data.data : null)
   const spans = useMemo(() => traceDetail?.spans ?? [], [traceDetail])
+  const sourceUnavailable =
+    !externalTraceData &&
+    sourceSystem === "signoz" &&
+    !!agentUuid &&
+    !!spaceId &&
+    !!traceId &&
+    (isError
+      ? statusCode === 404 ||
+        (error instanceof ApiBusinessError && Number(error.code) === 3019)
+      : Number(data?.code) === 3019 || (!!traceDetail && spans.length === 0))
   const tree = useMemo(() => buildSpanTree(spans), [spans])
   const rawSpanSearchMatches = useMemo(
     () =>
@@ -1053,7 +1063,7 @@ export function NativeTraceDetail({
         data-guide-trace={traceId ?? undefined}
         data-guide-content-mode={contentMode}
         data-guide-state={
-          permissionLost || isError
+          permissionLost || sourceUnavailable || isError
             ? "error"
             : isLoading
               ? "loading"
@@ -1105,6 +1115,19 @@ export function NativeTraceDetail({
 
         {permissionLost ? (
           <p className="p-4 text-sm">{t("diagnose.quick.permissionLost")}</p>
+        ) : sourceUnavailable ? (
+          <div
+            className="flex h-full flex-col items-center justify-center gap-2 p-4 text-center text-sm"
+            role="status"
+          >
+            <p className="font-mono break-all">{traceId}</p>
+            <p className="text-muted-foreground">
+              {t("diagnose.job.task.originalTraces.unavailable")}
+            </p>
+            <Button variant="outline" size="sm" onClick={onClose}>
+              {t("common.close")}
+            </Button>
+          </div>
         ) : isError ? (
           <p className="p-4 text-sm">{t("traceLabels.traceLoadFailed")}</p>
         ) : isLoading ? (
@@ -1224,6 +1247,27 @@ export function NativeTraceDetail({
                       >
                         {t("diagnose.quick.open")}
                       </Button>
+                    ) : null}
+                    {onRunDiagnosis &&
+                    traceId &&
+                    agentUuid &&
+                    agentProduct &&
+                    userUuid ? (
+                      <TraceDiagnosisHistory
+                        key={JSON.stringify([
+                          userUuid,
+                          spaceId,
+                          agentUuid,
+                          traceId,
+                        ])}
+                        {...{
+                          spaceId,
+                          agentUuid,
+                          agentProduct,
+                          userUuid,
+                          traceId,
+                        }}
+                      />
                     ) : null}
                     <HeaderIconButton
                       label={t("share.title")}

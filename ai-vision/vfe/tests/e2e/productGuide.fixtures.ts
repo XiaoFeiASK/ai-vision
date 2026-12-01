@@ -41,6 +41,7 @@ export type FixtureState = {
   creates?: number
   keyWrites?: number
   markWrites?: number
+  savedFramework?: string | null
   secondApp?: string
   detailError?: boolean
   partialTrace?: boolean
@@ -342,9 +343,12 @@ export function guideFixture(
               name: "EZsell（测试响应）",
               runtime_type: "agent-framework",
               category: "framework",
-              metadata: state.demoWrites?.length
-                ? { onboarding_demo: { sample_digest: "test-demo" } }
-                : {},
+              metadata: {
+                framework: state.savedFramework,
+                ...(state.demoWrites?.length
+                  ? { onboarding_demo: { sample_digest: "test-demo" } }
+                  : {}),
+              },
               status: 1,
             },
             ...(state.secondApp
@@ -508,6 +512,11 @@ export function guideFixture(
   }
   if (path.endsWith("/mark-connected") && method === "POST") {
     state.markWrites = (state.markWrites ?? 0) + 1
+    if (path.endsWith(`/agents/${guideAgent}/mark-connected`)) {
+      const framework = (body?.metadata as { framework?: unknown })?.framework
+      if (framework === null || typeof framework === "string")
+        state.savedFramework = framework
+    }
     return ok({})
   }
   if (path.endsWith("/datasource-config"))

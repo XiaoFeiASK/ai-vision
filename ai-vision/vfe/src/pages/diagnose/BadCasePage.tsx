@@ -1,6 +1,6 @@
 import { useProductGuide } from "@/components/product-guide/useProductGuide"
 import { useCallback, useEffect, useMemo, useState } from "react"
-import { Link, useSearchParams } from "react-router-dom"
+import { Link, useLocation, useSearchParams } from "react-router-dom"
 import { useTranslation } from "react-i18next"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { History, RotateCcw } from "lucide-react"
@@ -71,6 +71,7 @@ export function BadCasePage() {
   const { currentSpace } = useSpace()
   const { user } = useUser()
   const queryClient = useQueryClient()
+  const location = useLocation()
   const [searchParams, setSearchParams] = useSearchParams()
 
   const agentProduct =
@@ -105,6 +106,9 @@ export function BadCasePage() {
   const pageTitle =
     view === "list" ? t("diagnose.badcase.listTitle") : t("nav.badcase")
   const selectedResultId = searchParams.get("detail") ?? null
+  const fromTraceHistory =
+    !!selectedResultId &&
+    location.state?.traceHistoryRecordUuid === selectedResultId
   const guideUserKey = user?.user_uuid
   const [qualityGuideStep, setQualityGuideStep] =
     useState<QualityOverviewGuideStepKey | null>(null)
@@ -612,6 +616,7 @@ export function BadCasePage() {
       {/* 统一抽屉:badcase 列表 + 概览 trace 共用 */}
       <TraceTranscriptDrawer
         key={`${user?.user_uuid}:${spaceId}:${effectiveRecordUuid ?? traceDetailId ?? "closed"}`}
+        revalidateRecordOnOpen={fromTraceHistory}
         recordUuid={diagnosisDenied ? null : effectiveRecordUuid}
         traceId={diagnosisDenied ? null : traceDetailId}
         jobUuid={traceJobUuid ?? jobUuid}

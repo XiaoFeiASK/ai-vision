@@ -199,10 +199,12 @@ export async function mcpPage(
   {
     traceDetail = false,
     spaceRole = 1,
+    spaceType = 2,
     spacePermissions = [],
     navigate = true,
   }: {
     traceDetail?: boolean
+    spaceType?: 1 | 2
     spaceRole?: number
     spacePermissions?: string[]
     navigate?: boolean
@@ -289,7 +291,7 @@ export async function mcpPage(
           {
             space_id: "space-a",
             name: "Review space",
-            type: 2,
+            type: spaceType,
             scope: 1,
             description: null,
             creator_name: "Reviewer",

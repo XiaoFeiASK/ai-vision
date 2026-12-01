@@ -6,6 +6,8 @@ from typing import Any, Protocol
 from sqlalchemy import Select
 from sqlalchemy.dialects import mysql
 
+from agentlens.infra.signoz.dialect import source_period_nanos
+
 _SQL_QUOTED = r"'(?:''|[^'])*'|\"(?:\"\"|[^\"])*\"|`(?:``|[^`])*`"
 _CONJUNCTION_GROUPING = re.compile(
     rf"({_SQL_QUOTED}|\bIN\s*\((?:{_SQL_QUOTED}|[^()'\"`])*\))|[()]",
@@ -88,6 +90,14 @@ class InMemorySignozClient:
                     continue
             result.append(r)
         order_sql = sql.replace("`", "")
+        if "min(period) AS first_period" in order_sql:
+            periods = [row["period"] for row in result if row.get("period") is not None]
+            return [
+                {
+                    "first_period": min(periods, key=source_period_nanos, default=None),
+                    "last_period": max(periods, key=source_period_nanos, default=None),
+                }
+            ]
         if re.match(r"SELECT\s+DISTINCT\s+trace_id\s+FROM\b", order_sql.lstrip(), re.IGNORECASE):
             result = [
                 {"trace_id": key} for key in dict.fromkeys(row.get("trace_id") for row in result)
@@ -137,12 +147,12 @@ class InMemorySignozClient:
     ) -> list[dict[str, Any]]:
         compiled = statement.compile(
             dialect=mysql.dialect(paramstyle="named"),
-            compile_kwargs={"render_postcompile": True},
         )
+        expanded = compiled.construct_expanded_state()
         return self.query(
-            str(compiled),
+            expanded.statement,
             log_sql=log_sql,
-            parameters=compiled.params,
+            parameters=expanded.parameters,
             preserve_attribute_types=preserve_attribute_types,
         )
 

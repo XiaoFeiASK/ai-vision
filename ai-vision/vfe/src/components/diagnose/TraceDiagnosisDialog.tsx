@@ -8,7 +8,7 @@ import { DialogContent } from "@/components/dialogs/DialogContent"
 import { Button } from "@/components/ui/button"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { useProductGuide } from "@/components/product-guide/useProductGuide"
-import { setAgentProductInSearch } from "@/agents/lib/agentDashboardRoute"
+import { qualityResultsUrl } from "./qualityResultsUrl"
 import { listModelConnections } from "@/features/model-connections/api"
 import { SpecialistConfigurationForm } from "./diagnoser/SpecialistConfigurationForm"
 import { TraceDiagnosisPanel } from "./TraceDiagnosisPanel"
@@ -53,19 +53,7 @@ export function TraceDiagnosisDialog({
     { state: "accepted" }
   > | null>(null)
   const [denied, setDenied] = useState(false)
-  const resultParams = new URLSearchParams({
-    spaceId,
-    agent: agentProduct,
-    agent_uuid: agentUuid,
-    view: "overview",
-  })
-  if (accepted) {
-    resultParams.set("job", accepted.job_uuid)
-    resultParams.set("task", accepted.task_uuid)
-  }
-  const resultSearch = (params: URLSearchParams) =>
-    setAgentProductInSearch(params.toString(), agentProduct, { agentUuid })
-  const resultsUrl = `/badcase?${resultSearch(resultParams)}`
+  const scope = { spaceId, agentProduct, agentUuid }
   return (
     <Dialog
       open
@@ -138,9 +126,14 @@ export function TraceDiagnosisDialog({
                   )
                 } else {
                   // Record links retain the immutable task and exact Agent instance.
-                  const params = new URLSearchParams(resultParams)
-                  params.set("detail", record.uuid)
-                  navigate(`/badcase?${resultSearch(params)}`)
+                  navigate(
+                    qualityResultsUrl(
+                      scope,
+                      record.job_uuid,
+                      record.task_uuid,
+                      record.uuid
+                    )
+                  )
                 }
               }}
             />
@@ -148,7 +141,11 @@ export function TraceDiagnosisDialog({
               <div className="mt-3 text-right">
                 <Link
                   className="text-xs text-primary underline underline-offset-4"
-                  to={resultsUrl}
+                  to={qualityResultsUrl(
+                    scope,
+                    accepted.job_uuid,
+                    accepted.task_uuid
+                  )}
                 >
                   {t("diagnose.quick.openQualityResults")}
                 </Link>

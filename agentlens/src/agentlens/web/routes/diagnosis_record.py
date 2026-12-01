@@ -8,14 +8,15 @@ from agentlens.domain.errors import Conflict, ExternalUnavailable, NotFound, Val
 from agentlens.infra.ob.tables.diagnoser_table import DiagnoserTable
 from agentlens.infra.signoz.client import SignozQueryError
 from agentlens.service.diagnosis_record_store import DiagnosisRecordStore
-from agentlens.service.execution_snapshot import record_snapshot_definition, snapshot_definitions
+from agentlens.service.execution_snapshot import snapshot_definitions
 from agentlens.web.deps import get_diagnoser_table, get_record_store
 from agentlens.web.schemas.common import ListResponse
 from agentlens.web.schemas.diagnosis_record import (
     DiagnosisRecordListItemOut,
     DiagnosisRecordOut,
-    ExecutionOut,
-    MetricOut,
+)
+from agentlens.web.schemas.diagnosis_record import (
+    record_detail_out as _out,
 )
 from agentlens.web.schemas.feedback import FeedbackSubmit
 
@@ -56,51 +57,6 @@ def _list_out(r) -> DiagnosisRecordListItemOut:
         reviewed_at=r.reviewed_at,
         diagnosed_at=r.diagnosed_at,
         target_created_at=r.target_created_at,
-    )
-
-
-def _metric_out(metric) -> MetricOut:
-    return MetricOut(
-        name=metric.name,
-        verdict=metric.verdict,
-        reason=metric.reason,
-        evidence=metric.evidence,
-    )
-
-
-def _out(r) -> DiagnosisRecordOut:
-    metrics_out = [_metric_out(metric) for metric in r.metrics]
-    return DiagnosisRecordOut(
-        space_uuid=r.space_uuid,
-        diagnoser_definition=record_snapshot_definition(
-            r.trace_snapshot, r.diagnoser_uuid, r.diagnoser_version
-        ),
-        uuid=r.uuid,
-        task_uuid=r.task_uuid,
-        job_uuid=r.job_uuid,
-        diagnoser_uuid=r.diagnoser_uuid,
-        diagnoser_version=r.diagnoser_version,
-        target_type=r.target_type,
-        target_id=r.target_id,
-        owner_id=r.owner_id,
-        exp_ver_id=r.exp_ver_id,
-        model=r.model,
-        verdict=r.verdict,
-        summary=r.summary,
-        execution=ExecutionOut(
-            status=r.execution.status,
-            code=r.execution.code,
-            msg=r.execution.msg,
-            evidence=r.execution.evidence,
-        ),
-        trace_snapshot=r.trace_snapshot,
-        review_status=r.review_status,
-        feedback=r.feedback,
-        reviewed_by=r.reviewed_by,
-        reviewed_at=r.reviewed_at,
-        diagnosed_at=r.diagnosed_at,
-        target_created_at=r.target_created_at,
-        metrics=metrics_out,
     )
 
 

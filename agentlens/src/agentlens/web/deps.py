@@ -147,7 +147,9 @@ def get_task_stats_store(
     dialect: ColumnDialectDep,
 ) -> TaskStatsStore:
     s = get_settings()
-    return TaskStatsStore(reader, writer, table=s.diagnosis_record_table, dialect=dialect)
+    return TaskStatsStore(
+        reader, writer, table=s.diagnosis_record_table, dialect=dialect, service_token=s.token
+    )
 
 
 _RUNTIME_REF: dict = {}  # 运行期由 main.py 设置 {'runtime': Runtime 实例}

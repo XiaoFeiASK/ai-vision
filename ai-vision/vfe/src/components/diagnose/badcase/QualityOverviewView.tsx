@@ -23,6 +23,7 @@ import { getTask } from "../jobApi"
 import type { QuickInvalidatedScope } from "../TraceDiagnosisPanel"
 
 import { fetchDiagnosisStats, listJobs } from "../diagnoseApi"
+import { ExecutionTraceLinks } from "../ExecutionTraceLinks"
 import { DiagnosisScopeSummary } from "../DiagnosisScopeSummary"
 import { scopeFromQuality } from "../diagnosisScope"
 import { isUserSharedSpace } from "../resourceScopes"
@@ -31,6 +32,7 @@ import type {
   DiagnosisStatsDiagnoser,
   OverviewTraceEvidence,
 } from "../types"
+import { SkippedChecks } from "./SkippedChecks"
 import { CategoryCard, CategoryDetailSection } from "./overview/CategoryViews"
 import {
   categoryTrend,
@@ -256,11 +258,16 @@ export function QualityOverviewView({
       }),
     enabled: canQuerySelectedJob && !exceedsMaxRange,
   })
+  const metadataTaskUuid =
+    taskUuid ?? findStatsTask(query.data?.tasks ?? [])?.task_uuid
   const taskQuery = useQuery({
-    queryKey: ["quick-task", identity, taskUuid],
-    queryFn: () => getTask(spaceId, taskUuid!),
+    queryKey: ["quick-task", identity, metadataTaskUuid],
+    queryFn: () => getTask(spaceId, metadataTaskUuid!),
     enabled:
-      canQuerySelectedJob && !!taskUuid && !!user?.user_uuid && !pointRevoked,
+      canQuerySelectedJob &&
+      !!metadataTaskUuid &&
+      !!user?.user_uuid &&
+      !pointRevoked,
     retry: false,
     refetchInterval: (q) =>
       q.state.error
@@ -274,7 +281,7 @@ export function QualityOverviewView({
   const task = taskQuery.data
   const taskMatchesScope =
     !!task &&
-    task.uuid === taskUuid &&
+    task.uuid === metadataTaskUuid &&
     task.job_uuid === jobUuid &&
     (!task.quick_run || task.quick_run.agent_uuid === agentUuid)
   const currentTaskSucceeded =
@@ -597,6 +604,40 @@ export function QualityOverviewView({
   }
 
   if (!query.data && !taskUuid) return null
+  let originalTraceLinks = null
+  if (canQuerySelectedJob && currentAgent && !pointRevoked) {
+    if (taskQuery.isSuccess && taskMatchesScope && !denied) {
+      originalTraceLinks = (
+        <ExecutionTraceLinks
+          task={task}
+          scope={{
+            spaceId,
+            agentUuid,
+            agentProduct: currentAgent.agent_product,
+          }}
+        />
+      )
+    } else if (!taskUuid && taskMetadataUnavailable) {
+      originalTraceLinks = (
+        <div
+          role="status"
+          className="flex flex-wrap items-center gap-2 text-sm"
+        >
+          <span>{t("diagnose.job.task.originalTraces.linksLoadError")}</span>
+          {!denied && (
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={taskQuery.isFetching}
+              onClick={() => void taskQuery.refetch()}
+            >
+              {t("common.retry")}
+            </Button>
+          )}
+        </div>
+      )
+    }
+  }
   if (!resolvedTask) {
     return (
       <div data-quality-guide="empty">
@@ -636,6 +677,7 @@ export function QualityOverviewView({
             ) : null}
           </div>
         ) : null}
+        {originalTraceLinks}
         <EmptyQualityOverviewRow categories={categoryDefinitions} />
       </div>
     )
@@ -660,11 +702,15 @@ export function QualityOverviewView({
 
   return (
     <div className="space-y-3">
+      {displayedTaskUuid === metadataTaskUuid ? originalTraceLinks : null}
       {displayedTask ? (
-        <DiagnosisScopeSummary
-          scope={scopeFromQuality(displayedTask)}
-          scoreUnavailable={displayedTask.global.score === null}
-        />
+        <>
+          <DiagnosisScopeSummary
+            scope={scopeFromQuality(displayedTask)}
+            scoreUnavailable={displayedTask.global.score === null}
+          />
+          <SkippedChecks key={displayedTask.task_uuid} task={displayedTask} />
+        </>
       ) : null}
       <div className="grid grid-cols-1 items-start gap-3 lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)_minmax(0,5fr)]">
         <article

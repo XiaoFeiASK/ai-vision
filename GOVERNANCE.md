@@ -80,6 +80,10 @@ A Member can narrow their scope or step back by updating the nomination issue an
 
 Add one entry per approved Member with their GitHub handle, agreed area, effective date, and a link to the nomination decision. Mark former Members with their end date.
 
+| Member | Agreed responsibilities | Effective date | Nomination record |
+|---|---|---|---|
+| [@knqiufan](https://github.com/knqiufan) | Web platform: triage user-reported issues and verify fixes against the original reports. | 2026-12-01 | [Approval](https://github.com/antgroup/ai-vision/issues/111#issuecomment-7298394546), [recommendation](https://github.com/antgroup/ai-vision/issues/111#issuecomment-7297688153) |
+
 ## Contributor growth and future governance
 
 Maintenance responsibilities can grow from reproductions, documentation, tests, reviews, and focused implementations. Existing maintainers may nominate contributors, and contributors may apply. Core maintainers decide based on sustained responsibility, domain knowledge, review quality, and collaboration, recording the scope the person agrees to own and the permissions needed. Employer, job title, or PR count does not automatically confer permissions.

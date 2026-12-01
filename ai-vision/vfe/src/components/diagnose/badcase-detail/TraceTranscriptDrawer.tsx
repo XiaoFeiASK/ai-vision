@@ -1,4 +1,11 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
+import {
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react"
 import { useTranslation } from "react-i18next"
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query"
 import { toast } from "sonner"
@@ -55,6 +62,7 @@ import {
 interface TraceTranscriptDrawerProps {
   /** 入口 A:从 badcase 列表,传 record UUID(从中推导 trace 参数) */
   recordUuid?: string | null
+  revalidateRecordOnOpen?: boolean
   /** 入口 B:从概览 trace 列表,直接传 trace 参数 */
   traceId?: string | null
   jobUuid?: string
@@ -123,6 +131,7 @@ export function TraceTranscriptDrawer(props: TraceTranscriptDrawerProps) {
         userUuid,
         props.agentUuid,
         props.recordUuid,
+        props.revalidateRecordOnOpen,
       ])}
       {...props}
       spaceId={spaceId}
@@ -133,6 +142,7 @@ export function TraceTranscriptDrawer(props: TraceTranscriptDrawerProps) {
 
 function TraceTranscriptDrawerContent({
   recordUuid,
+  revalidateRecordOnOpen = false,
   traceId: propsTraceId,
   jobUuid: propsJobUuid,
   centerTime: propsCenterTime,
@@ -191,15 +201,27 @@ function TraceTranscriptDrawerContent({
   const open = !!effectiveRecordUuid || !!propsTraceId
 
   // ── 诊断 record 拉取(入口 A 必须;入口 B 有 recordUuid 时也拉) ──
+  const recordKey = [
+    "diagnosis-record",
+    spaceId,
+    effectiveRecordUuid,
+    agentUuid,
+    userUuid,
+  ]
+  const openId = useId()
   const recordQuery = useQuery({
-    queryKey: [
-      "diagnosis-record",
-      spaceId,
-      effectiveRecordUuid,
-      agentUuid,
-      userUuid,
-    ],
-    queryFn: () => getRecord(spaceId, effectiveRecordUuid!),
+    // A retry rewrites the same UUID. A history open needs its own read, including
+    // when another drawer's request for the previous attempt is still in flight.
+    queryKey: revalidateRecordOnOpen ? [...recordKey, openId] : recordKey,
+    ...(revalidateRecordOnOpen && { gcTime: 0 }),
+    queryFn: (context) =>
+      getRecord(
+        spaceId,
+        effectiveRecordUuid!,
+        revalidateRecordOnOpen
+          ? { cache: "no-store", signal: context.signal }
+          : undefined
+      ),
     enabled: open && !!effectiveRecordUuid && !!spaceId && !!userUuid,
     retry: false,
     refetchInterval: (q) =>
@@ -328,10 +350,7 @@ function TraceTranscriptDrawerContent({
         toast.info(t("diagnose.badcase.feedbackSyncing"))
         return
       }
-      queryClient.setQueryData(
-        ["diagnosis-record", spaceId, effectiveRecordUuid, agentUuid, userUuid],
-        result.record
-      )
+      queryClient.setQueriesData({ queryKey: recordKey }, result.record)
       setAwaitingReview(null)
       toast.success(t("diagnose.badcase.feedbackSuccess"))
       queryClient.invalidateQueries({ queryKey: ["quick-records"] })

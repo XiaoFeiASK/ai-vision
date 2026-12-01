@@ -219,6 +219,44 @@ def _record_from_row(row: dict[str, Any]) -> DiagnosisRecord:
     return rec
 
 
+def _history_record(row, check_identities, trace_id, space_uuid):
+    """Verify the winning canonical detail against its envelope and the authorized check."""
+    if any(row.get(key) not in (None, "", space_uuid) for key in ("space_id", "span_space")):
+        return None
+    try:
+        record = _record_from_row(row)
+        identity = (
+            record.job_uuid,
+            record.task_uuid,
+            int(record._attempt or 0),
+            record.diagnoser_uuid,
+        )
+        if (
+            identity not in check_identities
+            or record.target_type != TargetType.TRACE
+            or record.target_id != trace_id
+            or record.space_uuid not in ("", space_uuid)
+            or not _SAFE_ID.fullmatch(record.uuid)
+            or any(
+                row.get("attributes." + key) != getattr(record, key)
+                for key in (
+                    "uuid",
+                    "job_uuid",
+                    "task_uuid",
+                    "diagnoser_uuid",
+                    "target_id",
+                    "target_type",
+                    "verdict",
+                )
+            )
+        ):
+            return None
+    except (AttributeError, KeyError, TypeError, ValueError, OverflowError, OSError):
+        # A missing or invalid canonical body cannot open standard detail.
+        return None
+    return identity, record
+
+
 def _list_item_from_row(row: dict[str, Any]) -> DiagnosisRecordListItem:
     d = _strip_prefix(row)
     from agentlens.service.execution_snapshot import record_snapshot_definition
@@ -572,6 +610,53 @@ class DiagnosisRecordStore:
     def _order_by_period_desc(self) -> str:
         return f" ORDER BY {self._c('period')} DESC"
 
+    def trace_history_records(self, check_identities, *, trace_id: str, space_uuid: str) -> dict:
+        """Latest visible Record per authorized (Job, Task, attempt, Diagnoser) identity."""
+        task_uuids = sorted({identity[1] for identity in check_identities})
+        if not task_uuids:
+            return {}
+        parameters = {f"task_{i}": value for i, value in enumerate(task_uuids)}
+        tasks = ", ".join(":" + key for key in parameters)
+        parameters.update(trace_id=trace_id, space_uuid=space_uuid)
+        where = self._detail_where(parameters)
+        uuid = self._c("attributes.uuid")
+        space = self._c("space_id")
+        candidates = (
+            f"SELECT {uuid} FROM {self.table} WHERE {where} "
+            f"AND {self._c('attributes.task_uuid')} IN ({tasks}) "
+            f"AND {self._c('attributes.target_type')} = 'trace' "
+            f"AND {self._c('attributes.target_id')} = :trace_id "
+            f"AND ({space} = :space_uuid OR {space} IS NULL OR {space} = '')"
+        )
+        # A UUID link opens the global latest detail version, even when that
+        # version no longer matches the original task, trace, or recorded Space.
+        attempt = self.dialect.int_col("attributes.attempt")
+        period = self._c("period")
+        span_space = self.dialect.nullable_text_col("attributes.space_id")
+        versions = (
+            # Preserve the detail envelope, including absent legacy attributes.
+            f"SELECT *, {span_space} AS span_space, "
+            f"RANK() OVER (PARTITION BY {uuid} ORDER BY {self._detail_order()}) AS version_rank, "
+            f"COUNT(*) OVER (PARTITION BY {uuid}, {attempt}, {period}) AS version_count "
+            f"FROM {self.table} WHERE {where} AND {uuid} IN ({candidates})"
+        )
+        rows = self.reader.query(
+            f"SELECT * FROM ({versions}) versions WHERE version_rank = 1 AND version_count = 1 "
+            "AND (space_id = :space_uuid OR space_id IS NULL OR space_id = '') "
+            "AND (span_space = :space_uuid OR span_space IS NULL OR span_space = '')",
+            parameters=parameters,
+        )
+        matches = {}
+        for row in rows:
+            match = _history_record(row, check_identities, trace_id, space_uuid)
+            if match is None:
+                continue
+            identity, record = match
+            rank = (_datetime_rank(row["period"]), record.uuid)
+            if identity not in matches or matches[identity][0] < rank:
+                matches[identity] = (rank, record)
+        return {identity: record for identity, (_, record) in matches.items()}
+
     def query_trace_records(
         self,
         *,
@@ -778,22 +863,26 @@ class DiagnosisRecordStore:
         rows = self.reader.query(sql)
         return _dedup_latest([_record_from_row(r) for r in rows])
 
-    def get_record(self, uuid: str) -> DiagnosisRecord | None:
-        end = datetime.now().isoformat(timespec="microseconds")
-        start = (datetime.now() - timedelta(days=90)).strftime("%Y-%m-%d %H:%M:%S")
-        parameters = {"record_uuid": _esc(uuid)}
-        uuid_col = self._c("attributes.uuid")
-        where = [
-            *self._base_where(parameters=parameters),
-            f"{uuid_col} = :record_uuid",
-            self.dialect.time_ge("period", _esc(start, _SAFE_TS)),
-            self.dialect.time_lt("period", _esc(end, _SAFE_VERSION_TS)),
+    def _record_detail_window(self) -> list[str]:
+        now = datetime.now()
+        start = (now - timedelta(days=90)).strftime("%Y-%m-%d %H:%M:%S")
+        return [
+            self.dialect.time_ge("period", start),
+            self.dialect.time_lt("period", now.isoformat(timespec="microseconds")),
         ]
-        attempt_col = self.dialect.int_col("attributes.attempt")
-        sql = (
-            self._select_all(where)
-            + f" ORDER BY {attempt_col} DESC, {self._c('period')} DESC LIMIT 1"
+
+    def _detail_where(self, parameters):
+        return " AND ".join(
+            [*self._base_where(parameters=parameters), *self._record_detail_window()]
         )
+
+    def _detail_order(self):
+        return f"{self.dialect.int_col('attributes.attempt')} DESC, {self._c('period')} DESC"
+
+    def get_record(self, uuid: str) -> DiagnosisRecord | None:
+        parameters = {"record_uuid": _esc(uuid)}
+        where = [self._detail_where(parameters), f"{self._c('attributes.uuid')} = :record_uuid"]
+        sql = self._select_all(where) + f" ORDER BY {self._detail_order()} LIMIT 1"
         rows = self.reader.query(sql, parameters=parameters)
         if not rows:
             return None

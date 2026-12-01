@@ -6,6 +6,7 @@
  * 底部：取消按钮（pending/dispatched 状态可点）+ 关闭
  */
 
+import { Link } from "react-router-dom"
 import { useState } from "react"
 import { useTranslation } from "react-i18next"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
@@ -32,6 +33,10 @@ import {
 } from "@/components/ui/dialog"
 import { DialogContent } from "@/components/dialogs/DialogContent"
 
+import { useAgent } from "@/contexts/AgentContext"
+import { ExecutionTraceLinks } from "../ExecutionTraceLinks"
+import { qualityResultsUrl } from "../qualityResultsUrl"
+import type { JobDTO } from "../types"
 import { useUser } from "@/contexts/UserContext"
 import { useSpace } from "@/contexts/SpaceContext"
 
@@ -41,18 +46,21 @@ import { TaskStatsContent } from "./TaskOutcomeContent"
 
 interface TaskDetailDialogProps {
   spaceId: string
+  job: JobDTO | null
   taskUuid: string | null
   onClose: () => void
 }
 
 export function TaskDetailDialog({
   spaceId,
+  job,
   taskUuid,
   onClose,
 }: TaskDetailDialogProps) {
   const { t, i18n } = useTranslation()
   const { user } = useUser()
   const { currentSpace } = useSpace()
+  const { currentAgent } = useAgent()
   const canManage =
     currentSpace?.id === spaceId &&
     currentSpace.permissions.includes("diagnosis.job.manage")
@@ -90,6 +98,19 @@ export function TaskDetailDialog({
   })
 
   const task = taskQuery.isError ? undefined : taskQuery.data
+  const scope =
+    currentSpace?.id === spaceId &&
+    job &&
+    currentAgent?.uuid === job.agent_uuid &&
+    task?.uuid === taskUuid &&
+    task?.job_uuid === job.uuid &&
+    (!task.quick_run || task.quick_run.agent_uuid === job.agent_uuid)
+      ? {
+          spaceId,
+          agentUuid: job.agent_uuid,
+          agentProduct: currentAgent.agent_product,
+        }
+      : null
   const canCancel =
     canManage &&
     !task?.quick_run &&
@@ -207,6 +228,15 @@ export function TaskDetailDialog({
                 </>
               ) : null}
 
+              {scope ? (
+                <>
+                  <dt className="text-muted-foreground">{t("nav.trace")}</dt>
+                  <dd>
+                    <ExecutionTraceLinks scope={scope} task={task} />
+                  </dd>
+                </>
+              ) : null}
+
               {task.stats ||
               task.status === "succeeded" ||
               task.status === "failed" ? (
@@ -225,6 +255,13 @@ export function TaskDetailDialog({
         </div>
 
         <DialogFooter className="shrink-0">
+          {scope && task ? (
+            <Button asChild size="sm">
+              <Link to={qualityResultsUrl(scope, task.job_uuid, task.uuid)}>
+                {t("diagnose.quick.openQualityResults")}
+              </Link>
+            </Button>
+          ) : null}
           {canCancel ? (
             <Button
               variant="destructive"

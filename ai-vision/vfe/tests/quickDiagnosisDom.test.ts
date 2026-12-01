@@ -1236,6 +1236,72 @@ test("record transcript keeps its saved mask after a delayed unmasked live respo
   })
 })
 
+test("ordinary record detail reuses its fresh body on reopen", async () => {
+  await withQuickDOM(async ({ dom, render }) => {
+    let reads = 0
+    globalThis.fetch = async (url) => {
+      assert.ok(String(url).endsWith("records/record-safe"))
+      reads++
+      return success(transcriptRecord())
+    }
+    const Drawer = loadTranscriptDrawer()
+    const open = () =>
+      render(
+        createElement(Drawer, {
+          ...transcriptTraceProps,
+          recordUuid: "record-safe",
+        })
+      )
+    await open()
+    assert.match(dom.window.document.body.textContent ?? "", /\[PROTECTED\]/)
+    await render(null)
+    await open()
+    assert.match(dom.window.document.body.textContent ?? "", /\[PROTECTED\]/)
+    assert.equal(reads, 1)
+  })
+})
+
+test("opening a history record starts a new read while an earlier detail request is pending", async () => {
+  await withQuickDOM(async ({ dom, render, settle }) => {
+    const old = deferredResponse()
+    const current = deferredResponse()
+    let reads = 0
+    globalThis.fetch = async (url, init) => {
+      assert.ok(String(url).endsWith("records/record-safe"))
+      reads++
+      if (reads === 1) return old.promise
+      assert.equal(init?.cache, "no-store")
+      return current.promise
+    }
+    const Drawer = loadTranscriptDrawer()
+    const props = { ...transcriptTraceProps, recordUuid: "record-safe" }
+    await render(createElement(Drawer, props))
+    await render(null)
+    await render(
+      createElement(Drawer, { ...props, revalidateRecordOnOpen: true })
+    )
+    assert.equal(reads, 2)
+    await act(async () => {
+      old.resolve(
+        success(transcriptRecord(undefined, { summary: "Earlier attempt" }))
+      )
+      await tick()
+    })
+    assert.doesNotMatch(
+      dom.window.document.body.textContent ?? "",
+      /Earlier attempt/
+    )
+    await act(async () => {
+      current.resolve(
+        success(transcriptRecord(undefined, { summary: "Latest attempt" }))
+      )
+      await tick()
+    })
+    await settle()
+    assert.match(dom.window.document.body.textContent ?? "", /Latest attempt/)
+  })
+})
+
 test("record transcript ignores a cached live projection while its Record is loading", async () => {
   await withQuickDOM(async ({ dom, client, render, settle }) => {
     const delayedRecord = deferredResponse()

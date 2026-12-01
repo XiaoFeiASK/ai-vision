@@ -418,6 +418,8 @@ def build_execution_snapshot(
         entry["digest"] = _digest(entry)
         frozen.append(entry)
     dataset_spec = _pick(dataset.spec, _DATASET_FIELDS)
+    if dataset.spec.get("scope_type") in ("personal", "space"):
+        dataset_spec["scope_type"] = dataset.spec["scope_type"]
     dataset_spec["query"] = _pick(dataset.query_spec(), _QUERY_FIELDS)
     query = dataset_spec["query"]
     query.setdefault("time_range", "1d")

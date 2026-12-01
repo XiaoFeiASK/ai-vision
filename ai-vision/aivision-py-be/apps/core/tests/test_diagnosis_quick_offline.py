@@ -32,15 +32,22 @@ from apps.core.services.diagnosis_quick_input import QuickRunError
 class QuickOfflineTests(unittest.TestCase):
     def test_operation_denial_precedes_remote_lookup_even_when_upstream_is_down(self):
         from rest_framework.test import APIRequestFactory, force_authenticate
-        from apps.core.views import agentlens_proxy as proxy
-        from apps.core.views import diagnosis_quick_run as views
+
         from apps.core.permissions.constants import (
             DIAGNOSIS_JOB_MANAGE,
             DIAGNOSIS_MANAGE,
             DIAGNOSIS_READ,
         )
+        from apps.core.views import agentlens_proxy as proxy
+        from apps.core.views import diagnosis_quick_run as views
 
         cases = (
+            (
+                views.OriginalTraceWindowView,
+                "get",
+                {"task_uuid": "task", "trace_id": "trace"},
+                DIAGNOSIS_READ,
+            ),
             (proxy.DiagnoserListView, "post", {}, DIAGNOSIS_MANAGE),
             (
                 proxy.DiagnoserCopyView,
@@ -117,6 +124,55 @@ class QuickOfflineTests(unittest.TestCase):
                 self.assertEqual(authorize.call_args.kwargs["permission"], permission)
                 remote.assert_not_called()
                 receipts.select_related.assert_not_called()
+
+    def test_original_trace_window_requires_exact_authorized_task_agent_and_selection(
+        self,
+    ):
+        from apps.core.views.diagnosis_quick_run import OriginalTraceWindowView
+
+        view = OriginalTraceWindowView()
+        view.quick_contexts = {
+            "task": (
+                None,
+                {
+                    "agent_uuid": "agent",
+                    "job_uuid": "original",
+                    "trace_ids": ["selected"],
+                },
+            )
+        }
+        with patch.object(
+            service, "remote", return_value={"trace_id": "selected", "window": None}
+        ) as remote:
+            for task, agent, trace in (
+                ("other", "agent", "selected"),
+                ("task", "other", "selected"),
+                ("task", None, "selected"),
+                ("task", "agent", "outside"),
+            ):
+                with (
+                    self.subTest(task=task, agent=agent, trace=trace),
+                    self.assertRaises(QuickRunError),
+                ):
+                    view.get(
+                        SimpleNamespace(query_params={"agent_uuid": agent}),
+                        "space",
+                        task,
+                        trace,
+                    )
+            remote.assert_not_called()
+            response = view.get(
+                SimpleNamespace(
+                    query_params={"agent_uuid": "agent", "job_uuid": "ignored"}
+                ),
+                "space",
+                "task",
+                "selected",
+            )
+            self.assertIsNone(response.data["data"]["window"])
+            remote.assert_called_once_with(
+                "GET", "trace/selected/source-window", params={"job_uuid": "original"}
+            )
 
     def test_mixed_collection_hides_only_denied_quick_rows(self):
         from apps.core.views.diagnosis_quick_run import QuickGuardedAPIView

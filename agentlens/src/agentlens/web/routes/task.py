@@ -1,8 +1,9 @@
 from datetime import datetime
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Query
 
+from agentlens.domain.check_evidence import public_skip_reasons
 from agentlens.domain.enums import TaskStatus
 from agentlens.domain.errors import Conflict, NotFound, Validation
 from agentlens.domain.judge_usage import judge_request_summary
@@ -36,6 +37,13 @@ def _out(t: Task) -> TaskOut:
             summary_state = "available"
         except (TypeError, ValueError, KeyError):
             summary_state = "unavailable"
+    stats = t.stats
+    if isinstance(stats, dict) and "skip_reasons" in stats:
+        reasons = stats["skip_reasons"]
+        stats = {
+            **stats,
+            "skip_reasons": public_skip_reasons(reasons) if isinstance(reasons, dict) else {},
+        }
     return TaskOut(
         judge_request_summary=request_summary,
         judge_request_summary_state=summary_state,
@@ -48,12 +56,22 @@ def _out(t: Task) -> TaskOut:
         finished_at=t.finished_at,
         attempt=t.attempt,
         msg=t.msg,
-        stats=t.stats,
+        stats=stats,
         definition_source=definition_source,
         diagnoser_definitions=definitions,
         gmt_create=t.gmt_create,
         gmt_modified=t.gmt_modified,
     )
+
+
+def _local_schedule_bound(value: datetime | None) -> datetime | None:
+    # The database stores AgentLens local wall time in naive DATETIME columns.
+    if value is None or value.utcoffset() is None:
+        return value
+    try:
+        return value.astimezone().replace(tzinfo=None)
+    except (OverflowError, ValueError) as exc:
+        raise Validation("task time bound is outside the supported local datetime range") from exc
 
 
 @router.get("/tasks", response_model=ListResponse[TaskOut])
@@ -65,7 +83,10 @@ def list_tasks(
     end_time: datetime | None = None,
     limit: int = Query(20, ge=1, le=200),
     offset: int = Query(0, ge=0),
+    sort_by: Literal["gmt_modified", "scheduled_at"] = "gmt_modified",
 ) -> ListResponse[TaskOut]:
+    start_time = _local_schedule_bound(start_time)
+    end_time = _local_schedule_bound(end_time)
     rows = table.list_tasks(
         status=status,
         job_uuid=job_uuid,
@@ -73,6 +94,7 @@ def list_tasks(
         scheduled_end_time=end_time,
         limit=limit,
         offset=offset,
+        sort_by_scheduled_at=sort_by == "scheduled_at",
     )
     total = table.count_tasks(
         status=status,

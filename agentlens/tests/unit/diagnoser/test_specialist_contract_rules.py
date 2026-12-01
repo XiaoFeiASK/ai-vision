@@ -90,7 +90,10 @@ def test_captured_length_cutoff_skips_even_if_the_prefix_parses():
     ids=["missing", "redacted", "truncated", "oversized", "multiple-parts"],
 )
 def test_incomplete_or_ambiguous_output_skips(output):
-    assert isinstance(json_check(trace(output=output)), ApplicabilitySkipped)
+    skip = json_check(trace(output=output))
+    assert isinstance(skip, ApplicabilitySkipped)
+    if output is None or skip.code == "privacy_redacted":
+        assert (skip.phase, skip.evidence) == ("evaluate", ("final_response",))
 
 
 def completed_tool(*, name="tenant.retrieve", terminal="success", number=1, **extra):

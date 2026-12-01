@@ -1,9 +1,11 @@
-from datetime import UTC, datetime
+import time
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
 from agentlens.domain.enums import TaskStatus
 from agentlens.domain.task import Task
+from agentlens.infra.ob.models import TaskModel
 from agentlens.infra.ob.tables.task_table import TaskTable
 from agentlens.utils.uuid_gen import new_task_uuid
 from agentlens.web.routes.task import list_tasks
@@ -95,8 +97,21 @@ def test_known_schema_historical_revision_exposes_only_safe_definition_metadata(
         creator=None,
         modifier=None,
         execution_snapshot=snapshot,
+        stats={
+            "skip_reasons": {
+                "dg-old": {
+                    "missing_required_evidence: private text": 1,
+                    "private reason": 2,
+                    "another private reason": 1,
+                    "legacy_query_input_missing_or_blank": 1,
+                }
+            }
+        },
     )
     result = _out(task)
+    assert result.stats["skip_reasons"] == {
+        "dg-old": {"other": 3, "query_missing_or_blank": 1, "missing_required_evidence": 1}
+    }
     assert result.definition_source == "task_snapshot"
     assert result.diagnoser_definitions["dg-old"]["name"] == "Historical label"
     assert result.diagnoser_definitions["dg-old"]["revision"] == "0.9.0"
@@ -349,3 +364,120 @@ def test_list_tasks_paginates_and_returns_full_total(client, session):
     assert len(first_page["items"]) == 20
     assert second_page["total"] == 25
     assert len(second_page["items"]) == 5
+
+
+@pytest.fixture
+def shanghai_timezone(monkeypatch):
+    with monkeypatch.context() as patch:
+        patch.setenv("TZ", "Asia/Shanghai")
+        time.tzset()
+        try:
+            yield
+        finally:
+            patch.undo()
+            time.tzset()
+
+
+def test_list_tasks_history_filters_and_sorts_before_paging(client, session, shanghai_timezone):
+    # Browser midnight at UTC-07:00 is 15:00 in the AgentLens process.
+    start = datetime(2026, 6, 7, 15)
+    end = start + timedelta(hours=1)
+    job_uuid = "j-history"
+    first_tied = TaskModel(uuid="t-z-tied", job_uuid=job_uuid, scheduled_at=start)
+    second_tied = TaskModel(uuid="t-a-tied", job_uuid=job_uuid, scheduled_at=start)
+    newer = [
+        TaskModel(
+            uuid=f"t-history-{index}",
+            job_uuid=job_uuid,
+            scheduled_at=end - timedelta(minutes=index),
+        )
+        for index in range(49)
+    ]
+    older = TaskModel(
+        uuid="t-old-modified",
+        job_uuid=job_uuid,
+        scheduled_at=start - timedelta(seconds=1),
+    )
+    future = TaskModel(
+        uuid="t-future",
+        job_uuid=job_uuid,
+        scheduled_at=end + timedelta(seconds=1),
+    )
+    other_job = TaskModel(uuid="t-other-job", job_uuid="j-other", scheduled_at=end)
+    for row in [first_tied, second_tied, *newer, older, other_job]:
+        row.status = TaskStatus.SUCCEEDED.value
+        row.gmt_create = end
+        row.gmt_modified = end
+        session.add(row)
+    older.gmt_modified = end + timedelta(minutes=1)
+    session.commit()
+
+    params = {
+        "job_uuid": job_uuid,
+        "start_time": "2026-06-07T00:00:00-07:00",
+        "end_time": "2026-06-07T08:00:00Z",
+        "sort_by": "scheduled_at",
+        "limit": 50,
+    }
+    response = client.get("/api/v1/tasks", params=params)
+    assert response.status_code == 200
+    first_page = response.json()
+    assert first_page["total"] == 51
+    assert [item["uuid"] for item in first_page["items"]] == [
+        *(row.uuid for row in newer),
+        second_tied.uuid,
+    ]
+
+    # Updating the last item and inserting a run after the window must preserve paging.
+    first_tied.status = TaskStatus.FAILED.value
+    first_tied.gmt_modified = end + timedelta(minutes=2)
+    future.status = TaskStatus.SUCCEEDED.value
+    future.gmt_create = end + timedelta(seconds=1)
+    future.gmt_modified = end + timedelta(seconds=1)
+    session.add(future)
+    session.commit()
+    response = client.get("/api/v1/tasks", params={**params, "offset": 50})
+    assert response.status_code == 200
+    last_page = response.json()
+    assert last_page["total"] == 51
+    assert [item["uuid"] for item in last_page["items"]] == [first_tied.uuid]
+    assert last_page["items"][0]["status"] == "failed"
+
+    page_times = [
+        item["scheduled_at"] for page in (first_page, last_page) for item in page["items"]
+    ]
+    assert page_times == [
+        f"{row.scheduled_at.isoformat()}+08:00" for row in [*newer, second_tied, first_tied]
+    ]
+
+    # Legacy callers still see the most recently modified run first.
+    response = client.get("/api/v1/tasks", params={"job_uuid": job_uuid})
+    assert response.status_code == 200
+    legacy_page = response.json()
+    assert legacy_page["total"] == 53
+    assert len(legacy_page["items"]) == 20
+    assert [item["uuid"] for item in legacy_page["items"][:2]] == [
+        first_tied.uuid,
+        older.uuid,
+    ]
+
+    # Naive bounds retain their previous meaning as local wall time.
+    response = client.get(
+        "/api/v1/tasks",
+        params={
+            **params,
+            "start_time": start.isoformat(),
+            "end_time": end.isoformat(),
+            "offset": 50,
+        },
+    )
+    assert response.status_code == 200
+    assert response.json() == last_page
+
+    response = client.get("/api/v1/tasks", params={**params, "offset": 100})
+    assert response.status_code == 200
+    assert response.json() == {"items": [], "total": 51}
+
+    response = client.get("/api/v1/tasks", params={**params, "status": "succeeded", "offset": 50})
+    assert response.status_code == 200
+    assert response.json() == {"items": [], "total": 50}

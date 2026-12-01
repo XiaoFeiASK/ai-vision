@@ -472,10 +472,14 @@ export function useOnboardingTraceVerification({
   product,
   projectUuid,
   frameworkUpdate,
+  verificationFramework = frameworkUpdate,
+  onFrameworkSaved,
 }: {
   product: string
   projectUuid: string | null
   frameworkUpdate?: string | null
+  verificationFramework?: string | null
+  onFrameworkSaved?: (framework: string | null) => void
 }) {
   const { currentSpace } = useSpace()
   const { refreshAgents } = useAgent()
@@ -521,7 +525,7 @@ export function useOnboardingTraceVerification({
     projectUuid,
     normalizedTraceId,
     expectedCount: expectedCount.trim(),
-    frameworkUpdate,
+    framework: verificationFramework,
   })
   if (attempt && attempt.key !== key) setAttempt(null)
   const activeKey = useRef(key)
@@ -589,6 +593,7 @@ export function useOnboardingTraceVerification({
         return
       }
       if (stillCurrent()) setAttempt({ key, status: "verified", report })
+      if (frameworkUpdate !== undefined) onFrameworkSaved?.(frameworkUpdate)
       void refreshAgents({ silent: true })
     } catch {
       if (stillCurrent()) setAttempt({ key, status: "error" })

@@ -4,7 +4,6 @@ import { useNavigate, useSearchParams } from "react-router-dom"
 import { useQuery } from "@tanstack/react-query"
 
 import { Skeleton } from "@/components/ui/skeleton"
-import { useLinkTheme } from "@/hooks/use-link-theme"
 import { TraceDetailPanel } from "@/components/traces-lf"
 import { NativeTraceDetail } from "@/components/traces-otel/NativeTraceDetail"
 import { SignedLinkMessage } from "@/components/traces/shared/SignedLinkMessage"
@@ -82,7 +81,6 @@ export default function TraceLinkPage() {
   const payload = searchParams.get("payload") || ""
   const sig = searchParams.get("sig") || ""
   const embedded = searchParams.get("embed") === "1"
-  useLinkTheme(searchParams.get("theme"))
 
   const queryString = useMemo(() => {
     const params = new URLSearchParams()

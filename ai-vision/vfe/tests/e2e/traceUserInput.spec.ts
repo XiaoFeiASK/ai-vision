@@ -825,6 +825,106 @@ for (const source of ["native", "Langfuse"] as const) {
   })
 }
 
+for (const source of ["OTel", "Langfuse"] as const) {
+  test(`${source}: mixed-media message preview renders recorded text fields`, async ({
+    page,
+    context,
+  }, testInfo) => {
+    await prepare(page)
+    await context.grantPermissions(["clipboard-read", "clipboard-write"])
+    const message = [
+      {
+        role: "user",
+        content: [
+          { type: "input_text", content: "Describe this image." },
+          {
+            type: "image_url",
+            image_url: { url: "https://media.example/sample.png" },
+          },
+          { type: "text", content: "```js\nconst label = " },
+          { type: "text", text: '"example";\n```' },
+          { type: "custom_payload", content: "Preserve this metadata." },
+        ],
+      },
+    ]
+    let input: Locator
+    if (source === "OTel") {
+      await publicTrace(page, {
+        ...nativeDetail,
+        semantics: { ...nativeDetail.semantics!, input: message },
+      })
+      const section = page.getByTestId("trace-detail-section").filter({
+        has: page.getByRole("heading", {
+          name: uiText("en-US", "traceLabels.originalInput"),
+          exact: true,
+        }),
+      })
+      await section
+        .getByRole("button", {
+          name: uiText("en-US", "traceLabels.expandContent"),
+          exact: true,
+        })
+        .click()
+      input = section.getByTestId("trace-io-input")
+    } else {
+      await sharedLangfuseTrace(page, { ...lfDetail, input: message })
+      input = page
+        .getByRole("heading", {
+          name: uiText("en-US", "nativeSpanUsage.input"),
+          exact: true,
+        })
+        .locator("../..")
+    }
+
+    const preview = input.locator("[data-trace-media-content]")
+    await expect(preview.locator("[data-trace-media]")).toBeVisible()
+    if (source === "OTel") {
+      const showAll = input.getByRole("button", {
+        name: /^Show all \(\d+ characters\)$/,
+      })
+      if (await showAll.isVisible()) await showAll.click()
+    }
+    if (process.env.AIVISION_MEDIA_EVIDENCE_DIR) {
+      await input.screenshot({
+        animations: "disabled",
+        path: testInfo.outputPath(`mixed-media-${source.toLowerCase()}.png`),
+      })
+    }
+
+    const caption = preview.getByText("Describe this image.", { exact: true })
+    const code = preview.locator("[data-trace-code]")
+    await expect(caption).toBeVisible()
+    await expect(code).toHaveAttribute("data-language", "javascript")
+    await expect(code.locator("code")).toHaveText('const label = "example";')
+    const unknown = preview.locator("pre").filter({ hasText: "custom_payload" })
+    await expect(unknown).toBeVisible()
+    expect(JSON.parse((await unknown.textContent())!)).toEqual(
+      message[0].content[4]
+    )
+    await expect(preview).toContainText(
+      /Describe this image\.[\s\S]*Load media[\s\S]*const label = "example";[\s\S]*Preserve this metadata\./
+    )
+
+    await page
+      .getByRole("button", {
+        name: source === "OTel" ? uiText("en-US", "traceView.raw") : "JSON",
+        exact: true,
+      })
+      .click()
+    await expect(preview).toHaveCount(0)
+    await input
+      .getByRole("button", {
+        name: uiText("en-US", "common.copy"),
+        exact: true,
+      })
+      .first()
+      .click()
+    await expect
+      .poll(() => page.evaluate(() => navigator.clipboard.readText()))
+      .toBe(JSON.stringify(message, null, 2))
+  })
+}
+
 for (const [language, theme] of [
   ["zh-CN", "light"],
   ["en-US", "dark"],

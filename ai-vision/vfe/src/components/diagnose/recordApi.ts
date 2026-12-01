@@ -78,10 +78,12 @@ export async function listRecords(
 
 export async function getRecord(
   spaceId: string,
-  uuid: string
+  uuid: string,
+  options?: Pick<RequestInit, "cache" | "signal">
 ): Promise<DiagnosisRecordDTO> {
   const res = await api.get<Envelope<DiagnosisRecordDTO>>(
-    `${base(spaceId)}/records/${uuid}`
+    `${base(spaceId)}/records/${uuid}`,
+    options
   )
   return res.data
 }

@@ -67,6 +67,7 @@ Job / Dataset 的增删改、Job 手动触发、Task 取消和删除要求 `diag
 | `copyBuiltinDiagnoser` | `POST .../diagnosers/{uuid}/copy?agent_uuid={agent_uuid}` | 接收副本名称 `name`，复制当前 Scope 的预置 Rule |
 | `listJobs` / `createJob` / `updateJob` / `deleteJob` / `triggerJob` | `.../jobs[/{uuid}][/trigger]` | Job |
 | `listDatasets` / `createDataset` / `updateDataset` / `deleteDataset` | `.../datasets[/{uuid}]` | Dataset |
+| — | `GET .../tasks/{task_uuid}/traces/{trace_id}/source-window?agent_uuid={agent_uuid}` | 校验固定选择和当前访问权限，按原数据集和任务 Agent UUID（span 资源属性 `aivision.agent.id`）查询首末 span 时间。来源已过期或无匹配实例时返回 `window: null`。 |
 | `listTasks` / `getTask` / `cancelTask` | `.../tasks[/{uuid}][/cancel]` | Task |
 | — | `POST .../model-connection/{uuid}/test` | 使用空间级模型连接执行连通性测试 |
 | — | `POST .../diagnosers/llm/trial` | 自定义 LLM 多指标试运行 |

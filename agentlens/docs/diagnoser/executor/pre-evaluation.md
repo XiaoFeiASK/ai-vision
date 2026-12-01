@@ -6,13 +6,15 @@
 ## 适用范围
 
 完整 Trace 补拉并完成共享 Projection 后，Formal 与 Trial 都调用
-`execute_with_applicability(executor, trace)`，先检查 `applicability_skip_reason()` 再 evaluate。
+`execute_with_applicability(executor, trace)`，先检查 `applicability_skip()` 再 evaluate。
 该门禁默认 None；合法 code 为 `not_applicable`、`missing_required_evidence`、
 `privacy_redacted`、`budget_exhausted`，可附具体缺项详情。Rule 现有 exempt 发出可信 skip 信号，
 LLM required_vars 缺失跳过而不调用 Judge。门禁异常、非法原因、解析/投影/执行错误均 FAILED。
 完整材料 skip 与下述 phase1 skip 共用局部统计/无记录路径，不新增 Metric SKIP。
 Builtin Rule 门禁只读扫描 measure，visible BAD 优先于部分遮蔽；随后 evaluate 同一信号仍由
 adapter 收口，不会漏为 FAILED。规则扫描最多执行两次。
+
+The default structured gate wraps the existing `applicability_skip_reason()` hook. Core gates attach only enumerated material identifiers. The worker records which phase actually stopped the check. See the [frozen skip evidence contract](../../api.md#trace-level-explanations-for-skipped-checks).
 
 For query-based SigNoz tasks, phase1 selects distinct Trace IDs up to `query.limit`, then
 reads all matching lightweight rows for the Dataset Selector and Executor declarations.

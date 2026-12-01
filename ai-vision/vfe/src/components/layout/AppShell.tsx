@@ -104,6 +104,7 @@ import {
   buildAgentDashboardUrl,
   getAgentDashboardRoute,
   isAgentDashboardPath,
+  shouldSyncAgentUrl,
 } from "@/agents/lib/agentDashboardRoute"
 import { NotificationBanner } from "@/components/layout/NotificationBanner"
 import {
@@ -237,13 +238,21 @@ function ActiveDemoDataBadge({ stackOnPhone }: { stackOnPhone: boolean }) {
   ) : null
 }
 
-function buildSharedNavigationSearch(search: string) {
+function buildSharedNavigationSearch(
+  search: string,
+  { includeAgentUuid = false }: { includeAgentUuid?: boolean } = {}
+) {
   const params = new URLSearchParams(search)
   const next = new URLSearchParams()
 
   for (const key of ["agent", "spaceId", "range", "from", "to"]) {
     const value = params.get(key)
     if (value) next.set(key, value)
+  }
+
+  if (includeAgentUuid) {
+    const agentUuid = params.get("agent_uuid")
+    if (agentUuid) next.set("agent_uuid", agentUuid)
   }
 
   const value = next.toString()
@@ -531,9 +540,11 @@ export function AppShell() {
   const mainNavTargets = useMemo(
     () => ({
       "/dashboard": dashboardLink,
-      "/trace": `/trace${sharedNavigationSearch}`,
+      "/trace": `/trace${buildSharedNavigationSearch(location.search, {
+        includeAgentUuid: shouldSyncAgentUrl(location.pathname),
+      })}`,
     }),
-    [dashboardLink, sharedNavigationSearch]
+    [dashboardLink, location.pathname, location.search]
   )
 
   return (

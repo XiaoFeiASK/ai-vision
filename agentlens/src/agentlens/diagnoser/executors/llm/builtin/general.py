@@ -9,7 +9,7 @@ from collections import Counter
 from dataclasses import asdict
 from typing import Any
 
-from agentlens.diagnoser.base import ExecutorFailure
+from agentlens.diagnoser.base import ApplicabilitySkipped, ExecutorFailure
 from agentlens.diagnoser.definitions.catalog import validate_core_spec
 from agentlens.diagnoser.executors.llm.base import LlmMetricExecutor
 from agentlens.diagnoser.registry import ExecutorRegistry
@@ -253,20 +253,41 @@ class GeneralLlmExecutor(LlmMetricExecutor):
         return bundle
 
     def applicability_skip_reason(self, trace):
+        skip = self.applicability_skip(trace)
+        return skip.reason if skip else None
+
+    def applicability_skip(self, trace):
         self._validate()
         projection = trace.require_projection()
         bundle = self._bundle(trace, projection)
-        if any(
-            "[REDACTED]" in str(getattr(v, "content", ""))
-            for v in (projection.current_request, projection.final_output)
-        ):
-            return "privacy_redacted: required current/final material is redacted"
+        redacted = tuple(
+            key
+            for key, value in (
+                ("current_request", projection.current_request),
+                ("final_response", projection.final_output),
+            )
+            if "[REDACTED]" in str(getattr(value, "content", ""))
+        )
+        if redacted:
+            return ApplicabilitySkipped(
+                "privacy_redacted: required current/final material is redacted", evidence=redacted
+            )
         if self.spec["canonical_variant"] == "provided_context" and any(
             "[REDACTED]" in str(v.content) for v in projection.provided_context or []
         ):
-            return "privacy_redacted: required provided context is redacted"
+            return ApplicabilitySkipped(
+                "privacy_redacted: required provided context is redacted",
+                evidence=("provided_context",),
+            )
         if "request" not in bundle or "final" not in bundle:
-            return "missing_required_evidence: sourced current request and final output"
+            return ApplicabilitySkipped(
+                "missing_required_evidence: sourced current request and final output",
+                evidence=tuple(
+                    key
+                    for name, key in (("request", "current_request"), ("final", "final_response"))
+                    if name not in bundle
+                ),
+            )
         prefix = {
             "executed_artifact": "artifact:",
             "observed_fact_comparison": "observed:",
@@ -295,9 +316,15 @@ class GeneralLlmExecutor(LlmMetricExecutor):
         ):
             # Do not let another visible fact stand in for an obscured dependency.
             # Scope is the selected Core's facts, never unrelated tool metadata.
-            return "privacy_redacted: required fact material is redacted"
+            return ApplicabilitySkipped(
+                "privacy_redacted: required fact material is redacted",
+                evidence=(self.spec["canonical_variant"],),
+            )
         if prefix and not any(key.startswith(prefix) for key in bundle):
-            return "missing_required_evidence: " + self.spec["canonical_variant"]
+            return ApplicabilitySkipped(
+                "missing_required_evidence: " + self.spec["canonical_variant"],
+                evidence=(self.spec["canonical_variant"],),
+            )
         return None
 
     def _extra_prompt_inputs(self, trace, projection):

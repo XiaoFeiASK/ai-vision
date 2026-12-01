@@ -1,6 +1,8 @@
 import { api, throwOnApiError } from "@/lib/api"
 import type {
   DiagnosisRunOptions,
+  TaskStatus,
+  DiagnosisVerdict,
   DiagnosisRunInput,
   QuickRunResponse,
 } from "./types"
@@ -36,4 +38,38 @@ export async function createDiagnosisRun(
   )
     throw new Error("QUICK_UPSTREAM_UNAVAILABLE")
   return data
+}
+
+export interface TraceHistoryPage {
+  items: {
+    job_uuid: string
+    task_uuid: string
+    scheduled_at: string
+    status: TaskStatus
+    checks: {
+      diagnoser_uuid: string
+      name: string | null
+      outcome: DiagnosisVerdict | "skipped" | "unknown"
+      record_uuid: string | null
+    }[]
+  }[]
+  next_cursor: string | null
+}
+
+export async function getTraceHistory(
+  spaceId: string,
+  agentUuid: string,
+  traceId: string,
+  before?: string
+) {
+  const query = new URLSearchParams({
+    agent_uuid: agentUuid,
+    trace_id: traceId,
+  })
+  if (before) query.set("before", before)
+  return throwOnApiError(
+    await api.get<Envelope<TraceHistoryPage>>(
+      `/spaces/${spaceId}/diagnose/runs/trace-history?${query}`
+    )
+  ).data
 }

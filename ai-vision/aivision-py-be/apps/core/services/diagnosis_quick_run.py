@@ -28,6 +28,7 @@ from .diagnosis_quick_input import (
     normalize_input,
     normalize_run_input,
 )
+from .diagnosis_trace_index import index_locked_receipts, parse_task_schedule
 
 
 def remote(method, path, **kwargs):
@@ -344,14 +345,23 @@ def submit(user, space_id, agent_uuid, body, *, saved_diagnoser=False):
             for k in ("dataset_uuid", "job_uuid", "task_uuid")
         ):
             raise QuickRunError("QUICK_UPSTREAM_UNAVAILABLE", 503, True)
+        # Older AgentLens writers omit this field during a rolling upgrade.
+        scheduled_at = (
+            parse_task_schedule(result["scheduled_at"])
+            if "scheduled_at" in result
+            else None
+        )
     except QuickRunError as exc:
         DiagnosisQuickRunRequest.objects.filter(
             pk=receipt.pk, lease_epoch=epoch
         ).update(lease_until=None, safe_error_code=exc.key)
         raise
-    updated = DiagnosisQuickRunRequest.objects.filter(
-        pk=receipt.pk, lease_epoch=epoch
-    ).update(provisioning_step="accepted", lease_until=None, safe_error_code="")
+    with transaction.atomic():
+        updated = DiagnosisQuickRunRequest.objects.filter(
+            pk=receipt.pk, lease_epoch=epoch
+        ).update(provisioning_step="accepted", lease_until=None, safe_error_code="")
+        if updated and scheduled_at is not None and receipt.trace_indexed_at is None:
+            index_locked_receipts([receipt], {receipt.task_uuid: scheduled_at})
     if not updated:
         return {
             "state": "provisioning",
@@ -359,4 +369,8 @@ def submit(user, space_id, agent_uuid, body, *, saved_diagnoser=False):
             "retry_after_seconds": 2,
         }
     authorize(user, space_id, agent_uuid)
-    return {"state": "accepted", "request_id": intent["request_id"], **result}
+    return {
+        "state": "accepted",
+        "request_id": intent["request_id"],
+        **{k: result[k] for k in ("job_uuid", "task_uuid", "dataset_uuid")},
+    }

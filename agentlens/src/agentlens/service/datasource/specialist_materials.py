@@ -9,6 +9,7 @@ from dataclasses import asdict, dataclass
 from datetime import datetime
 
 from agentlens.diagnoser.base import ApplicabilitySkipped, ExecutorFailure
+from agentlens.domain.check_evidence import EvidenceItem
 from agentlens.domain.specialist_policy import canonical_digest, canonical_json
 from agentlens.service.datasource.projection.evidence import (
     decode_message_container,
@@ -32,9 +33,10 @@ class SourceLeaf:
     tokens: tuple[str | int, ...]
 
 
-def _skip(detail: str, *, privacy: bool = False):
+def _skip(detail: str, *, privacy: bool = False, evidence: EvidenceItem | None = None):
     raise ApplicabilitySkipped(
-        ("privacy_redacted" if privacy else "missing_required_evidence") + ": " + detail
+        ("privacy_redacted" if privacy else "missing_required_evidence") + ": " + detail,
+        evidence=(evidence,) if evidence else (),
     )
 
 
@@ -150,20 +152,25 @@ def _has_unsupported_parts(leaf: SourceLeaf) -> bool:
 
 
 def _text_item(trace, value, name: str, *, limit: int) -> tuple[dict, list[SourceLeaf]]:
+    source_key: EvidenceItem = {
+        "final": "final_response",
+        "request": "current_request",
+        "history": "conversation_history",
+    }[name]
     if (
         value is None
         or not isinstance(value.content, str)
         or not value.content.strip()
         or not value.sources
     ):
-        _skip("missing_required_" + name)
+        _skip("missing_required_" + name, evidence=source_key)
     leaves = [resolve_source_leaf(trace, reference) for reference in value.sources]
     if len({(leaf.source.span_id, leaf.source.field_path) for leaf in leaves}) != len(leaves):
         raise ExecutorFailure("invalid_material_source", "重复专项材料来源")
     if value.content != "\n".join(leaf.text for leaf in leaves):
         raise ExecutorFailure("invalid_material_source", "专项材料与实际 leaf 不一致")
     if any("[REDACTED]" in leaf.text for leaf in leaves):
-        _skip("required material is redacted", privacy=True)
+        _skip("required material is redacted", privacy=True, evidence=source_key)
     if any(_has_unsupported_parts(leaf) for leaf in leaves):
         _skip("unsupported_required_evidence")
     if len(value.content.encode("utf-8")) > limit:
@@ -177,7 +184,7 @@ def _history(trace, request_leaves: list[SourceLeaf]) -> dict:
         (leaf.source.span_id, leaf.root_key) != (first.source.span_id, first.root_key)
         for leaf in request_leaves
     ):
-        _skip("missing_required_history")
+        _skip("missing_required_history", evidence="conversation_history")
     try:
         items = messages(first.root_value, first.row, trace.trace_id, first.root_key)
     except (TypeError, ValueError):
@@ -185,16 +192,16 @@ def _history(trace, request_leaves: list[SourceLeaf]) -> dict:
     current_sources = {(leaf.source.span_id, leaf.source.field_path) for leaf in request_leaves}
     boundaries = [index for index, item in enumerate(items) if item.role == "user"]
     if not boundaries:
-        _skip("missing_required_history")
+        _skip("missing_required_history", evidence="conversation_history")
     boundary = boundaries[-1]
     current = items[boundary]
     if {(ref.span_id, ref.field_path) for ref in current.sources} != current_sources:
-        _skip("missing_required_history")
+        _skip("missing_required_history", evidence="conversation_history")
     history = items[:boundary]
     if not any(item.role == "user" and item.content for item in history) or not any(
         item.role == "assistant" and item.content for item in history
     ):
-        _skip("missing_required_history")
+        _skip("missing_required_history", evidence="conversation_history")
     if len(history) > 40:
         _skip("history_limit_exceeded")
     bundle = {}
@@ -251,7 +258,7 @@ def structured_output_material(trace) -> tuple[str, SourceReference]:
         row = roots[0]
         content = row.get(path)
         if not isinstance(content, str) or not content.strip():
-            _skip("missing_required_final")
+            _skip("missing_required_final", evidence="final_response")
         reference = source(row, trace.trace_id, path)
         if (
             not reference.span_id
@@ -271,7 +278,7 @@ def structured_output_material(trace) -> tuple[str, SourceReference]:
             _skip("ambiguous_final_output")
 
     if "[REDACTED]" in content:
-        _skip("required material is redacted", privacy=True)
+        _skip("required material is redacted", privacy=True, evidence="final_response")
     if len(content.encode("utf-8")) > 32768:
         _skip("unsupported_material_size")
     # Providers report length cutoffs on the source generation span, even when

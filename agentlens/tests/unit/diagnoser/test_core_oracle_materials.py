@@ -140,3 +140,29 @@ def test_redacted_unrelated_tool_material_does_not_change_other_core_gate(case_i
         get_core_definition(case["builtin_key"], case["canonical_variant"])["spec"]
     )
     assert executor.applicability_skip_reason(trace) is None
+
+
+def test_delivery_gate_identifies_missing_write_in_langfuse_framework_trace():
+    from copy import deepcopy
+
+    from agentlens.service.datasource.projection.projectors.framework.models import (
+        FrameworkProjection,
+    )
+
+    case = next(c for c in CORPUS["cases"] if c["id"] == "artifact-write-good")
+    root, tool = deepcopy(case["spans"])
+    tool["attributes.langfuse.observation.input"] = tool.pop(
+        "attributes.gen_ai.tool.call.arguments"
+    )
+    tool["attributes.langfuse.observation.output"] = tool.pop("attributes.gen_ai.tool.call.result")
+    executor = GeneralLlmExecutor(
+        get_core_definition("task_completion", "executed_artifact")["spec"]
+    )
+    projected = project_trace(Trace(case["trace_id"], "langfuse-sdk", [root, tool]))
+    assert isinstance(projected.require_projection(), FrameworkProjection)
+    assert executor.applicability_skip(projected) is None
+    missing = executor.applicability_skip(
+        project_trace(Trace(case["trace_id"], "langfuse-sdk", [root]))
+    )
+    assert missing.code == "missing_required_evidence"
+    assert missing.evidence == ("executed_artifact",)

@@ -47,11 +47,13 @@ def _selector_stats():
     }
 
 
-def _store():
+def _store(*, service_token=""):
     rows = {}
     reader = InMemorySignozClient(rows)
     writer = InMemoryAntcollectorClient(rows)
-    return TaskStatsStore(reader, writer, table="agentlens_trace"), rows
+    return TaskStatsStore(
+        reader, writer, table="agentlens_trace", service_token=service_token
+    ), rows
 
 
 def _snapshot(

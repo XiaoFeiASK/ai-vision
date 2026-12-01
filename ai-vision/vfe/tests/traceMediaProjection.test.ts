@@ -2,6 +2,7 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 import { readFileSync } from "node:fs"
 import ts from "typescript"
+import { traceRecordedTextPart } from "../src/components/traces/shared/traceCodeTextParts.ts"
 
 // Load the projection with its privacy dependency, as the DOM harness does.
 const source = readFileSync(
@@ -20,7 +21,10 @@ const module = {
 new Function("module", "exports", "require", js)(
   module,
   module.exports,
-  () => ({ hasPrivacyMarker: (v: string) => /\[REDACTED/.test(v) })
+  (id: string) => {
+    if (id === "./traceCodeTextParts") return { traceRecordedTextPart }
+    return { hasPrivacyMarker: (v: string) => /\[REDACTED/.test(v) }
+  }
 )
 const project = module.exports.traceMediaParts
 
@@ -56,6 +60,32 @@ test("explicit media preserves order and rejects filtered, invalid, unsupported 
   )
   assert.equal(project("SGVsbG8="), null)
   assert.equal(project({ arbitrary: "data:image/png;base64,AAAA" }), null)
+})
+
+test("only known text blocks use string content and keep text precedence", () => {
+  const unknown = { type: "custom_payload", content: "Keep this field." }
+  const image = {
+    type: "image_url",
+    image_url: { url: "https://example.test/image.png" },
+  }
+  const content = { type: "input_text", content: "Caption" }
+  assert.deepEqual(
+    project([
+      content,
+      image,
+      { type: "output_text", text: "", content: "Ignored" },
+      { type: "text", text: 1, content: "Fallback" },
+      unknown,
+    ]),
+    [
+      { kind: "text", text: "Caption" },
+      { kind: "media", mime: "image/png", source: image.image_url.url },
+      { kind: "text", text: "" },
+      { kind: "text", text: "Fallback" },
+      { kind: "unknown", value: unknown },
+    ]
+  )
+  assert.equal(project([content]), null)
 })
 
 test("SDK private media references remain unavailable and are never loaded", () => {

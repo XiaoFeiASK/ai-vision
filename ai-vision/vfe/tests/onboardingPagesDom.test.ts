@@ -1001,6 +1001,35 @@ test("Langfuse historical project data never marks a connection until an exact r
   }
 })
 
+test("undoing existing Langfuse tracing restores the empty prompt or the selected framework guide", async () => {
+  const page = await fixture("langfuse")
+  try {
+    const toggle = page.text("langfuseOnboarding.existingApplication")
+    const prompt = page.text("langfuseOnboarding.exampleSelectFirst")
+    const install = () =>
+      page.document.querySelector(
+        `pre[aria-label="${page.text("langfuseOnboarding.installLabel")}"]`
+      )
+    assert.ok(page.document.body.textContent?.includes(prompt))
+    await page.click(toggle)
+    assert.equal(page.button(toggle).getAttribute("aria-pressed"), "true")
+    await page.click(toggle)
+    assert.equal(page.button(toggle).getAttribute("aria-pressed"), "false")
+    assert.ok(page.document.body.textContent?.includes(prompt))
+
+    await page.click("LangChain")
+    const command = install()?.textContent
+    assert.match(command ?? "", /pip install.*langchain/)
+    await page.click(toggle)
+    assert.equal(install(), null)
+    await page.click(toggle)
+    assert.equal(page.button("LangChain").getAttribute("aria-pressed"), "true")
+    assert.equal(install()?.textContent, command)
+  } finally {
+    await page.cleanup()
+  }
+})
+
 test("existing Langfuse instrumentation verifies project scope and keeps dependency-free setup across project and language changes", async () => {
   const page = await fixture("langfuse")
   try {
@@ -1078,6 +1107,56 @@ test("existing Langfuse instrumentation verifies project scope and keeps depende
         `pre[aria-label="${page.text("langfuseOnboarding.installLabel")}"]`
       ),
       "Explicitly selecting a framework can open the sample installation"
+    )
+  } finally {
+    await page.cleanup()
+  }
+})
+
+test("browsing other languages with existing tracing keeps the original framework", async () => {
+  const page = await fixture("langfuse", false, false, false, 2, {
+    framework: "langchain",
+  })
+  try {
+    const toggle = page.text("langfuseOnboarding.existingApplication")
+    await page.click(toggle)
+    for (const language of ["typescript", "python"]) {
+      const tab = page.document.querySelector<HTMLButtonElement>(
+        `[role="tab"][id$="-trigger-${language}"]`
+      )!
+      await act(async () => tab.focus())
+      assert.equal(tab.getAttribute("aria-selected"), "true")
+      assert.equal(page.button(toggle).getAttribute("aria-pressed"), "true")
+    }
+    await page.click(toggle)
+    assert.equal(page.button("LangChain").getAttribute("aria-pressed"), "true")
+    await page.enterTrace()
+    await page.click(page.text("frameworkOnboarding.verify"))
+    assert.deepEqual(
+      page.requests.find(({ url }) => url.endsWith("/mark-connected"))?.body,
+      {}
+    )
+  } finally {
+    await page.cleanup()
+  }
+})
+
+test("undoing existing tracing after switching market projects opens the new project's guide", async () => {
+  const page = await fixture("langfuse", false, true)
+  try {
+    const toggle = page.text("langfuseOnboarding.existingApplication")
+    await page.selectProject("Project A")
+    assert.equal(page.button("LangGraph").getAttribute("aria-pressed"), "true")
+    await page.click(toggle)
+    await page.selectProject("Project B")
+    assert.equal(page.button(toggle).getAttribute("aria-pressed"), "true")
+    await page.click(toggle)
+    assert.equal(page.button("LangChain").getAttribute("aria-pressed"), "true")
+    assert.match(
+      page.document.querySelector(
+        `pre[aria-label="${page.text("langfuseOnboarding.installLabel")}"]`
+      )?.textContent ?? "",
+      /pip install.*langchain/
     )
   } finally {
     await page.cleanup()
@@ -1180,6 +1259,56 @@ for (const [framework, expectedExisting] of [
       assert.equal(
         page.button("LangGraph").getAttribute("aria-pressed"),
         String(!expectedExisting)
+      )
+      const toggle = page.text("langfuseOnboarding.existingApplication")
+      await page.click(toggle)
+      if (expectedExisting) {
+        assert.ok(
+          page.document.body.textContent?.includes(
+            page.text("langfuseOnboarding.exampleSelectFirst")
+          )
+        )
+      }
+      await page.click(toggle)
+      assert.equal(
+        page.button(toggle).getAttribute("aria-pressed"),
+        String(expectedExisting)
+      )
+      assert.equal(
+        page.document.body.textContent?.includes(
+          page.text("agentAccess.saveSetupHint")
+        ),
+        false
+      )
+    } finally {
+      await page.cleanup()
+    }
+  })
+}
+
+for (const saved of [undefined, "retired-sdk"]) {
+  test(`Langfuse edit persists an explicitly selected default for a project with ${saved ?? "no saved framework"}`, async () => {
+    const page = await fixture("langfuse", false, false, false, 2, {
+      framework: saved,
+    })
+    try {
+      const toggle = page.text("langfuseOnboarding.existingApplication")
+      const verify = page.text("frameworkOnboarding.verify")
+      await page.enterTrace()
+      await page.click(toggle)
+      await page.click(toggle)
+      await page.click(verify)
+      assert.ok(page.report())
+      await page.click("LangGraph")
+      assert.equal(page.report(), null)
+      await page.click(toggle)
+      await page.click(toggle)
+      await page.click(verify)
+      assert.deepEqual(
+        page.requests
+          .filter(({ url }) => url.endsWith("/mark-connected"))
+          .map(({ body }) => body),
+        [{}, { metadata: { framework: "langgraph" } }]
       )
     } finally {
       await page.cleanup()

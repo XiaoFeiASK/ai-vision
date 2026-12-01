@@ -147,3 +147,20 @@ def trace_projection(
     if result is None:
         raise NotFound(f"trace {trace_id!r} not found")
     return result
+
+
+@router.get("/trace/{trace_id}/source-window")
+def selected_trace_window(
+    trace_id: str, job_uuid: str, traces: TraceDep, jobs: JobsDep, datasets: DatasetsDep
+):
+    job = jobs.get_by_uuid(job_uuid)
+    dataset = datasets.get_by_uuid(job.dataset_uuid) if job and job.agent_uuid else None
+    if not dataset or trace_id not in (dataset.spec.get("trace_selection") or {}).get(
+        "trace_ids", []
+    ):
+        raise NotFound("trace is outside the fixed selection")
+    bounds = traces.explicit_trace_window(dataset.spec, trace_id, job.agent_uuid)
+    return {
+        "trace_id": trace_id,
+        "window": {"start_ms": bounds[0], "end_ms": bounds[1]} if bounds else None,
+    }

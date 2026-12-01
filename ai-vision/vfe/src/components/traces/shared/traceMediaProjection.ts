@@ -1,4 +1,5 @@
 import { hasPrivacyMarker } from "@/labs/privacy/privacyMarkers"
+import { traceRecordedTextPart } from "./traceCodeTextParts"
 
 export type TraceMediaPart =
   | { kind: "text"; text: string }
@@ -39,11 +40,8 @@ export function traceMediaParts(value: unknown): TraceMediaPart[] | null {
       return { kind: "media", mime: data[1], source: block }
     }
     if (!obj(block)) return { kind: "unknown", value: block }
-    if (
-      ["text", "input_text", "output_text"].includes(String(block.type)) &&
-      typeof block.text === "string"
-    )
-      return { kind: "text", text: block.text }
+    const text = traceRecordedTextPart(block)
+    if (text !== null) return { kind: "text", text }
     const type = String(block.type ?? "")
     if (type === "aivision_media_error") {
       found = true

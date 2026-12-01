@@ -68,6 +68,7 @@ def _make_runner(
             antcollector,
             table=settings.diagnosis_record_table,
             dialect=dialect,
+            service_token=settings.token,
         ),
         self_uuid=settings.instance_uuid,
         session_factory=_engine_factory(),

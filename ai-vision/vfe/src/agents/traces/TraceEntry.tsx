@@ -24,6 +24,7 @@ import { useTranslation } from "react-i18next"
 import { useQuery } from "@tanstack/react-query"
 import { toast } from "sonner"
 
+import { OriginalTraceDestination } from "@/components/diagnose/OriginalTraceDestination"
 import { Button } from "@/components/ui/button"
 import { Hint } from "@/components/error/Hint"
 import { SpaceAgentGuard } from "@/components/error/SpaceAgentGuard"
@@ -75,7 +76,11 @@ export function TraceEntry() {
 
   return (
     <SpaceAgentGuard>
-      <TraceContent key={demoScene} />
+      {searchParams.has("diagnosis_task") ? (
+        <OriginalTraceDestination />
+      ) : (
+        <TraceContent key={demoScene} />
+      )}
     </SpaceAgentGuard>
   )
 }
@@ -113,7 +118,7 @@ function TraceContent() {
 
   const [searchParams, setSearchParams] = useSearchParams()
   const initialSearchTraceId = searchParams.get("query_traceid") || ""
-  const initialSelectedTraceId =
+  const urlSelectedTraceId =
     searchParams.get("traceId") || searchParams.get("traceid") || ""
   const urlFromTimestamp = searchParams.get("from") || ""
   const urlToTimestamp = searchParams.get("to") || ""
@@ -180,7 +185,7 @@ function TraceContent() {
     id: string | null
     timeRange?: TraceQueryTimeRange
     locationKey?: string
-  }>({ id: initialSelectedTraceId || null })
+  }>({ id: urlSelectedTraceId || null })
   const selectedTraceId = selection.id
 
   const onTraceSelect = useCallback(
@@ -432,9 +437,21 @@ function TraceContent() {
       <Hint
         icon={<GitBranch />}
         title={t("hint.requestedSourceUnavailable")}
-        description={t("hint.requestedSourceUnavailableDesc", {
-          source: requestedSource,
-        })}
+        description={
+          <>
+            {t("hint.requestedSourceUnavailableDesc", {
+              source: requestedSource,
+            })}
+            {urlSelectedTraceId && (
+              <span className="mt-2 block text-center">
+                {t("traceSearch.types.traceId")}{" "}
+                <code className="break-all text-foreground">
+                  {urlSelectedTraceId}
+                </code>
+              </span>
+            )}
+          </>
+        }
         action={
           <Button
             variant="outline"

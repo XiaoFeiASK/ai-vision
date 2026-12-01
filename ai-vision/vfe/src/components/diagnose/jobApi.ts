@@ -70,12 +70,24 @@ export async function deleteJob(spaceId: string, uuid: string): Promise<void> {
 
 export async function listTasks(
   spaceId: string,
-  params: { job_uuid: string; status?: string; limit?: number }
+  params: {
+    job_uuid: string
+    status?: string
+    limit?: number
+    offset?: number
+    start_time?: string
+    end_time?: string
+    sort_by?: "gmt_modified" | "scheduled_at"
+  }
 ): Promise<{ items: TaskDTO[]; total: number }> {
   const qs = new URLSearchParams()
   qs.set("job_uuid", params.job_uuid)
   if (params.status) qs.set("status", params.status)
   if (params.limit) qs.set("limit", String(params.limit))
+  if (params.offset !== undefined) qs.set("offset", String(params.offset))
+  if (params.start_time) qs.set("start_time", params.start_time)
+  if (params.end_time) qs.set("end_time", params.end_time)
+  if (params.sort_by) qs.set("sort_by", params.sort_by)
   const qstr = qs.toString()
   const res = await api.get<Envelope<{ items: TaskDTO[]; total: number }>>(
     `${base(spaceId)}/tasks${qstr ? `?${qstr}` : ""}`

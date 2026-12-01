@@ -30,8 +30,9 @@ from ..permissions.constants import (
     DIAGNOSIS_READ,
     MODEL_CONNECTION_MANAGE,
     MODEL_CONNECTION_READ,
+    TELEMETRY_TRACE_READ,
 )
-from ..permissions.space import require_space_permission
+from ..permissions.space import SpaceAuthorizationError, require_space_permission
 from ..services.diagnosis_trial_timeout import (
     LLM_TRIAL_TIMEOUT_MESSAGE,
     LlmTrialTimeoutInputError,
@@ -527,14 +528,16 @@ def _get_scoped_remote_task(task_uuid, space_id):
     return response, _validate_job_scoped_response(response, space_id)
 
 
-def _validate_requested_jobs(request, space_id):
+def _validate_requested_jobs(request, space_id, *, jobs=None):
     job_uuids = request.query_params.getlist("job_uuid")
     if not job_uuids or any(not uuid.strip() for uuid in job_uuids):
         return error_response("job_uuid query parameter is required", 4220)
     for job_uuid in dict.fromkeys(job_uuids):
-        _, error = _get_scoped_remote_resource(f"/api/v1/job/{job_uuid}", space_id)
+        job, error = _get_scoped_remote_resource(f"/api/v1/job/{job_uuid}", space_id)
         if error is not None:
             return error
+        if jobs is not None and job is not None:
+            jobs[job_uuid] = job.data["data"]
     return None
 
 
@@ -604,9 +607,9 @@ def _audit_log(
 # ── Diagnosis Records ──
 
 
-def _inject_requested_owner_id(request, params):
+def _inject_requested_owner_id(request, params, *, quick):
     """Replace a requested owner filter with the authenticated user's UUID."""
-    if getattr(request, "quick_receipts", None):
+    if quick:
         params.pop("owner_id", None)
         return None
     if "owner_id" not in params:
@@ -631,7 +634,9 @@ class DiagnoseRecordListView(QuickGuardedAPIView):
         params = dict(request.query_params)
         params.pop("space_uuid", None)
         params.pop("agent_uuid", None)
-        owner_error = _inject_requested_owner_id(request, params)
+        owner_error = _inject_requested_owner_id(
+            request, params, quick=getattr(request, "quick_receipts", None)
+        )
         if owner_error:
             return owner_error
         exact_task_without_time = (
@@ -714,6 +719,154 @@ class TraceProjectionView(QuickGuardedAPIView):
 # ── Diagnosis Stats ──
 
 
+_CHECK_MATERIALS = {
+    "current_request",
+    "final_response",
+    "executed_artifact",
+    "observed_fact_comparison",
+    "provided_context",
+    "conversation_history",
+}
+_CHECK_REASONS = {
+    "not_applicable",
+    "missing_required_evidence",
+    "privacy_redacted",
+    "budget_exhausted",
+    "query_missing_or_blank",
+    "intent_not_applicable",
+    "intent_unavailable",
+    "intent_ambiguous",
+    "query_starts_with_http_url",
+    "personalization_not_applicable",
+    "missing_material",
+    "missing_materials",
+    "insufficient_material",
+    "other",
+}
+
+
+def _public_check_examples(raw, definitions, *, visible_id, anonymous=False):
+    if not isinstance(raw, dict):
+        return None
+    verified = {}
+    for key, fields in (
+        ("skipped", {"trace_id", "diagnoser_uuid", "reason", "phase", "evidence"}),
+        ("evaluated", {"trace_id", "diagnoser_uuid", "good", "bad"}),
+    ):
+        entries = raw.get(key)
+        if not isinstance(entries, list) or len(entries) > 20:
+            return None
+        verified[key] = []
+        for entry in entries:
+            if not isinstance(entry, dict) or entry.keys() != fields:
+                continue
+            uid = entry["diagnoser_uuid"]
+            if not isinstance(uid, str) or uid not in definitions:
+                continue
+            trace_id = entry["trace_id"]
+            has_id = (
+                isinstance(trace_id, str)
+                and re.fullmatch(r"[A-Za-z0-9._:-]{1,128}", trace_id)
+                and visible_id(trace_id)
+            )
+            if key == "evaluated":
+                if (
+                    has_id
+                    and all(
+                        type(entry[k]) is int and entry[k] >= 0 for k in ("good", "bad")
+                    )
+                    and entry["good"] + entry["bad"] > 0
+                ):
+                    verified[key].append(entry)
+                continue
+            evidence = entry["evidence"]
+            if (
+                (has_id or anonymous)
+                and entry["phase"] in ("pre_evaluate", "applicability", "evaluate")
+                and isinstance(entry["reason"], str)
+                and entry["reason"] in _CHECK_REASONS
+                and isinstance(evidence, list)
+                and len(evidence) <= len(_CHECK_MATERIALS)
+                and all(isinstance(x, str) and x in _CHECK_MATERIALS for x in evidence)
+            ):
+                verified[key].append(
+                    {**entry, "trace_id": trace_id if has_id else None}
+                )
+    return verified if any(verified.values()) else None
+
+
+def _window_source(request, space, agent_uuid):
+    """Resolve the live native trace route for this business Agent instance."""
+    from apps.core.trace_query.dataset_spec import build_default_dataset
+    from apps.core.trace_query.types import TraceProviderNotConfiguredError
+
+    try:
+        require_space_permission(
+            user=request.user, space_id=space.uuid, permission=TELEMETRY_TRACE_READ
+        )
+        agent = Agent.objects.filter(
+            uuid=agent_uuid, space=space, status__in=[1, 2], gmt_deleted__isnull=True
+        ).first()
+        if not agent:
+            return None
+        route = build_default_dataset(
+            space, request.user, agent.agent_product, agent=agent
+        )
+    except (
+        SpaceAuthorizationError,
+        UnsupportedDataSourceError,
+        TraceProviderNotConfiguredError,
+    ):
+        return None
+    if route and route["type"] == "signoz":
+        spec = route["spec"]
+        if (
+            spec.get("scope_type") == "space"
+            and spec.get("space_filter") == space.uuid
+            and spec.get("agent_product_filter")
+        ):
+            return [spec["query"]["table"], spec["agent_product_filter"]]
+    return None
+
+
+def _window_examples(
+    row, window, *, job_uuid, agent_uuid, space_id, owner_id, source, task
+):
+    if (
+        not isinstance(window, dict)
+        or row.get("definition_source") != "task_snapshot"
+        or window.get("job_uuid") != job_uuid
+        or window.get("space_uuid") != space_id
+        or window.get("agent_uuid") != agent_uuid
+        or window.get("owner_id") != owner_id
+        or not row.get("task_uuid")
+        or window.get("task_uuid") != row["task_uuid"]
+        or type(window.get("attempt")) is not int
+        or window["attempt"] < 1
+        or (
+            task is not None
+            and (
+                task.get("uuid") != row["task_uuid"]
+                or task.get("attempt") != window["attempt"]
+            )
+        )
+    ):
+        return None
+    identified = bool(source and window.get("source") == source)
+    definitions = {
+        check["uuid"]
+        for category in row.get("global", {}).get("categories", [])
+        for check in category.get("diagnosers", [])
+        if isinstance(check.get("uuid"), str)
+    }
+    return _public_check_examples(
+        window.get("checks"),
+        definitions,
+        visible_id=lambda _: identified,
+        anonymous=True,
+    )
+
+
 class DiagnosisStatsView(QuickGuardedAPIView):
     """Stored Task point or the existing Job trend, authorized before cache."""
 
@@ -721,6 +874,7 @@ class DiagnosisStatsView(QuickGuardedAPIView):
         space, err = _check_space(request, space_id)
         if err:
             return err
+        jobs = {}
         point = "task_uuid" in request.query_params
         if point:
             for key in ("job_uuid", "task_uuid"):
@@ -745,8 +899,9 @@ class DiagnosisStatsView(QuickGuardedAPIView):
                 or job.data["data"].get("agent_uuid") != agent_uuid
             ):
                 return _scope_error()
+            jobs[job_uuid] = job.data["data"]
         else:
-            err = _validate_requested_jobs(request, space_id)
+            err = _validate_requested_jobs(request, space_id, jobs=jobs)
             if err is not None:
                 return err
         params = {
@@ -754,17 +909,92 @@ class DiagnosisStatsView(QuickGuardedAPIView):
             for key in ("job_uuid", "task_uuid", "start_time", "end_time", "owner_id")
             if key in request.query_params
         }
-        owner_error = _inject_requested_owner_id(request, params)
+        # The upstream stats endpoint takes one scalar Job, including for trends.
+        receipt = getattr(request, "quick_receipts", {}).get(
+            request.query_params["job_uuid"]
+        )
+        owner_error = _inject_requested_owner_id(request, params, quick=receipt)
         if owner_error:
             return owner_error
+        job_uuid = request.query_params["job_uuid"]
+        job_data = jobs.get(job_uuid, {})
+        agent_uuid = job_data.get("agent_uuid")
+        current_job = (
+            job_data.get("uuid") == job_uuid
+            and job_data.get("space_uuid") == space_id
+            and agent_uuid
+            and len(params["job_uuid"]) == 1
+            and len(request.query_params.getlist("agent_uuid")) <= 1
+            and request.query_params.get("agent_uuid", agent_uuid) == agent_uuid
+        )
+        source = None
+        if current_job and not receipt:
+            params["include_window_checks"] = True
+        if (
+            current_job
+            and not receipt
+            and getattr(space, "type", None) == 2
+            and "owner_id" not in params
+        ):
+            source = _window_source(request, space, agent_uuid)
+            if source:
+                params.update(window_table=source[0], window_product=source[1])
         cache_options = {"cache_empty_tasks": False} if point else {}
-        return _forward_get_cached(
+        response = _forward_get_cached(
             "/api/v1/diagnosis-stats",
             params,
             ttl=30,
             namespace=f"diagnosis-stats:{_request_operator(request)}",
             **cache_options,
         )
+        payload = response.data.get("data")
+        if (
+            response.status_code == 200
+            and isinstance(payload, dict)
+            and isinstance(payload.get("tasks"), list)
+        ):
+            # Apply the current receipt after cache lookup on both point and trend reads.
+            context = self.quick_contexts[receipt.task_uuid][1] if receipt else {}
+            definitions = (
+                context.get("definitions", {})
+                if context.get("definition_source") == "task_snapshot"
+                else {}
+            )
+
+            points = []
+            for row in payload["tasks"]:
+                if not isinstance(row, dict) or (
+                    receipt and row.get("task_uuid") != receipt.task_uuid
+                ):
+                    continue
+                if point and row.get("task_uuid") != task_uuid:
+                    continue
+                public_point = dict(row)
+                window = public_point.pop("window_checks", None)
+                if "check_examples" in public_point:
+                    examples = None
+                    if receipt and row.get("definition_source") == "task_snapshot":
+                        allowed = receipt.canonical_input["trace_ids"]
+                        examples = _public_check_examples(
+                            row["check_examples"],
+                            definitions,
+                            visible_id=allowed.__contains__,
+                        )
+                    public_point["check_examples"] = examples
+                if current_job and not receipt and window is not None:
+                    public_point["check_examples"] = _window_examples(
+                        row,
+                        window,
+                        job_uuid=job_uuid,
+                        agent_uuid=agent_uuid,
+                        space_id=space_id,
+                        owner_id=params.get("owner_id", ""),
+                        source=source,
+                        task=task.data["data"] if point else None,
+                    )
+                points.append(public_point)
+            response.data["data"] = {**payload, "tasks": points}
+        return response
 
 
 # ── Diagnosers ──

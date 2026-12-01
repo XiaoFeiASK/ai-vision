@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Literal
 
+from agentlens.domain.check_evidence import EvidenceItem, Phase
 from agentlens.domain.diagnosis_record import DiagnosisResult, Metric
 from agentlens.domain.enums import Verdict
 from agentlens.service.datasource.trace import Trace
@@ -95,12 +96,14 @@ APPLICABILITY_SKIP_CODES = frozenset(
 class ApplicabilitySkipped(Exception):
     """Trusted diagnoser-level decision, never a Metric verdict."""
 
-    def __init__(self, reason: str) -> None:
+    def __init__(self, reason: str, *, evidence: tuple[EvidenceItem, ...] = ()) -> None:
         if not isinstance(reason, str):
             raise ValueError("applicability skip reason must be a string")
         code, _, detail = reason.partition(":")
         if code.strip() not in APPLICABILITY_SKIP_CODES:
             raise ValueError("invalid applicability skip reason code")
+        self.evidence = evidence
+        self.phase: Phase = "applicability"
         self.code = code.strip()
         self.detail = detail.strip()
         self.reason = self.code + (f": {self.detail}" if self.detail else "")
@@ -112,11 +115,15 @@ def execute_with_applicability(
 ) -> DiagnosisResult | ApplicabilitySkipped:
     """Formal and Trial share one gate and the explicit builtin skip signal."""
     try:
-        reason = executor.applicability_skip_reason(trace)
-        if reason is not None:
-            return ApplicabilitySkipped(reason)
+        skip = executor.applicability_skip(trace)
+        if skip is not None:
+            return skip
+    except ApplicabilitySkipped as skip:
+        return skip
+    try:
         return executor.evaluate(trace)
     except ApplicabilitySkipped as skip:
+        skip.phase = "evaluate"
         return skip
 
 
@@ -225,6 +232,10 @@ class Executor(ABC):
     def applicability_skip_reason(self, trace: Trace) -> str | None:
         """Inspect the complete shared Trace before evaluate; errors propagate."""
         return None
+
+    def applicability_skip(self, trace: Trace) -> ApplicabilitySkipped | None:
+        reason = self.applicability_skip_reason(trace)
+        return ApplicabilitySkipped(reason) if reason is not None else None
 
     @abstractmethod
     def evaluate(self, trace: Trace) -> DiagnosisResult:

@@ -270,7 +270,11 @@ class Runtime:
                         sg, ac, table=s.diagnosis_record_table, dialect=dialect
                     ),
                     task_stats_store=TaskStatsStore(
-                        sg, ac, table=s.diagnosis_record_table, dialect=dialect
+                        sg,
+                        ac,
+                        table=s.diagnosis_record_table,
+                        dialect=dialect,
+                        service_token=s.token,
                     ),
                     self_uuid=s.instance_uuid,
                     session_factory=self._sf,

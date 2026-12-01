@@ -39,6 +39,9 @@ def list_diagnosis_stats(
     start_time: str | None = None,
     end_time: str | None = None,
     owner_id: str | None = Query(None, min_length=1, max_length=128),
+    include_window_checks: bool = False,
+    window_table: str | None = Query(None, min_length=1),
+    window_product: str | None = Query(None, min_length=1),
 ) -> DiagnosisStatsResponse:
     job = jobs.get_by_uuid(job_uuid)
     if job is None:
@@ -51,6 +54,9 @@ def list_diagnosis_stats(
         job=job,
         task_uuid=task_uuid,
         owner_id=owner_id,
+        include_window_checks=include_window_checks,
+        window_table=window_table,
+        window_product=window_product,
         start_time=start_time,
         end_time=end_time,
     )

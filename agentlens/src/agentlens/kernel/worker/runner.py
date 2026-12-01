@@ -9,8 +9,9 @@ from datetime import UTC, datetime, timedelta
 from types import MappingProxyType
 from typing import cast
 
+from pydantic import ValidationError
+
 from agentlens.diagnoser.base import (
-    APPLICABILITY_SKIP_CODES,
     ApplicabilitySkipped,
     Executor,
     ExecutorFailure,
@@ -21,6 +22,15 @@ from agentlens.diagnoser.base import (
 )
 from agentlens.diagnoser.executors.llm.base import LlmMetricExecutor
 from agentlens.diagnoser.registry import ExecutorRegistry, is_python_rule, resolve_executor_name
+from agentlens.domain.check_evidence import (
+    MAX_CHECK_EXAMPLES,
+    CheckExamples,
+    EvaluatedCheck,
+    EvidenceItem,
+    Phase,
+    SkippedCheck,
+    safe_skip_code,
+)
 from agentlens.domain.dataset import Dataset, TraceQuerySpec
 from agentlens.domain.diagnoser import Diagnoser
 from agentlens.domain.diagnosis_record import (
@@ -62,6 +72,7 @@ from agentlens.infra.ob.tables.job_table import JobTable
 from agentlens.infra.ob.tables.model_connection_table import ModelConnectionTable
 from agentlens.infra.ob.tables.task_table import TaskTable
 from agentlens.infra.sandbox import encode_request
+from agentlens.infra.signoz.client import SignozQueryError
 from agentlens.logging import get_logger
 from agentlens.service.datasource.projection.service import project_trace
 from agentlens.service.datasource.record_snapshot import build_record_snapshot
@@ -86,7 +97,7 @@ from agentlens.service.execution_snapshot import (
     validate_current_managed_definitions,
 )
 from agentlens.service.sandbox_execution import SandboxExecutionService
-from agentlens.service.task_stats_store import TaskStatsStore
+from agentlens.service.task_stats_store import TaskStatsStore, window_identity_stamps
 
 DEFAULT_TIME_OFFSET = "1h"
 DEFAULT_GROUP_BATCH_SIZE = 10
@@ -263,14 +274,27 @@ class _RunAcc:
         business_time: datetime | None = None,
         execution_snapshot: dict | None = None,
     ) -> None:
-        self._execution_snapshot = execution_snapshot
         self.stats: TaskStats = new_task_stats(
             definitions=snapshot_definitions(execution_snapshot) if execution_snapshot else None,
         )
         self.owner_stats: dict[str, TaskStats] = {}
+        self.check_examples: dict[str, CheckExamples] = defaultdict(CheckExamples)
+        self.observed_window_ids: set[str] | None = None
         self.business_time = business_time
         self._owner_enabled = owner_enabled
         self._consecutive_failures: dict[str, int] = {}
+
+    def _scopes(self, owner_id):
+        yield "", self.stats
+        if self._owner_enabled and owner_id:
+            if owner_id not in self.owner_stats:
+                self.owner_stats[owner_id] = new_task_stats(
+                    definitions=self.stats.get("diagnoser_definitions")
+                )
+            owner = self.owner_stats[owner_id]
+            if "source_complete" in self.stats:
+                owner["source_complete"] = self.stats["source_complete"]
+            yield owner_id, owner
 
     def record(
         self,
@@ -279,22 +303,34 @@ class _RunAcc:
         *,
         owner_id: str | None = None,
         evaluate: bool | None = None,
+        trace_id: str | None = None,
     ) -> None:
-        for metric in result.metrics:
-            record_metric(self.stats, diagnoser_uuid, metric, evaluate=evaluate)
-        if self._owner_enabled and owner_id:
-            owner_stats = self.owner_stats.setdefault(
-                owner_id,
-                new_task_stats(
-                    definitions=snapshot_definitions(self._execution_snapshot)
-                    if self._execution_snapshot
-                    else None,
-                ),
-            )
-            if "source_complete" in self.stats:
-                owner_stats["source_complete"] = self.stats["source_complete"]
+        for scope, stats in self._scopes(owner_id):
             for metric in result.metrics:
-                record_metric(owner_stats, diagnoser_uuid, metric, evaluate=evaluate)
+                record_metric(stats, diagnoser_uuid, metric, evaluate=evaluate)
+            definition = stats.get("diagnoser_definitions", {}).get(diagnoser_uuid, {})
+            if (
+                trace_id
+                and definition.get("score_role") == "quality"
+                and all(m.verdict in (Verdict.GOOD, Verdict.BAD) for m in result.metrics)
+            ):
+                group = self.check_examples[scope]
+                examples = group.evaluated
+                if len(examples) < MAX_CHECK_EXAMPLES and not group.has_pair(
+                    trace_id, diagnoser_uuid
+                ):
+                    good = sum(m.verdict == Verdict.GOOD for m in result.metrics)
+                    try:
+                        examples.append(
+                            EvaluatedCheck(
+                                trace_id=trace_id,
+                                diagnoser_uuid=diagnoser_uuid,
+                                good=good,
+                                bad=len(result.metrics) - good,
+                            )
+                        )
+                    except ValidationError:
+                        pass  # An unsupported identifier cannot invalidate the actual verdict.
         if result.execution.status.value == "failed":
             self._consecutive_failures[diagnoser_uuid] = (
                 self._consecutive_failures.get(diagnoser_uuid, 0) + 1
@@ -319,29 +355,35 @@ class _RunAcc:
         metric_names: list[str],
         *,
         owner_id: str | None = None,
-        reason: str = "not_applicable",
-    ) -> None:
-        if "skip_reasons" in self.stats:
-            reasons = self.stats["skip_reasons"].setdefault(diagnoser_uuid, {})
-            reasons[reason] = reasons.get(reason, 0) + 1
-        for metric_name in metric_names:
-            record_metric_skip(self.stats, diagnoser_uuid, metric_name)
-        if self._owner_enabled and owner_id:
-            owner_stats = self.owner_stats.setdefault(
-                owner_id,
-                new_task_stats(
-                    definitions=snapshot_definitions(self._execution_snapshot)
-                    if self._execution_snapshot
-                    else None,
-                ),
-            )
-            if "source_complete" in self.stats:
-                owner_stats["source_complete"] = self.stats["source_complete"]
-            if "skip_reasons" in owner_stats:
-                reasons = owner_stats["skip_reasons"].setdefault(diagnoser_uuid, {})
-                reasons[reason] = reasons.get(reason, 0) + 1
+        reason: str,
+        trace_id: str,
+        phase: Phase,
+        evidence: tuple[EvidenceItem, ...] = (),
+    ) -> str:
+        code = safe_skip_code(reason)
+        for scope, stats in self._scopes(owner_id):
             for metric_name in metric_names:
-                record_metric_skip(owner_stats, diagnoser_uuid, metric_name)
+                record_metric_skip(stats, diagnoser_uuid, metric_name)
+            if "skip_reasons" not in stats:
+                continue
+            reasons = stats["skip_reasons"].setdefault(diagnoser_uuid, {})
+            reasons[code] = reasons.get(code, 0) + 1
+            group = self.check_examples[scope]
+            examples = group.skipped
+            if len(examples) < MAX_CHECK_EXAMPLES and not group.has_pair(trace_id, diagnoser_uuid):
+                try:
+                    examples.append(
+                        SkippedCheck(
+                            trace_id=trace_id,
+                            diagnoser_uuid=diagnoser_uuid,
+                            phase=phase,
+                            reason=code,
+                            evidence=list(evidence),
+                        )
+                    )
+                except ValidationError:
+                    pass  # Counts still include skips with unusable identifiers.
+        return code
 
     def set_selector(self, stats: dict) -> None:
         self.stats["selector"] = stats
@@ -539,6 +581,11 @@ class Runner:
             stats=acc.stats,
             business_time=acc.business_time,
             owner_stats=acc.owner_stats,
+            check_examples=acc.check_examples,
+            observed_window_ids=acc.observed_window_ids,
+            execution_snapshot=(
+                self._execution_snapshot if getattr(task, "job_uuid", None) == job_uuid else None
+            ),
             space_uuid=space_uuid,
         )
 
@@ -875,6 +922,7 @@ class Runner:
         selector_fields = set(selector.required_fields()) if selector is not None else set()
         phase1_started = time.perf_counter()
         explicit_rows = None
+        stamps = {}
         if explicit is not None:
             policy = validate_execution_policy(
                 (self._execution_snapshot or {}).get("execution_policy")
@@ -894,11 +942,28 @@ class Runner:
                 raise ValueError("explicit Trace source is missing or outside scope")
             keys, phase1_pre_evaluate_rows = list(explicit["trace_ids"]), explicit_rows
         else:
-            keys, phase1_pre_evaluate_rows = self.traces.read_trace_targets(
-                spec,
-                pre_evaluate_field_names | selector_fields,
-                pre_evaluate_span_names,
-            )
+            acc.observed_window_ids = set()
+            if (
+                self._execution_snapshot
+                and self.task_stats
+                and self.task_stats.is_native_window_table(spec.table)
+                and dataset.spec.get("scope_type") == "space"
+                and dataset.spec.get("agent_product_filter")
+            ):
+                stamps = window_identity_stamps(job.space_uuid, job.agent_uuid, dataset.spec)
+            fields = pre_evaluate_field_names | selector_fields
+            try:
+                keys, phase1_pre_evaluate_rows = self.traces.read_trace_targets(
+                    spec, fields | stamps.keys(), pre_evaluate_span_names
+                )
+            except SignozQueryError:
+                if not stamps:
+                    raise
+                # A legacy source can still execute its original window without identity fields.
+                stamps = {}
+                keys, phase1_pre_evaluate_rows = self.traces.read_trace_targets(
+                    spec, fields, pre_evaluate_span_names
+                )
         phase1_elapsed_ms = round((time.perf_counter() - phase1_started) * 1000)
         policy = validate_execution_policy((self._execution_snapshot or {}).get("execution_policy"))
         if policy is not None:
@@ -1056,6 +1121,19 @@ class Runner:
                 prepared=prepared,
                 record_source_projection=True,
             )
+            if stamps and acc.check_examples.get(""):
+                group = acc.check_examples[""]
+                sampled = {
+                    c.trace_id for entries in (group.skipped, group.evaluated) for c in entries
+                }
+                for tid in sampled.intersection(batch):
+                    target_rows = phase1_rows_by_target.get(tid, [])
+                    if target_rows and all(
+                        all(row.get(k) == v for k, v in stamps.items())
+                        for rows in (target_rows, grouped.get(tid, []))
+                        for row in rows
+                    ):
+                        acc.observed_window_ids.add(tid)
             evaluate_elapsed_ms = round((time.perf_counter() - evaluate_started) * 1000)
             self._log.info(
                 "runner.batch_done",
@@ -1121,7 +1199,7 @@ class Runner:
                 else [item for item in prepared if item["diagnoser"].uuid in evaluate_ids]
             )
             pre_evaluate_results = dict(target.pre_evaluate_results)
-            skipped_diagnosers = dict(target.skipped_diagnosers)
+            full_trace_skips: dict[str, ApplicabilitySkipped] = {}
             if active and not source_missing:
                 trace = project_trace(trace)
                 target.trace = trace
@@ -1172,7 +1250,7 @@ class Runner:
                 try:
                     value = future.result()
                     if isinstance(value, ApplicabilitySkipped):
-                        skipped_diagnosers[d.uuid] = value.reason
+                        full_trace_skips[d.uuid] = value
                         continue
                     result = _validate_result(value, d)
                 except Exception as exc:
@@ -1187,14 +1265,16 @@ class Runner:
 
             for item in prepared:
                 d = item["diagnoser"]
-                if d.uuid in skipped_diagnosers:
-                    reason = skipped_diagnosers[d.uuid]
-                    code = reason.partition(":")[0]
-                    acc.record_skip(
+                skip = full_trace_skips.get(d.uuid)
+                if skip is not None or d.uuid in target.skipped_diagnosers:
+                    code = acc.record_skip(
                         d.uuid,
                         _metric_names(d.spec or {}),
                         owner_id=trace.owner_id,
-                        reason=code if code in APPLICABILITY_SKIP_CODES else reason,
+                        reason=skip.code if skip else target.skipped_diagnosers[d.uuid],
+                        trace_id=trace.trace_id,
+                        phase=skip.phase if skip else "pre_evaluate",
+                        evidence=skip.evidence if skip else (),
                     )
                     self._log.info(
                         "runner.diagnosis_skipped",
@@ -1202,7 +1282,7 @@ class Runner:
                         target_id=trace.trace_id,
                         diagnoser_uuid=d.uuid,
                         diagnoser_name=d.name,
-                        reason=skipped_diagnosers[d.uuid],
+                        reason=code,
                     )
                     continue
                 result = results_by_diagnoser.get(d.uuid)
@@ -1249,6 +1329,7 @@ class Runner:
                     d.uuid,
                     owner_id=trace.owner_id,
                     evaluate=requested_evaluate,
+                    trace_id=trace.trace_id,
                 )
                 if d.uuid in pre_evaluate_results:
                     continue

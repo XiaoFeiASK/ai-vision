@@ -332,6 +332,7 @@ export function nativeUiHarness(boundaries: Record<string, unknown> = {}) {
   }
   const shells = new Set([
     "lucide-react",
+    "@/components/diagnose/TraceDiagnosisHistory",
     "@/components/product-guide/DemoControls",
     "./DashboardCost",
     "@/components/traces/shared/TraceUserInputSummary",

@@ -7,6 +7,7 @@ import math
 import re
 from typing import Any
 
+from agentlens.domain.check_evidence import public_skip_reasons
 from agentlens.domain.diagnosis_record import Metric
 
 MetricCounters = dict[str, int]
@@ -334,10 +335,10 @@ def canonical_task_stats(stats: Any) -> TaskStats | None:
             "schema_version",
             "score_policy_version",
             "diagnoser_definitions",
-            "skip_reasons",
             "source_complete",
         ):
             canonical[key] = copy.deepcopy(stats[key])
+        canonical["skip_reasons"] = public_skip_reasons(reasons)
     if selector is not None:
         canonical["selector"] = dict(selector)
     return canonical

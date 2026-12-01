@@ -1,9 +1,15 @@
-import { createBrowserRouter, Navigate, useLocation } from "react-router-dom"
+import {
+  createBrowserRouter,
+  Navigate,
+  useLocation,
+  type RouteObject,
+} from "react-router-dom"
 
 import { AuthGuard } from "@/components/layout/AuthGuard"
 import { ErrorFallback } from "@/components/error/ErrorFallback"
 import { ProductGuideProvider } from "@/components/product-guide/ProductGuide"
 import { AppShell } from "@/components/layout/AppShell"
+import { AppThemeLayout } from "@/components/layout/AppThemeLayout"
 import { SpaceProvider } from "@/contexts/SpaceContext"
 import { AgentProvider } from "@/contexts/AgentContext"
 import { TimeFilterProvider } from "@/contexts/TimeFilterContext"
@@ -47,7 +53,7 @@ function RootRedirect() {
   return <Navigate to={`/dashboard${location.search}`} replace />
 }
 
-export const router = createBrowserRouter([
+const routes: RouteObject[] = [
   {
     path: "/about",
     element: (
@@ -78,11 +84,15 @@ export const router = createBrowserRouter([
   },
   {
     path: "/trace-link",
+    handle: { allowLinkTheme: true },
     element: <TraceLinkPage />,
+    errorElement: <ErrorFallback />,
   },
   {
     path: "/observation-link",
+    handle: { allowLinkTheme: true },
     element: <ObservationLinkPage />,
+    errorElement: <ErrorFallback />,
   },
   {
     path: "/share/trace",
@@ -233,4 +243,8 @@ export const router = createBrowserRouter([
     path: "*",
     element: <NotFoundPage />,
   },
+]
+
+export const router = createBrowserRouter([
+  { id: "app-theme", element: <AppThemeLayout />, children: routes },
 ])

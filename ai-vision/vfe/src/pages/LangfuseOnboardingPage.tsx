@@ -2,6 +2,7 @@ import { useState } from "react"
 import { useTranslation } from "react-i18next"
 import { useNavigate, useSearchParams } from "react-router-dom"
 
+import { useSpace } from "@/contexts/SpaceContext"
 import {
   OnboardingPageTemplate,
   type OnboardingCodeBlock,
@@ -28,7 +29,6 @@ import {
 } from "@/pages/onboarding/frameworkGuides"
 
 const LANGFUSE_AGENT_PRODUCT = "langfuse"
-const EXISTING_APPLICATION_OPTION = "__existing__"
 const FEATURED_FRAMEWORK_OPTION_COUNT = 6
 
 // Connection settings for services that already emit Langfuse traces,
@@ -66,13 +66,30 @@ function getTestScriptName(frameworkName: string, language: FrameworkLanguage) {
 }
 
 export function LangfuseOnboardingPage() {
-  const { t } = useTranslation()
-  const navigate = useNavigate()
+  const { currentSpace } = useSpace()
   const [searchParams] = useSearchParams()
   const initialProjectId = searchParams.get("agent_uuid")
-  const [selectedFrameworkId, setSelectedFrameworkId] = useState<string | null>(
-    null
+  return (
+    <LangfuseOnboardingGuide
+      key={JSON.stringify([currentSpace?.id, initialProjectId])}
+      initialProjectId={initialProjectId}
+    />
   )
+}
+
+function LangfuseOnboardingGuide({
+  initialProjectId,
+}: {
+  initialProjectId: string | null
+}) {
+  const { t } = useTranslation()
+  const navigate = useNavigate()
+  const [choice, setChoice] = useState<{
+    frameworkId: string | null
+    existingTracing: boolean
+    savedFramework: unknown
+    saveFrameworkOnRestore: boolean
+  }>()
   const [envFormat, setEnvFormat] = useState<EnvironmentFormat>("shell")
   const [exampleMode, setExampleMode] = useState("existing")
   const [language, setLanguage] = useState<FrameworkLanguage>("python")
@@ -138,32 +155,41 @@ export function LangfuseOnboardingPage() {
     savedFrameworkValue,
     isEditing && savedFrameworkValue !== null
   )
-  const effectiveLanguage =
-    selectedFrameworkId === null && initialFramework
-      ? guideLanguage(initialFramework)
-      : language
-  const effectiveFrameworkId =
-    selectedFrameworkId ??
-    initialFramework?.id ??
-    (isEditing ? EXISTING_APPLICATION_OPTION : null)
+  const selectedFramework = choice
+    ? allFrameworks.find((guide) => guide.id === choice.frameworkId)
+    : initialFramework
   const isExistingApplication =
-    effectiveFrameworkId === EXISTING_APPLICATION_OPTION
+    choice?.existingTracing ?? (isEditing && !initialFramework)
+  const activeFramework = isExistingApplication ? undefined : selectedFramework
+  const effectiveLanguage = activeFramework
+    ? guideLanguage(activeFramework)
+    : language
+  const hasGuide = isExistingApplication || !!activeFramework
   const supportFrameworks = allFrameworks.filter(
     (guide) => guideLanguage(guide) === effectiveLanguage
   )
-  const activeFramework = allFrameworks.find(
-    (framework) => framework.id === effectiveFrameworkId
-  )
+  const restoreFramework = choice?.saveFrameworkOnRestore
+    ? selectedFramework?.id
+    : undefined
+  const requestedFramework = isExistingApplication ? null : restoreFramework
   const frameworkUpdate =
-    isEditing && selectedFrameworkId !== null
-      ? isExistingApplication
-        ? null
-        : activeFramework?.id
+    isEditing && choice && requestedFramework !== choice.savedFramework
+      ? requestedFramework
       : undefined
   const verification = useOnboardingTraceVerification({
     product: LANGFUSE_AGENT_PRODUCT,
     projectUuid: selectedProjectUuid,
     frameworkUpdate,
+    verificationFramework: isEditing ? requestedFramework : undefined,
+    onFrameworkSaved: (savedFramework) =>
+      setChoice(
+        (current) =>
+          current && {
+            ...current,
+            savedFramework,
+            saveFrameworkOnRestore: true,
+          }
+      ),
   })
 
   const frameworkEnvTemplate =
@@ -171,22 +197,50 @@ export function LangfuseOnboardingPage() {
       ? (activeFramework?.envDotenv ?? CUSTOM_ENV_DOTENV)
       : (activeFramework?.envShell ?? CUSTOM_ENV_SHELL)
 
+  // Compare edits with the project as opened, then with each acknowledged write.
+  // The refreshed agent list can arrive after the user starts the next edit.
+  const chooseGuide = (
+    guide: FrameworkGuide | undefined,
+    existingTracing: boolean,
+    saveFrameworkOnRestore = !existingTracing
+  ) => {
+    setChoice((current) => ({
+      frameworkId: guide?.id ?? null,
+      existingTracing,
+      savedFramework: current ? current.savedFramework : savedFrameworkValue,
+      saveFrameworkOnRestore,
+    }))
+  }
   const selectFramework = (guide: FrameworkGuide) => {
-    setSelectedFrameworkId(guide.id)
+    chooseGuide(guide, false)
     setLanguage(guideLanguage(guide))
   }
   const selectLanguage = (next: FrameworkLanguage) => {
     setLanguage(next)
-    setSelectedFrameworkId(
-      isExistingApplication && next !== "go"
-        ? EXISTING_APPLICATION_OPTION
-        : (guideForLanguage(allFrameworks, activeFramework, next)?.id ?? null)
-    )
+    if (isExistingApplication && next !== "go") return
+    chooseGuide(guideForLanguage(allFrameworks, selectedFramework, next), false)
   }
 
-  const selectExistingApplication = () => {
+  const toggleExistingApplication = () => {
+    if (
+      isEditing &&
+      isExistingApplication &&
+      !verification.verifying &&
+      selectedFramework &&
+      selectedFramework.id === initialFramework?.id &&
+      (restoreFramework === undefined ||
+        restoreFramework === choice?.savedFramework)
+    ) {
+      // Undoing an unsaved edit returns ownership to the refreshed project.
+      setChoice(undefined)
+    } else {
+      chooseGuide(
+        selectedFramework,
+        !isExistingApplication,
+        choice?.saveFrameworkOnRestore ?? false
+      )
+    }
     setLanguage(effectiveLanguage)
-    setSelectedFrameworkId(EXISTING_APPLICATION_OPTION)
   }
 
   const isPipFramework = effectiveLanguage === "python"
@@ -434,7 +488,7 @@ export function LangfuseOnboardingPage() {
                   size="sm"
                   className="mt-4 h-auto max-w-full whitespace-normal"
                   aria-pressed={isExistingApplication}
-                  onClick={selectExistingApplication}
+                  onClick={toggleExistingApplication}
                 >
                   {t("langfuseOnboarding.existingApplication")}
                 </Button>
@@ -470,7 +524,7 @@ export function LangfuseOnboardingPage() {
         label: t(`frameworkOnboarding.langfuseLabels.${framework.id}`, {
           defaultValue: framework.label,
         }),
-        active: effectiveFrameworkId === framework.id,
+        active: activeFramework?.id === framework.id,
         onClick: () => selectFramework(framework),
         logo: framework.logo,
         logoLayout: framework.logoLayout,
@@ -500,11 +554,11 @@ export function LangfuseOnboardingPage() {
         selectedId: selectedProjectUuid,
         onSelect: (id) => {
           setSelectedProjectId(id)
-          if (isExistingApplication) return
           const saved = langfuseProjects.find((project) => project.uuid === id)
             ?.metadata?.framework
           const framework = resolveProjectFramework(allFrameworks, saved)
-          if (framework) selectFramework(framework)
+          if (isExistingApplication) chooseGuide(framework, true)
+          else if (framework) selectFramework(framework)
         },
         selectLabel: t("langfuseOnboarding.selectProject"),
         searchLabel: t("langfuseOnboarding.searchProject"),
@@ -524,7 +578,7 @@ export function LangfuseOnboardingPage() {
           : undefined,
       }}
       setupHelp={
-        effectiveFrameworkId ? (
+        hasGuide ? (
           <div className="space-y-2">
             <p>
               {isExistingApplication
@@ -537,12 +591,11 @@ export function LangfuseOnboardingPage() {
       }
       verification={
         <>
-          {frameworkUpdate !== undefined &&
-            frameworkUpdate !== savedFrameworkValue && (
-              <p className="text-sm text-muted-foreground">
-                {t("agentAccess.saveSetupHint")}
-              </p>
-            )}
+          {frameworkUpdate !== undefined && (
+            <p className="text-sm text-muted-foreground">
+              {t("agentAccess.saveSetupHint")}
+            </p>
+          )}
           <TraceVerification verification={verification} />
         </>
       }
@@ -564,14 +617,10 @@ export function LangfuseOnboardingPage() {
         </>
       }
       codeBlocks={
-        effectiveFrameworkId && (!initialProjectId || isEditing)
-          ? onboardingCodeBlocks
-          : []
+        hasGuide && (!initialProjectId || isEditing) ? onboardingCodeBlocks : []
       }
       codeBlocksEmpty={
-        effectiveFrameworkId
-          ? undefined
-          : t("langfuseOnboarding.exampleSelectFirst")
+        hasGuide ? undefined : t("langfuseOnboarding.exampleSelectFirst")
       }
     />
   )

@@ -3,7 +3,7 @@ import type { ReactNode } from "react"
 export interface HintProps {
   icon: ReactNode
   title: string
-  description?: string
+  description?: ReactNode
   action?: ReactNode
 }
 

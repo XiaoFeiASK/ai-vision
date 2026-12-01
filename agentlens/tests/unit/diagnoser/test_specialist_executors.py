@@ -428,3 +428,19 @@ def test_conversation_variant_requires_history_citation_and_does_not_classify_in
     executor._judge = Judge()
     with pytest.raises(ExecutorFailure, match="必要材料"):
         executor.evaluate(trace())
+
+
+@pytest.mark.parametrize(
+    ("request_text", "final", "code", "evidence"),
+    [
+        ("", "reply", "missing_required_evidence", "current_request"),
+        ("request", "", "missing_required_evidence", "final_response"),
+        ("[REDACTED]", "reply", "privacy_redacted", "current_request"),
+        ("request", "[REDACTED]", "privacy_redacted", "final_response"),
+    ],
+)
+def test_numeric_specialist_preserves_gate_source(request_text, final, code, evidence):
+    skip = execute_with_applicability(
+        NumericConsistencyExecutor(numeric_spec()), trace(request_text, final)
+    )
+    assert (skip.code, skip.phase, skip.evidence) == (code, "applicability", (evidence,))

@@ -294,6 +294,8 @@ async function fixture(
         return { NotificationBanner: () => null }
       if (name === "@/components/layout/AppLogo")
         return { AppLogo: () => createElement("a", { href: "/" }, "AI Vision") }
+      if (name === "@/components/layout/AppThemeLayout")
+        return { AppThemeLayout: routerRuntime.Outlet }
       if (name === "./theme-provider")
         return { useTheme: () => ({ theme: "light", setTheme() {} }) }
       if (name === "./SpaceSelect")

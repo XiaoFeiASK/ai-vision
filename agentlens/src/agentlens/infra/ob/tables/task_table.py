@@ -96,6 +96,7 @@ class TaskTable:
         limit: int = 20,
         offset: int = 0,
         job_uuids: list[str] | None = None,
+        sort_by_scheduled_at: bool = False,
     ) -> list[Task]:
         stmt = select(TaskModel)
         if status:
@@ -112,7 +113,8 @@ class TaskTable:
             stmt = stmt.where(TaskModel.scheduled_at >= scheduled_start_time)
         if scheduled_end_time:
             stmt = stmt.where(TaskModel.scheduled_at <= scheduled_end_time)
-        stmt = stmt.order_by(TaskModel.gmt_modified.desc(), TaskModel.id.desc())
+        sort_column = TaskModel.scheduled_at if sort_by_scheduled_at else TaskModel.gmt_modified
+        stmt = stmt.order_by(sort_column.desc(), TaskModel.id.desc())
         stmt = stmt.offset(offset).limit(limit)
         self.s.commit()
         return [_to_domain(m) for m in self.s.scalars(stmt)]

@@ -39,3 +39,58 @@ no repair claim. Budget summary is forwarded from AgentLens unchanged; unknown u
 Database tests require `AIVISION_QUICK_TEST_DB_BACKEND=oceanbase|seekdb` and a controller-owned isolated Django
 connection. Never run them against default settings or substitute SQLite/MySQL. Pure tests use a dummy backend and
 cannot connect to a database. Source code does not start services or provision test databases.
+
+## Trace diagnosis history
+
+`GET /api/v1/spaces/{space}/diagnose/runs/trace-history` takes the exact
+`agent_uuid` and `trace_id`, an optional `limit` (1–20, default 5), and a
+`before` cursor returned as `next_cursor` by the preceding page. Each page
+requires current READ and EXECUTE access, an active owned observation binding,
+and accepted, undeleted receipts owned by the caller in that Space and Agent instance.
+Both legacy quick selections and saved-check selections are eligible.
+
+The cursor follows the persisted AgentLens Task schedule, newest first, with the receipt
+primary key breaking ties. It is bound to the owner, Space, Agent and exact
+case-sensitive trace ID. Once indexed, each page reads at most one extra membership and
+makes one batched AgentLens request for its receipts. Missing or expired Tasks
+and receipts whose frozen identity cannot be verified produce no entry. A short
+or empty page can therefore still have a continuation. An upstream failure
+returns an error so the caller can retry.
+
+Each item contains `scheduled_at`, `job_uuid`, `task_uuid`, Task `status`, and
+a `checks` list. A check has a frozen name when available, the Diagnoser UUID,
+a trace outcome and a nullable Record UUID. The accepted source Space and
+observation subject must match the authorized binding, and the worker's frozen
+table, runtime and source predicates must match the accepted plan.
+A Record supplies a verdict and link only when the standard detail GET resolves
+a unique latest version for the exact check, Task attempt and trace.
+The promoted identity and verdict must agree with the readable canonical body.
+Each explicit recorded Space must match. A legacy Record
+with no Space requires exact Job, Task, attempt, trace and check identities.
+Opening a Record from trace history fetches its current detail again, including
+on browser forward navigation and reload. A Task retry can replace the verdict
+and body under the same Record UUID.
+A completed single-trace check with recorded skip counters yields `skipped`,
+including when a separate source projection was incomplete. For multiple
+traces, only complete coverage proving every selection skipped yields
+`skipped`. A mixed batch without a matching Record yields `unknown`.
+
+Docker and native deployments run the standard Django migrations and serve.
+Migration 0042 gives each receipt a nullable index completion time and adds a
+pending-receipt index. Earlier writers can continue inserting receipts or
+accepting previously prepared receipts during rollout. The first authorized
+history read repairs up to 100 pending, accepted receipts for its owner, Space
+and Agent, including selections with no membership rows. It fetches the actual
+Task schedules from AgentLens before locking the receipts. Exact memberships
+and completion markers commit together. A successful lookup that omits a Task
+confirms expiration and completes that receipt without a history entry.
+
+Small scopes return complete history in the same request. When more work
+remains, the API returns retryable HTTP 503 with `QUICK_HISTORY_INDEXING`.
+The open history dialog shows progress and requests the same page again after
+two seconds. An unavailable AgentLens leaves the batch pending; the dialog
+shows a load error and retries HTTP 503 after fifteen seconds. Closing the
+dialog stops polling. Any later authorized read resumes outstanding work,
+including receipts accepted since an earlier pass. New writers index runs in
+the acceptance transaction when AgentLens supplies the schedule. Operators
+can optionally drain all scopes with `python manage.py backfill_diagnosis_run_schedules`.

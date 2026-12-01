@@ -168,6 +168,23 @@
     "relaxed": "宽松"
   },
   "traceDetail": {
+    "diagnosisHistory": {
+      "indexing": "正在整理诊断历史。完成后列表会自动更新。",
+      "title": "诊断历史",
+      "empty": "该 Trace 尚无显式选中后运行的诊断。",
+      "emptyPage": "此页没有可查看的执行记录。",
+      "error": "未能加载诊断历史。",
+      "record": "记录详情",
+      "newer": "较新记录",
+      "older": "较早记录",
+      "outcomes": {
+        "good": "未发现问题",
+        "bad": "发现问题",
+        "failed": "检查失败",
+        "skipped": "已跳过",
+        "unknown": "该 Trace 的结果未知"
+      }
+    },
     "resizePanes": "调整轨迹面板宽度",
     "resizePanesHint": "拖拽调整宽度，双击恢复默认",
     "title": "轨迹",
@@ -1327,6 +1344,14 @@
         "errCronRequired": "定时调度需填写 Cron 表达式"
       },
       "task": {
+        "originalTraces": {
+          "linksLoadError": "无法加载本次执行的原始 Trace 链接。",
+          "open": "查看原始 Trace",
+          "list": "原始 Trace（{{count}} 条）",
+          "countsOnly": "本次执行未保存所选 Trace 的 ID 列表。统计数量可能包含没有案例记录的 Trace。",
+          "unavailable": "此 Trace 在原空间和 Agent 中不可用。数据可能已过期，或访问权限已变更。",
+          "loadError": "无法读取 Trace 数据源，请重试。"
+        },
         "title": "执行详情",
         "job": "所属诊断任务",
         "status": "状态",
@@ -1430,6 +1455,9 @@
         "every5Min": "每 5 分钟"
       },
       "history": {
+        "loadFailed": "无法加载执行历史。",
+        "openExecution": "打开执行记录 {{id}}",
+        "page": "第 {{page}} 页，共 {{pages}} 页",
         "last30Days": "近 30 天",
         "empty": "该时间范围内暂无执行记录",
         "taskId": "执行 ID",
@@ -1652,6 +1680,39 @@
       "traceTime": "轨迹时间",
       "triggerReasons": "触发依据",
       "userQuery": "用户问题"
+    },
+    "skippedChecks": {
+      "title": "跳过的检查",
+      "historical": "本次运行没有可展示的逐条跳过详情，无法确定具体缺少哪项证据。",
+      "unspecified": "未记录具体证据项。请查看轨迹并核对检查所需的输入。",
+      "redacted": "请选择有权使用且可见证据充分的轨迹，或选择适合现有材料的检查。",
+      "budget": "重新运行前请核对诊断请求预算。",
+      "applicability": "请核对检查支持的轨迹类型，选择匹配的轨迹或检查。",
+      "more": "再显示 {{count}} 项",
+      "sample": "共跳过 {{total}} 次检查，其中 {{shown}} 次有可用详情。",
+      "judged": "已评估的检查 · 单条轨迹得分示例",
+      "score": "{{score}} / 100 分 · {{total}} 项指标中 {{good}} 项通过",
+      "phase": {
+        "pre_evaluate": "输入筛选",
+        "applicability": "证据检查",
+        "evaluate": "执行检查时"
+      },
+      "material": {
+        "current_request": "当前请求",
+        "final_response": "最终回复",
+        "executed_artifact": "交付证据",
+        "observed_fact_comparison": "实际执行结果",
+        "provided_context": "提供给模型的上下文",
+        "conversation_history": "对话历史"
+      },
+      "help": {
+        "current_request": "请记录当前用户请求及其来源 Span。",
+        "final_response": "请记录用户可见的最终回复及其来源 Span。",
+        "executed_artifact": "缺少交付证据。请检查工具调用步骤，确认是否记录了成功写入文件的目标、内容与结果，或验证命令及其结果。若只评估回复文本，可使用文本回应检查。",
+        "observed_fact_comparison": "请记录命令或工具调用，以及可与最终回复中的陈述对应的实际结果。",
+        "provided_context": "请记录实际提供给模型的参考材料及其来源。",
+        "conversation_history": "请按原顺序记录此前的用户消息和助手回复，再记录当前用户请求。"
+      }
     },
     "scope": {
       "title": "本次检查范围",

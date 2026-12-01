@@ -883,6 +883,16 @@ export function ChartPanel({
   }, [activeMode, bar, series, xFormatter])
 
   const [isolatedKey, setIsolatedKey] = useState<string | null>(null)
+  const missingIsolatedMetric =
+    isolatedKey !== null &&
+    activeMode !== "pie" &&
+    !activeMetrics.some((metric) => metric.key === isolatedKey)
+  // A pending or failed query may temporarily omit the selected metric.
+  // Clear a stale selection before rendering a completed result.
+  if (missingIsolatedMetric && !loading && !error) {
+    setIsolatedKey(null)
+  }
+  const visibleIsolatedKey = missingIsolatedMetric ? null : isolatedKey
   const chartContainerRef = useRef<HTMLDivElement>(null)
   const [chartLayoutKey, setChartLayoutKey] = useState("")
 
@@ -924,8 +934,8 @@ export function ChartPanel({
   }, [])
 
   const isKeyHidden = useCallback(
-    (key: string) => isolatedKey !== null && isolatedKey !== key,
-    [isolatedKey]
+    (key: string) => visibleIsolatedKey !== null && visibleIsolatedKey !== key,
+    [visibleIsolatedKey]
   )
 
   const handleModeChange = (nextMode: ChartMode) => {

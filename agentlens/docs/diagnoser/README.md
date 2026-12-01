@@ -16,7 +16,7 @@
 现役能力包含 Common/Coding Rule、通用 Core、专项诊断与 CUSTOM。
 专项按明确用途和有限配置运行，先从[单条 Trace 试跑](specialists.md)开始。
 
-Formal 与 Trial 在完整共享投影后先运行 `Executor.applicability_skip_reason()`；稳定原因区分
+Formal 与 Trial 在完整共享投影后先运行适用性门禁；稳定原因区分
 不适用、缺材料、隐私遮蔽和预算耗尽。缺材料不生成 GOOD。跳过是整个诊断器的外层状态，
 不产生 Metric/Record，不影响同 Trace 的其他诊断器；错误继续 FAILED。详见
 [完整轨迹适用性](../adr/executor/applicability.md)。
@@ -301,7 +301,8 @@ Executor 不能把缺材料静默判 GOOD。专项在完整 Trace 补拉和投�
 
 此处phase1 `skip`只在SigNoz pre_evaluate生效，仅排除当前target的当前Diagnoser；同一 Job 中其他
 Diagnoser 仍按各自 final/evaluate 路径执行。它不改变先于 pre_evaluate 运行的 Dataset Selector，不能
-用于表达共享样本门禁。skip 原因必须是非空字符串，进入执行日志及 v3 TaskStats.skip_reasons；不进入 Metric 或 DiagnosisRecord。
+用于表达共享样本门禁。跳过原因必须是非空字符串。Worker 只在日志和 v3 统计中保留允许的原因代码。
+阶段、证据项和保留数量见[逐条跳过说明](../api.md#trace-level-explanations-for-skipped-checks)。
 
 Dataset 可以在 Executor `pre_evaluate` 前配置共享 Selector。Selector 只决定哪些 target 属于本次
 诊断样本，不产生 GOOD/BAD/FAILED；未选中的 target 不进入 TaskStats 分母。Executor 不接收 Selector

@@ -56,6 +56,9 @@ class DiagnosisStatsService:
         job,
         task_uuid: str | None = None,
         owner_id: str | None = None,
+        include_window_checks: bool = False,
+        window_table: str | None = None,
+        window_product: str | None = None,
         start_time: str | None = None,
         end_time: str | None = None,
     ) -> dict[str, Any]:
@@ -68,15 +71,42 @@ class DiagnosisStatsService:
             **point_filter,
         )
         snapshots.sort(key=lambda snapshot: snapshot.period)
-        return {
-            "categories": self._category_skeleton(),
-            "tasks": [
-                self._task_point(
-                    snapshot=snapshot, definitions=self._snapshot_definitions(snapshot, job)
+        points = []
+        for snapshot in snapshots:
+            point = self._task_point(
+                snapshot=snapshot, definitions=self._snapshot_definitions(snapshot, job)
+            )
+            if (
+                include_window_checks
+                and snapshot.window_checks
+                and snapshot.job_uuid == job.uuid
+                and snapshot.space_uuid == getattr(job, "space_uuid", None)
+                and snapshot.window_agent_uuid == getattr(job, "agent_uuid", None)
+                and snapshot.owner_id == (owner_id or "")
+                and (task_uuid is None or snapshot.task_uuid == task_uuid)
+            ):
+                checks = snapshot.window_checks
+                source = snapshot.window_source
+                if not (
+                    window_table
+                    and window_product
+                    and source == [window_table, window_product]
+                    and owner_id is None
+                ):
+                    checks = checks.anonymous()
+                    source = None
+                point["window_checks"] = dict(
+                    task_uuid=snapshot.task_uuid,
+                    job_uuid=snapshot.job_uuid,
+                    attempt=snapshot.attempt,
+                    space_uuid=snapshot.space_uuid,
+                    agent_uuid=snapshot.window_agent_uuid,
+                    owner_id=snapshot.owner_id,
+                    source=source,
+                    checks=checks.model_dump(),
                 )
-                for snapshot in snapshots
-            ],
-        }
+            points.append(point)
+        return {"categories": self._category_skeleton(), "tasks": points}
 
     @staticmethod
     def _category_skeleton() -> list[dict[str, Any]]:
@@ -163,6 +193,9 @@ class DiagnosisStatsService:
             if snapshot.stats.get("schema_version") == 3
             else "legacy_current_definition",
             "skip_reasons": snapshot.stats.get("skip_reasons", {}),
+            "check_examples": snapshot.check_examples.model_dump()
+            if snapshot.check_examples
+            else None,
             "global": {
                 "score": _score(global_ratio),
                 "categories": category_nodes,
