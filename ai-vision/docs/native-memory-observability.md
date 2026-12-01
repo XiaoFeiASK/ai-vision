@@ -16,7 +16,7 @@ This initial support does not cover standalone native memory CRUD, orphan search
 
 ## PowerContext Server setup
 
-One dedicated `PowerContext Server` identity per deployment, in one Space that the user selects to represent the whole Server stream. The Server reports with its own Agent UUID + SpaceKey; `service.name` is only a label. AI Vision models this as a **shared service identity**, not an Agent runtime: the Agent UUID is the OTLP credential, while the Agent market and selector group it separately from Agent products.
+One dedicated `PowerContext Server` identity per deployment, in one Space that the user selects to represent the whole Server stream. The Server reports with its own Agent UUID + SpaceKey; `service.name` is only a label. AI Vision models this as a **shared service identity**, not an Agent runtime: the Agent UUID is the OTLP credential, while the Agent fleet list and the Agent selector group it separately from Agent products. The Agent market does not list service identities; shared memory services are configured from Memory observability.
 
 **Prerequisites**
 
