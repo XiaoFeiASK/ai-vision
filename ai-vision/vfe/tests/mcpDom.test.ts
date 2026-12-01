@@ -3970,6 +3970,10 @@ test("Memory space scope labels the default trace data source without a helper l
     )
     assert.ok(space)
     await ui.click(space)
+    assert.match(
+      ui.document.body.textContent ?? "",
+      /Space default data source: SigNoz · powercontext-server/
+    )
     assert.doesNotMatch(
       ui.document.body.textContent ?? "",
       /Queries only the Space's default Trace data source/

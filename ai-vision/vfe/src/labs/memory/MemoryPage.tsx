@@ -309,6 +309,24 @@ export function MemoryPage() {
             ) : null}
           </LabsCatalogueOverview>
         ) : null}
+        {scope === "space" && data?.evidence?.datasource ? (
+          <p
+            data-testid="memory-space-datasource"
+            className="text-xs leading-5 text-muted-foreground"
+          >
+            {t("labs.memory.scope.spaceDatasource", {
+              source:
+                data.evidence.datasource.sourceSystem === "signoz"
+                  ? "SigNoz"
+                  : data.evidence.datasource.sourceSystem === "langfuse"
+                    ? "Langfuse"
+                    : data.evidence.datasource.sourceSystem,
+              agent: data.evidence.datasource.agentProduct
+                ? ` · ${data.evidence.datasource.agentProduct}`
+                : "",
+            })}
+          </p>
+        ) : null}
         {memoryServiceSetups.length > 0 ? (
           <section
             data-testid="memory-service-setups"

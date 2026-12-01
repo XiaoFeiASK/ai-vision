@@ -3675,7 +3675,8 @@
       "searchPlaceholder": "Search memory providers",
       "scope": {
         "agent": "Current Agent",
-        "space": "Space default"
+        "space": "Space default",
+        "spaceDatasource": "Space default data source: {{source}}{{agent}}. Other Trace endpoints are not included."
       },
       "serviceSetup": {
         "sectionTitle": "Shared memory services",

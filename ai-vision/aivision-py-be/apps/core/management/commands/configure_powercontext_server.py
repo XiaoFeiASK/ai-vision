@@ -44,7 +44,8 @@ CONFIG_GUIDE = {
             "title": "验证 Server 流量",
             "steps": [
                 "设置 POWERCONTEXT_SERVER_TRACING_ENABLED=true 和 AI Vision 的 OTLP 端点。",
-                "设置 OTEL_EXPORTER_OTLP_HEADERS 为 Basic <base64(agent-uuid:space-key)>。",
+                "设置 OTEL_EXPORTER_OTLP_HEADERS 为 "
+                "Authorization=Basic%20<单行 base64(agent-uuid:space-key)>。",
                 "使用该 Agent UUID 运行 deploy/tests/powercontext_server_acceptance.py。",
             ],
         },

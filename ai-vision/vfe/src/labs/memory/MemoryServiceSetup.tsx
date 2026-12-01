@@ -61,6 +61,7 @@ export function MemoryServiceSetup({
   const { currentSpace } = useSpace()
   const { refreshAgents } = useAgent()
   const [guideOpen, setGuideOpen] = useState(false)
+  const [createdAgentUuid, setCreatedAgentUuid] = useState("")
   const spaceId = currentSpace?.id ?? ""
   const canManage =
     currentSpace?.permissions?.includes("agent.manage") ??
@@ -79,6 +80,7 @@ export function MemoryServiceSetup({
       ) ?? []
     )
   )
+  const connectedUuid = agent?.uuid ?? createdAgentUuid
 
   const traceQuery = useQuery({
     queryKey: [
@@ -87,9 +89,9 @@ export function MemoryServiceSetup({
       "service-first-trace",
       spaceId,
       agentProduct,
-      agent?.uuid ?? "",
+      connectedUuid,
     ],
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       await ensureCsrfToken()
       const from = firstTraceWindowStart()
       return nativeApi
@@ -97,21 +99,27 @@ export function MemoryServiceSetup({
           code: number
           message?: string
           data: { meta: { totalItems: number } }
-        }>(`/spaces/${spaceId}/signoz/traces/list`, {
-          page: 1,
-          limit: 1,
-          agent_product: agentProduct,
-          agent_uuid: agent?.uuid,
-          from,
-        })
+        }>(
+          `/spaces/${spaceId}/signoz/traces/list`,
+          {
+            page: 1,
+            limit: 1,
+            agent_product: agentProduct,
+            agent_uuid: connectedUuid,
+            from,
+          },
+          { signal }
+        )
         .then(throwOnApiError)
     },
-    enabled: !!spaceId && !!agent?.uuid && supportsTrace,
+    enabled: !!spaceId && !!connectedUuid && supportsTrace,
     retry: false,
     refetchInterval: (query) =>
-      query.state.data?.data.meta.totalItems ? false : 5000,
+      query.state.status === "error" || query.state.data?.data?.meta?.totalItems
+        ? false
+        : 5000,
   })
-  const traceCount = traceQuery.data?.data.meta.totalItems ?? 0
+  const traceCount = traceQuery.data?.data?.meta?.totalItems ?? 0
 
   const createIdentity = useMutation({
     mutationFn: async () => {
@@ -127,20 +135,21 @@ export function MemoryServiceSetup({
         })
       )
     },
-    onSuccess: async () => {
-      await Promise.allSettled([
+    onSuccess: (created) => {
+      setCreatedAgentUuid(created.data.agent_uuid)
+      setGuideOpen(true)
+      void Promise.allSettled([
         refreshAgents({ silent: true }),
         queryClient.invalidateQueries({ queryKey: ["agents", spaceId] }),
         queryClient.invalidateQueries({ queryKey: ["agentTypes"] }),
       ])
-      setGuideOpen(true)
     },
   })
 
   if (!agent && !canManage) return null
 
-  const dashboardHref = agent?.uuid
-    ? buildAgentDashboardUrl(agentProduct, { agentUuid: agent.uuid })
+  const dashboardHref = connectedUuid
+    ? buildAgentDashboardUrl(agentProduct, { agentUuid: connectedUuid })
     : ""
 
   return (
@@ -164,21 +173,21 @@ export function MemoryServiceSetup({
               </h3>
               <span
                 className={
-                  agent
+                  connectedUuid
                     ? "text-xs font-medium text-[var(--color-success)]"
                     : "text-xs font-medium text-muted-foreground"
                 }
               >
-                {agent
+                {connectedUuid
                   ? t("labs.memory.serviceSetup.connected")
                   : t("labs.memory.serviceSetup.notConnected")}
               </span>
             </div>
-            {agent?.uuid ? (
+            {connectedUuid ? (
               <p className="mt-0.5 text-xs text-muted-foreground">
                 {t("labs.memory.serviceSetup.agentUuid")}:{" "}
                 <code className="text-[var(--color-text-secondary)]">
-                  {agent.uuid}
+                  {connectedUuid}
                 </code>
               </p>
             ) : (
@@ -186,7 +195,7 @@ export function MemoryServiceSetup({
                 {t("labs.memory.serviceSetup.summary")}
               </p>
             )}
-            {agent && supportsTrace ? (
+            {connectedUuid && supportsTrace ? (
               <div className="mt-1 flex items-center gap-1.5 text-xs leading-5">
                 {traceQuery.isLoading ? (
                   <>
@@ -290,10 +299,10 @@ export function MemoryServiceSetup({
               {t("labs.memory.serviceSetup.guideDescription")}
             </DialogDescription>
           </DialogHeader>
-          {agent?.uuid ? (
+          {connectedUuid ? (
             <ApplicationConnectionDetails
               spaceId={spaceId}
-              agentUuid={agent.uuid}
+              agentUuid={connectedUuid}
             />
           ) : null}
           {guide ? (

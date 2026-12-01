@@ -3672,7 +3672,8 @@
       "searchPlaceholder": "搜索记忆引擎",
       "scope": {
         "agent": "当前 Agent",
-        "space": "空间默认数据源"
+        "space": "空间默认数据源",
+        "spaceDatasource": "空间默认数据源：{{source}}{{agent}}。其他 Trace 端点不包含在内。"
       },
       "serviceSetup": {
         "sectionTitle": "共享记忆服务",

@@ -3675,7 +3675,8 @@
       "searchPlaceholder": "メモリプロバイダーを検索",
       "scope": {
         "agent": "現在の Agent",
-        "space": "スペース既定データソース"
+        "space": "スペース既定データソース",
+        "spaceDatasource": "スペース既定データソース：{{source}}{{agent}}。他のトレースエンドポイントは含まれません。"
       },
       "serviceSetup": {
         "sectionTitle": "共有メモリサービス",
