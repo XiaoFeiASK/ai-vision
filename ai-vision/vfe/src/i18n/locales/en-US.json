@@ -2740,7 +2740,6 @@
     "builtInGroup": "Agent Framework",
     "thirdPartyGroup": "Agent applications",
     "serviceGroup": "Shared services",
-    "serviceGroupHint": "Observability identities for shared services, not Agent runtimes. Configure shared memory services from Memory observability.",
     "connection": {
       "title": "Connection details",
       "dialogTitle": "{{name}} · Connection details",

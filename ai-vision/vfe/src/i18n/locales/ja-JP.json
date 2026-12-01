@@ -2707,7 +2707,6 @@
     "builtInGroup": "エージェント開発フレームワーク",
     "thirdPartyGroup": "Agent アプリの接続",
     "serviceGroup": "共有サービス",
-    "serviceGroupHint": "共有サービスの可観測性 ID です（Agent ランタイムではありません）。共有メモリサービスはメモリ観測で設定します。",
     "connection": {
       "title": "接続情報",
       "dialogTitle": "{{name}} · 接続情報",

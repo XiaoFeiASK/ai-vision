@@ -2740,7 +2740,6 @@
     "builtInGroup": "Agent 开发框架",
     "thirdPartyGroup": "Agent 应用接入",
     "serviceGroup": "共享服务",
-    "serviceGroupHint": "用于观测共享服务本身，不是 Agent 运行时；请在记忆观测中配置共享记忆服务。",
     "connection": {
       "title": "接入信息",
       "dialogTitle": "{{name}} · 接入信息",
