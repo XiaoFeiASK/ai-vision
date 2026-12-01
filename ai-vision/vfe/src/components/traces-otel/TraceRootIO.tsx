@@ -1,5 +1,6 @@
 import { useId, useLayoutEffect, useRef, useState, type ReactNode } from "react"
 import { useTranslation } from "react-i18next"
+import { cn } from "@/lib/utils"
 import { ChevronDown } from "lucide-react"
 import { TraceCopyButton } from "@/components/traces/shared/TraceTextContent"
 import { SpanTypedContent } from "./SpanTypedContent"
@@ -9,17 +10,17 @@ import { contentPreview } from "./spanContent"
 export function TraceRootIO({
   value,
   variant,
-  initiallyOpen = false,
+  focusOnMount = false,
 }: {
   value: unknown
   variant: "input" | "output"
-  initiallyOpen?: boolean
+  focusOnMount?: boolean
 }) {
   const { t } = useTranslation()
-  const [open, setOpen] = useState(initiallyOpen)
+  const [open, setOpen] = useState(variant === "output" || focusOnMount)
   const id = useId()
   const button = useRef<HTMLButtonElement>(null)
-  const restoreFocus = useRef(initiallyOpen)
+  const restoreFocus = useRef(focusOnMount)
   useLayoutEffect(() => {
     if (restoreFocus.current) button.current?.focus({ preventScroll: true })
     restoreFocus.current = false
@@ -54,7 +55,13 @@ export function TraceRootIO({
     </div>
   )
   return (
-    <section className="min-w-0 rounded-lg border" data-root-io={variant}>
+    <section
+      className={cn(
+        "min-w-0 rounded-lg border",
+        variant === "output" && "trace-output"
+      )}
+      data-root-io={variant}
+    >
       {open ? (
         <SpanTypedContent
           value={value}

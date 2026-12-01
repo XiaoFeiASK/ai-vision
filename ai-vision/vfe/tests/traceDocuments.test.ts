@@ -5,6 +5,28 @@ import {
   traceHtmlRootAttributes,
 } from "../src/components/traces/shared/traceDocuments.ts"
 
+import { tracePreviewFileName } from "../src/components/traces/shared/tracePreviewFileName.ts"
+
+test("only a readable URL basename is used to identify a preview", () => {
+  assert.equal(
+    tracePreviewFileName(
+      "https://user:pass@trace.invalid/reports/%E6%9C%88%E6%8A%A5.html?token=123#results"
+    ),
+    "月报.html"
+  )
+  for (const url of [
+    "data:text/html,document",
+    "https://trace.invalid/reports/",
+    "https://trace.invalid/bad%FF.html",
+    "https://trace.invalid/part%2Fsecret.html",
+    "https://trace.invalid/file%0Aname.html",
+    "https://trace.invalid/%5BREDACTED%5D.html",
+    "https://trace.invalid/%5BFILTERED_PERSON%5D.png",
+  ]) {
+    assert.equal(tracePreviewFileName(url), undefined)
+  }
+})
+
 test("keeps exact HTML when an attribute mentions a closing document tag", () => {
   const report =
     '<!doctype html><html><body><h1 title="Example of a closing tag: </html>">Regional report</h1><p>First quarter figures.</p></body></html>'

@@ -120,7 +120,7 @@ export function TraceMediaOutputs({
   if (!matches.length) return null
   return (
     <section
-      className="min-w-0 space-y-2 rounded-md border p-3"
+      className="trace-output min-w-0 space-y-2 rounded-md border p-3"
       data-testid="trace-media-outputs"
     >
       <h3 className="text-sm font-medium">{t("traceMedia.outputSources")}</h3>

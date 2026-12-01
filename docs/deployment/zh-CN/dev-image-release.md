@@ -10,7 +10,7 @@ native 编译由[可选候选工作流](../../../.github/workflows/native-candid
 
 | 运行方式 | 来源与版本 | 验证通过后的产物 |
 | --- | --- | --- |
-| 定时 Daily，每天北京时间 02:23 | 默认分支 `develop` 上触发事件对应的提交，版本为 `VERSION-daily.YYYYMMDD` | 有新提交或首次发布时，生成包含 Linux 双架构个人版制品的版本化预发布，并更新滚动 `daily` 入口 |
+| 定时 Daily，每天北京时间 02:23 和 13:47 | 默认分支 `develop` 上触发事件对应的提交，版本为 `VERSION-daily.YYYYMMDD` | 同一快照日最多自动发布一个版本，包含 Linux 双架构个人版制品，并更新滚动 `daily` 入口 |
 | 手动 `daily`，默认 `publish=false` | 当前默认分支；`VERSION-daily.YYYYMMDD[.N]` | 冻结的候选制品和验收记录，不发布 Release 或产品 alias |
 | 手动 `dev`，默认 `publish=false` | 当前默认分支；`VERSION-dev.YYYYMMDD.RUN_NUMBER[.ATTEMPT]` | 冻结的开发候选版，不发布 Release 或产品 alias |
 | 手动试用 alias | 所选已推送分支；独立的非版本号 alias 和所选候选渠道 | 仅生成候选制品；发布会在写入版本标签之前被拒绝 |
@@ -18,7 +18,9 @@ native 编译由[可选候选工作流](../../../.github/workflows/native-candid
 | 手动 `release_preview=true` | 所选分支及准确的 `VERSION` | 执行正式发布验收并冻结制品，关闭发布 |
 | 推送 `v*` tag | 与 `VERSION` 一致，且指向 `main` 历史中的提交 | 通过受保护审批后的正式 Release 或 RC 预发布 |
 
-工作流合入默认分支 `develop` 后，GitHub 按计划触发 Daily。定时任务在准备候选前检查滚动 `daily` 入口是否已经发布同一个事件提交。带版本号的 Release 清单通过校验和检查，且两处 Git 标签和五个滚动镜像标签均与清单一致时，跳过此次构建。提交发生变化，或仓库尚无滚动 Release 和 `daily` 标签时，继续准备和验收候选。发布证据不可用或不一致时，定时任务停止，可参阅 [Daily 和 Dev 发布恢复](#daily-和-dev-发布恢复)。
+GitHub 每天在默认分支 `develop` 上安排两次运行。[GitHub Actions 在高负载时可能延迟或丢弃定时任务](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule)。凌晨任务延迟、漏触发或在发布前失败时，下午还有一次机会。两次运行共用队列，执行相同的验收。
+
+准备候选前，工作流会读取滚动 `daily` 入口。如果已经发布了本次提交，或者已发布的快照日期等于或晚于本次快照日期，工作流会核验版本清单的校验和、两个 Git 标签及五个滚动镜像标签，通过后跳过构建。当天发布后的新提交留到下一天。首次发布时，滚动 Release 和 Git 标签均不存在即可继续。发布证据不一致时检查失败，处理方式见 [Daily 和 Dev 发布恢复](#daily-和-dev-发布恢复)。
 
 快照日期取原始运行创建时的 Asia/Shanghai 日期，重跑沿用。定时构建使用修订号 `1`，通过验收并回读 Release 附件后更新滚动入口。
 
@@ -34,11 +36,11 @@ PR 按改动路径选择 Linux 基础检查，包括版本和 release PR。集�
 
 ## 候选验收与发布
 
-1. 确定准确的源码 SHA 和已批准的上游 SigNoz 镜像索引 digest。定时 Daily、正式版和 RC 读取[依赖锁文件](../../../deploy/config/release-dependencies.json)中对应基础版本的固定索引。公开候选将同一索引复制到 `ghcr.io/antgroup/ai-vision/data-backend` 并回读校验。
+1. 确定准确的源码 SHA 和已批准的上游 SigNoz 镜像索引 digest。定时和手动滚动 Daily、正式版和 RC 读取[依赖锁文件](../../../deploy/config/release-dependencies.json)中对应基础版本的固定索引。公开候选将同一索引复制到 `ghcr.io/antgroup/ai-vision/data-backend` 并回读校验。
 2. 发起手动候选前，确认所选源码通过基础 CI。工作流构建插件及配套普通 CLI。
 3. 在 Linux amd64／arm64 构建器上构建变化的自有镜像，或验证从已发布 Release 复用的两个架构。记录实际构建身份和 digest，使用唯一候选 tag。
 4. 生成带校验和的 CLI／制品、`release-manifest.json` 和两份固定变量文件。manifest 绑定 `source_repository`、`release_tag`、`product_version`、源码 SHA 和原始 build ID。
-5. 验证五个公开候选镜像引用均可匿名读取。完整源码检查使用本次构建的自有镜像和固定的 SigNoz 精度测试镜像。制品验收使用打包后的 Linux amd64 CLI 和准确发布镜像，分别部署 OceanBase CE 和 seekdb，验证健康、认证、OTLP 写入和 API 回读（含原生记忆操作）、重新部署后的数据持久性、镜像身份及清理。
+5. 验证五个公开候选镜像引用均可匿名读取。Daily 的 SDK 矩阵直接部署本次候选的 data-backend 镜像，并在写入数据前核对运行容器的镜像 ID。浏览器、诊断和原生插件源码测试沿用各自的精度测试镜像。制品验收使用打包后的 Linux amd64 CLI 和准确发布镜像，分别部署 OceanBase CE 和 seekdb，验证健康、认证、OTLP 写入和 API 回读（含原生记忆操作）、重新部署后的数据持久性、镜像身份及清理。
 6. 将准确的制品大小、哈希及两份脱敏后的成功 smoke 回执冻结到 `candidate-acceptance.json`。包含个人版的运行还会验收双架构制品，并在最终验收记录中加入回执。仅构建候选的运行在验收后结束。
 7. 发布时，校验候选来源及当前远端状态，为五个公开镜像添加版本标签，再发布带版本号的 Release。下载并比较实际附件字节后移动滚动标签。正式版和 RC 另需已审阅的说明和受保护审批。
 
@@ -54,7 +56,7 @@ PR 按改动路径选择 Linux 基础检查，包括版本和 release PR。集�
 
 在昂贵构建或发布前确认以下条件：
 
-- 定时 Daily 要求 `develop` 上依赖锁文件中的版本与 `VERSION` 一致。评审镜像 digest、上游源码提交和构建回执。手动 Daily 和 Dev 使用 `AIVISION_SIGNOZ_IMAGE`，或通过 `signoz_image` 参数指定经批准且包含两个 Linux 架构的 `ghcr.io/ob-labs/signoz-ob@sha256:...`。
+- 评审镜像 digest、上游源码提交和构建回执，并保持 `develop` 上的锁与 `VERSION` 一致。定时和手动 `daily` 都读这把锁，显式传入的 `signoz_image` 必须与锁一致。发布、推进和恢复时会按候选源码提交再次核对。Dev 和独立试验别名使用 `AIVISION_SIGNOZ_IMAGE`，或通过 `signoz_image` 参数指定经批准且包含两个 Linux 架构的 `ghcr.io/ob-labs/signoz-ob@sha256:...`。
 - 确认产品仓库已公开，并核对实际操作账户的 Package 和 Release 权限。即使 `publish=false`，候选也会向 GHCR 写入镜像数据。首次获授权的候选可能创建私有 Package，随后在部署 smoke 前停止。为五个 Package 配置仓库关联、工作流访问权限和公开可见性，再重跑候选，由镜像仓库门禁验证匿名访问。
 - 正式版／RC：为 `release` environment 配置 required reviewers，禁止自我审批并关闭管理员绕过。如果环境只允许指定的标签，在推送新标签前，把该版本的完整标签加入环境部署规则。按 [Release 模板](../../../.github/RELEASE_TEMPLATE.md)为该标签准备无附件的中英双语草稿。受保护的发布任务定位草稿并回读核验附件，通过后才发布。
 - 可选的 `AIVISION_E2E_DOCKER_LINUX_RUNNER` 必须指向可信且足以运行完整系统的 Linux Docker runner。
@@ -72,7 +74,11 @@ gh workflow run release-images.yml -R antgroup/ai-vision \
 gh run list -R antgroup/ai-vision --workflow release-images.yml --limit 5
 ```
 
-此命令假设外部依赖变量已配置；否则另加 `-f signoz_image=IMAGE@sha256:DIGEST`，填写已确认的引用。新增工作流到达默认分支后，才可按名称手动触发。
+使用 `tag=daily` 时，工作流从所选提交的依赖锁读取 SigNoz digest，`signoz_image` 留空即可。只有 Dev 和使用独立别名的试跑需要从仓库变量或手动参数取得 digest。新增工作流到达默认分支后，才可按名称手动触发。
+
+[SigNoz 依赖锁工作流](../../../.github/workflows/signoz-dependency.yml)在每小时第 37 分钟检查上游镜像构建，也可在 `develop` 手动运行。它选取比当前锁更新的最近一次成功镜像构建，即使后续重跑失败，仍能找到先前成功的 attempt。工作流从该次构建的回执读取索引 digest，核对两个 Linux 架构的源码提交和 BuildKit 来源记录，再向 `develop` 提交只改依赖锁的 PR。如果仓库令牌缺少跨仓库下载权限，工作流通过 nightly.link 下载公开回执，并按 GitHub 记录的大小和 SHA-256 校验。回执缺失、过期或校验失败时，工作流会停止提议更新。已经合入的锁在回执过期后仍可按 digest 验证。
+
+同一 attempt 已经提过 PR 时，即使 PR 已关闭也不会重新创建。上线后首次更新上游镜像时，确认机器人已向 `develop` 提交 PR，并在 GitHub 提示时批准检查。合入后，核对下一次符合发布条件的定时 Daily 是否已用两种数据库验收该 digest，并将它写入发布清单。
 
 发布计划记录 SDK Docker 覆盖范围和选择原因。上一份已发布基线可核验、
 SigNoz 摘要相同且只修改允许范围内的文档或界面时，Daily 运行固定的 SDK
@@ -238,6 +244,8 @@ gh workflow run release-images.yml -R antgroup/ai-vision \
 上传返回 HTTP 502 时，GitHub 可能留下状态为 `starter`、大小为零的附件。发布器报告此情况后，先等发布作业停止。用日志中的 `release.release_id` 按 ID 读取 Release，确认它仍是原版本标签的草稿。确认该附件名称在原始冻结制品清单中，且草稿中只有一项同名附件。按附件 ID 重新读取，确认状态仍为 `starter`、大小仍为零。仅按数字 ID 删除这项占位附件，重新列出草稿附件，再用原 run ID 和 attempt 发起恢复。保留 `uploaded` 附件供恢复作业校验。 [GitHub Release 附件 API](https://docs.github.com/en/rest/releases/assets#upload-a-release-asset)
 
 ### Daily 和 Dev 发布恢复
+
+上线源码依赖锁校验前，确认滚动 Release 指向最新已发布的版本化 Daily，两个 Git 标签都指向清单中的源码提交，五个 `:daily` 镜像的 digest 也都与清单一致。如果旧版手动 Daily 曾覆盖 SigNoz digest，且仅剩滚动 Release 元数据未写入，请在合入新校验前，用当时 `develop` 上的工作流按下文步骤完成恢复。
 
 Dev alias 附件上传中断后，可以用原候选的 run／attempt 重试推进发布。直接 `publish=true` 的候选若仅在开发发布作业失败，需设置 `recover_dev_publication=true`；校验器要求同一 attempt 的两个 smoke 和冻结验收均已通过，其他失败或取消仍会被拒绝。恢复会验证冻结验收、已发布的带版本制品、原 Dev 构建／源码入口和当前 tag，再恢复同一组字节。原候选说明保留，恢复发布器单独记录。较新、变化或来源无法验证的 alias 状态需要先检查。新的 Dev 发布会先回读上传后的附件，再写入完成说明。
 

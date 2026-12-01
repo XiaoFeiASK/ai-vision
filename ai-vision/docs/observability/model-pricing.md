@@ -135,11 +135,25 @@ recovery; older data planes can use the existing bounded legacy fallback.
 The reader validates compact cost evidence and checks its per-Trace coverage
 against the canonical summary. Incomplete, malformed, or inconsistent snapshots
 return a structured error.
-Inventory returns structured errors for capacity (`3036`) and concurrency
-(`3037`) limits, upstream HTTP/connection failures (HTTP 502, `3035`), and
+
+For a single Agent, supporting data planes exclude Traces proven to belong to
+another Agent before applying payload limits. In one database snapshot the
+reader combines per-model billing totals from whole, current Traces with
+individual spans from Traces that lack eligible pricing facts. Each Trace
+retains its parent/child overlap decision across midnight. When residual amounts
+exceed the precision of the stored totals, the reader recomputes the inventory
+from individual observations for the same Agent and time window.
+After a capacity error on an older data plane, a one-Trace page checks the
+total. For 2–200 Traces a second, independently complete page supplies the
+entire inventory. A larger window retains the capacity error.
+
+Inventory returns structured errors for capacity (HTTP 413, `3036`) and concurrency
+(HTTP 429, `3037`) limits, upstream HTTP/connection failures (HTTP 502, `3035`), and
 transport timeouts including response-body reads (HTTP 504, `3035`). Invalid
 or excessively nested successful upstream JSON returns
 `3035`; upstream URLs, credentials and database error bodies are not exposed.
+Both cost views retry a busy inventory once after `Retry-After` (up to 30
+seconds, default one second). Leaving the query cancels the pending retry.
 
 Saving or deleting a price rule also invalidates this Space's cached Trace,
 Session and framework cost queries. An already viewed historical Trace can be

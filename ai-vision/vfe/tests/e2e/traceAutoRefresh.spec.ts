@@ -1170,6 +1170,55 @@ test("Langfuse opening a session keeps the fresh rolling page and its usage", as
     expect(count, session).toBe(session === id ? 2 : 1)
 })
 
+test("Langfuse keeps a session closed when Escape follows its URL update", async ({
+  page,
+}) => {
+  const { listPages, tokenCells, next } = await openSessionUsagePages(page, {
+    range: "3h",
+  })
+  await expect(tokenCells(1, 101)).toHaveCount(20)
+  await next.click()
+  await expect(tokenCells(2, 101)).toHaveCount(20)
+
+  const id = "page-2-session-0"
+  await page.evaluate((sessionId) => {
+    const replaceState = history.replaceState
+    history.replaceState = function (data, unused, url) {
+      replaceState.call(this, data, unused, url)
+      if (new URLSearchParams(location.search).get("sessionId") !== sessionId)
+        return
+      history.replaceState = replaceState
+      // Close before React Router commits the location written by this call.
+      queueMicrotask(() => {
+        const dismissed = !document.dispatchEvent(
+          new KeyboardEvent("keydown", {
+            key: "Escape",
+            bubbles: true,
+            cancelable: true,
+          })
+        )
+        if (dismissed)
+          document.documentElement.dataset.sessionEscapeHandled = "true"
+      })
+    }
+  }, id)
+  await page.getByText(id, { exact: true }).click()
+  await expect(page.locator("html")).toHaveAttribute(
+    "data-session-escape-handled",
+    "true"
+  )
+  await expect(page.getByRole("dialog")).toBeHidden()
+  await expect(page).toHaveURL(
+    (url) =>
+      !url.searchParams.has("sessionId") &&
+      !url.searchParams.has("session_from") &&
+      !url.searchParams.has("session_to") &&
+      url.searchParams.get("range") === "3h"
+  )
+  await expect(tokenCells(2, 101)).toHaveCount(20)
+  expect(listPages).toEqual([1, 2])
+})
+
 test("Langfuse Session pagination reuses fresh token totals and refreshes them on demand", async ({
   page,
 }) => {

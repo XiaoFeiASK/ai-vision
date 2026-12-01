@@ -71,7 +71,7 @@ test("anonymous media share remains readable without authenticated background re
   await expect(page.locator("[data-trace-media]").first()).toBeVisible()
 })
 
-test("stored media denial stays local to the preview on an anonymous share", async ({
+test("stored media denial and retry stay local to the preview on an anonymous share", async ({
   page,
 }) => {
   await prepare(page)
@@ -88,16 +88,29 @@ test("stored media denial stays local to the preview on an anonymous share", asy
       },
     },
   })
-  await page.route("**/api/v1/trace-attachments/**", (route) =>
-    route.fulfill({ status: 401 })
-  )
+  let denied = true
+  let requests = 0
+  await page.route("**/api/v1/trace-attachments/**", (route) => {
+    requests++
+    return denied
+      ? route.fulfill({ status: 401 })
+      : route.fulfill({ contentType: "image/png", body: image })
+  })
   await page.route("**/api/v1/auth/refresh", (route) =>
     route.fulfill({ status: 401 })
   )
   const card = page.locator("[data-trace-media]").first()
-  await card.getByRole("button", { name: "Load media", exact: true }).click()
+  await card.getByRole("button", { name: "Load image", exact: true }).click()
   await expect(card.getByRole("alert")).toBeVisible()
   await expect(page).toHaveURL(/\/trace-link\?/)
+  denied = false
+  const deniedRequests = requests
+  await card.getByRole("button", { name: "Retry", exact: true }).press("Enter")
+  await expect(
+    card.getByRole("button", { name: "Enlarge image" })
+  ).toBeFocused()
+  await expect(card.locator("img")).toHaveJSProperty("naturalWidth", 8)
+  expect(requests).toBe(deniedRequests + 1)
 })
 
 for (const direction of ["input", "output"] as const) {
@@ -238,8 +251,11 @@ test("small image zooms around the preview center and returns keyboard focus", a
     },
   })
   const card = page.locator("[data-trace-media]").first()
-  await card.getByRole("button", { name: "Load media", exact: true }).click()
-  const button = card.getByRole("button", { name: "Preview", exact: true })
+  await card.getByRole("button", { name: "Load image", exact: true }).click()
+  const button = card.getByRole("button", {
+    name: "Enlarge image",
+    exact: true,
+  })
   await button.click()
   const dialog = page.locator("[data-trace-media-dialog]")
   await dialog.getByRole("button", { name: "Zoom in", exact: true }).click()
@@ -251,4 +267,79 @@ test("small image zooms around the preview center and returns keyboard focus", a
   expect(centered).toBeLessThan(2)
   await page.keyboard.press("Escape")
   await expect(button).toBeFocused()
+})
+
+test("a failed attachment retries in place without loading the adjacent JSON file", async ({
+  page,
+}) => {
+  await prepare(page)
+  const hits: string[] = []
+  let releaseFirst!: () => void
+  const first = new Promise<void>((resolve) => {
+    releaseFirst = resolve
+  })
+  await page.route("https://media.example/**", async (route) => {
+    hits.push(route.request().url())
+    if (hits.length === 1) {
+      await first
+      return route.fulfill({ status: 503, body: "" })
+    }
+    return route.fulfill({
+      contentType: "text/markdown",
+      body: "# Review notes",
+    })
+  })
+  await publicTrace(page, {
+    ...trace,
+    semantics: {
+      ...trace.semantics!,
+      output: [
+        {
+          type: "file",
+          mime_type: "text/markdown",
+          filename: "Review notes.md",
+          url: "https://media.example/file?part=1",
+        },
+        {
+          type: "file",
+          mime_type: "application/json",
+          filename: "Stats.json",
+          url: "https://media.example/stats",
+        },
+      ],
+    },
+  })
+  const output = page.locator("[data-trace-overview-output]").first()
+  const notes = output.locator("[data-trace-media]").nth(0)
+  const stats = output.locator("[data-trace-media]").nth(1)
+  await expect(
+    notes.getByText("Review notes.md", { exact: true })
+  ).toBeVisible()
+  await expect(notes.getByText("Markdown", { exact: true })).toBeVisible()
+  await expect(stats.getByText("JSON", { exact: true })).toBeVisible()
+  expect(hits).toEqual([])
+  await notes
+    .getByRole("button", { name: "Load media", exact: true })
+    .press("Enter")
+  await expect(notes.getByRole("status")).toBeVisible()
+  await expect(notes.locator("[aria-busy=true]")).toBeFocused()
+  await expect(
+    notes.getByRole("button", { name: "Preview", exact: true })
+  ).toHaveCount(0)
+  releaseFirst()
+  await expect(notes.getByRole("alert")).toBeVisible()
+  await notes.getByRole("button", { name: "Retry" }).press("Enter")
+  const preview = notes.getByRole("button", { name: "Preview", exact: true })
+  await expect(preview).toBeFocused()
+  await preview.press("Enter")
+  const dialog = page.locator("[data-trace-media-dialog]")
+  await expect(
+    dialog.getByRole("heading", { name: "Review notes.md" })
+  ).toBeVisible()
+  await expect(
+    dialog.getByRole("heading", { name: "Review notes", exact: true })
+  ).toBeVisible()
+  await page.keyboard.press("Escape")
+  await expect(preview).toBeFocused()
+  expect(hits).toEqual(Array(2).fill("https://media.example/file?part=1"))
 })

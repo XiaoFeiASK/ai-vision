@@ -727,7 +727,7 @@ for (const source of ["native", "Langfuse"] as const) {
       "Synthetic last text",
     ])
     expect(requests).toEqual([])
-    await cards.nth(0).getByRole("button", { name: "Load media" }).click()
+    await cards.nth(0).getByRole("button", { name: "Load image" }).click()
     await expect(cards.nth(0).locator("img")).toHaveJSProperty(
       "naturalWidth",
       8
@@ -902,7 +902,7 @@ for (const source of ["OTel", "Langfuse"] as const) {
       message[0].content[4]
     )
     await expect(preview).toContainText(
-      /Describe this image\.[\s\S]*Load media[\s\S]*const label = "example";[\s\S]*Preserve this metadata\./
+      /Describe this image\.[\s\S]*Load image[\s\S]*const label = "example";[\s\S]*Preserve this metadata\./
     )
 
     await page
@@ -981,7 +981,7 @@ for (const [language, theme] of [
       uiText(language, "traceMedia.invalid")
     )
     const button = card.getByRole("button", {
-      name: uiText(language, "spanContent.loadMedia"),
+      name: uiText(language, "traceMedia.loadImage"),
     })
     await button.focus()
     await expect(button).toBeFocused()
@@ -1120,7 +1120,7 @@ for (const source of ["native", "Langfuse"] as const) {
       page.getByText("Generated artwork", { exact: true })
     ).toBeVisible()
     expect(mediaRequests).toBe(0)
-    await card.getByRole("button", { name: "Load media" }).click()
+    await card.getByRole("button", { name: "Load image" }).click()
     await expect(card.locator("img")).toHaveJSProperty("naturalWidth", 8)
     expect(mediaRequests).toBe(1)
   })
@@ -1206,7 +1206,7 @@ for (const source of ["native", "Langfuse"] as const) {
       "Output ends",
     ])
     expect(requests).toEqual([])
-    await cards.nth(0).getByRole("button", { name: "Load media" }).click()
+    await cards.nth(0).getByRole("button", { name: "Load image" }).click()
     await expect(cards.nth(0).locator("img")).toHaveJSProperty(
       "naturalWidth",
       8
@@ -1277,7 +1277,7 @@ for (const source of ["native", "Langfuse"] as const) {
       .locator("[data-trace-media-content]:visible")
       .first()
       .locator("[data-trace-media]")
-    await cards.nth(0).getByRole("button", { name: "Load media" }).click()
+    await cards.nth(0).getByRole("button", { name: "Load image" }).click()
     await expect(cards.nth(0).locator("img")).toHaveJSProperty(
       "naturalWidth",
       32
@@ -1357,7 +1357,7 @@ for (const source of ["native", "Langfuse"] as const) {
     const card = section.locator("[data-trace-media]").first()
     await expect(card).toBeVisible()
     expect(requests).toBe(0)
-    await card.getByRole("button", { name: "Load media" }).click()
+    await card.getByRole("button", { name: "Load image" }).click()
     await expect(card.locator("img")).toHaveJSProperty("naturalWidth", 8)
     expect(requests).toBe(1)
     await section.locator("summary").first().click()
@@ -1413,7 +1413,7 @@ test("stored media refreshes expired access and remains lazy", async ({
   const card = page.locator("[data-trace-media]").last()
   await expect(card).toBeVisible()
   expect(downloads).toBe(0)
-  await card.getByRole("button", { name: "Load media" }).click()
+  await card.getByRole("button", { name: "Load image" }).click()
   await expect(card.locator("img")).toHaveJSProperty("naturalWidth", 8)
   expect(refreshes).toBe(1)
   expect(downloads).toBe(2)

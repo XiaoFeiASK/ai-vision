@@ -114,7 +114,7 @@ def page_params(query):
     return params
 
 
-def query_trace_page(provider, query):
+def query_trace_page(provider, query, *, complete_window=False):
     params = page_params(query)
     if params is None:
         return None
@@ -168,6 +168,13 @@ def query_trace_page(provider, query):
     expected_rows = max(0, min(limit, total - (page - 1) * limit))
     if not isinstance(details, list) or len(details) != expected_rows:
         _invalid("incomplete page")
+    if complete_window and (page != 1 or len(details) != total):
+        if page == 1 and limit == 1 and 1 < total <= 200:
+            # Concurrent writes can change the total. The second page must
+            # independently prove completeness using its own frozen snapshot.
+            full = TraceListQuery(query.space, query.user, {**query.query_params, "page": 1, "limit": 200})
+            return query_trace_page(provider, full, complete_window=True)
+        return None
     ids = []
     for detail in details:
         if not isinstance(detail, dict):
@@ -182,6 +189,13 @@ def query_trace_page(provider, query):
                 or len(set(span_ids)) != count):
             _invalid("duplicate or missing span ID")
         provider._verify_scope(query, spans)
+        if complete_window:
+            from ..semantics.observations import timestamp_ns
+            for span in spans:
+                stamp = timestamp_ns(span.get('start_time_unix_nano'))
+                if (span.get('trace_id', trace_id) != trace_id or stamp is None
+                        or not meta['from'] * 1000000 <= stamp < meta['to'] * 1000000):
+                    _invalid("span belongs to a different Trace or time window")
         ids.append(trace_id)
     if not isinstance(facets, dict) or set(facets) != {"env", "scene", "username", "tags"}:
         _invalid("missing complete-window facets")
@@ -230,6 +244,8 @@ def query_trace_page(provider, query):
             # A legacy resource predicate can omit canonical matches entirely.
             # Even an empty, valid page cannot establish the canonical answer.
             return None
+        if complete_window:
+            return window, meta
         result = window.list(local)
     except ValueError as exc:
         _invalid(str(exc))

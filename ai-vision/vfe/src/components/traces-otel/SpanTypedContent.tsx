@@ -174,9 +174,12 @@ export function SpanTypedContent({
   const code =
     !!text &&
     (!!language || (active && kind === "code" && isTraceCodeField(field)))
-  const hasLimitedFences =
-    fences.length > 0 && fences.length <= TRACE_CODE_PREVIEW_PAGE_SIZE
-  const ownDisclosure = !media && !json && (code || hasLimitedFences)
+  // A snippet can bound the whole message only when it is the whole message.
+  const standaloneFence =
+    fences.length === 1 &&
+    !text.slice(markdownOffset, fences[0].start).trim() &&
+    !text.slice(fences[0].end).trim()
+  const ownDisclosure = !media && !json && (code || standaloneFence)
   const externalCopy = showCopy && (!code || !!renderFrame)
   const [overflowing, setOverflowing] = useState(
     text.length > 360 || text.split("\n").length > previewLines

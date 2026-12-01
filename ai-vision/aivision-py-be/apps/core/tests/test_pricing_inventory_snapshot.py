@@ -316,9 +316,125 @@ class PricingInventorySnapshotTests(TestCase):
             with self.subTest(status=status):
                 self.get.side_effect = lambda *args, **kwargs: response(b'private', status=status)
                 result = self.client.get(self.base + '/inventory', self.params)
-                self.assertEqual(result.status_code, 422, result.data)
+                self.assertEqual(result.status_code, status, result.data)
                 self.assertEqual(result.data['code'], code)
+                self.assertIsNone(result.data['data'])
+                self.assertNotIn('private', result.data['message'])
+                if status == 413:
+                    self.assertIsNone(result.get('Retry-After'))
+                    self.assertIn('narrow the time range', result.data['message'].lower())
+                    self.assertNotIn('page', result.data['message'].lower())
+                else:
+                    self.assertEqual(result['Retry-After'], '1')
+                    self.assertIn('retry', result.data['message'].lower())
         self.legacy.assert_not_called()
+
+    def test_legacy_agent_capacity_recovers_only_from_a_complete_single_page(self):
+        agent = create_test_agent(space=self.space, agent_product='langfuse', name='Scoped')
+        params = {**self.params, 'agent_uuid': agent.uuid}
+        detail = self.detail()
+        detail['spans'][0]['resource_attributes']['aivision.agent.id'] = agent.uuid
+        snapshot = self.payload([detail], raw=True)
+        snapshot['meta']['agent_uuid'] = agent.uuid
+        self.get.side_effect = [response(json.dumps(snapshot).encode())]
+        expected = self.client.get(self.base + '/inventory', params)
+        self.assertEqual(expected.status_code, 200, expected.data)
+        page = {'supported': True, 'data': [{**detail, 'spanCount': 1}],
+                'facets': {k: [] for k in ('env', 'scene', 'username', 'tags')},
+                'meta': {**snapshot['meta'], 'contract': 'native-trace-page-v1', 'page': 1, 'limit': 1,
+                         'totalItems': 1, 'totalPages': 1, 'complete': True}}
+        self.get.side_effect = [response(b'', status=413), response(json.dumps(page).encode())]
+        recovered = self.client.get(self.base + '/inventory', params)
+        self.assertEqual((recovered.status_code, recovered.data), (200, expected.data))
+        self.assertTrue(self.get.call_args.args[0].endswith('/traces/page'))
+        second = self.detail(2)
+        second['spans'][0]['resource_attributes']['aivision.agent.id'] = agent.uuid
+        page['meta'].update(totalItems=2, totalPages=2)
+        full = {**page, 'meta': {**page['meta'], 'totalPages': 1, 'limit': 200},
+                'data': [{**second, 'spanCount': 1}, *page['data']]}
+        def recover(verified):
+            self.get.reset_mock()
+            self.get.side_effect = [response(b'', status=413), response(json.dumps(page).encode()),
+                                    response(json.dumps(verified).encode())]
+            result = self.client.get(self.base + '/inventory', params)
+            self.assertEqual([int(c.kwargs['params']['limit']) for c in self.get.call_args_list[1:]], [1, 200])
+            return result
+        complete = recover(full)
+        self.assertEqual(complete.status_code, 200, complete.data)
+        self.assertEqual(complete.data['data']['costCoverage']['billableCalls'], 2)
+        changed = recover({**full, 'data': [page['data'][0]] * 200,
+                           'meta': {**full['meta'], 'totalItems': 201, 'totalPages': 2}})
+        self.assertEqual((changed.status_code, changed.data['code']), (413, 3036))
+        stale = recover({**full, 'meta': {**full['meta'], 'from': self.lower - 1}})
+        self.assertEqual((stale.status_code, stale.data['code']), (422, 3035))
+        page['meta'].update(totalItems=201, totalPages=201)
+        self.get.side_effect = [response(b'', status=413), response(json.dumps(page).encode())]
+        partial = self.client.get(self.base + '/inventory', params)
+        self.assertEqual((partial.status_code, partial.data['code']), (413, 3036))
+        self.get.reset_mock()
+        self.get.side_effect = [response(b'', status=429)]
+        busy = self.client.get(self.base + '/inventory', params)
+        self.assertEqual((busy.status_code, busy.data['code']), (429, 3037))
+        self.get.assert_called_once()
+
+    def test_mixed_precision_and_malformed_residuals(self):
+        from apps.core.trace_query.pricing_inventory import CONTRACT, MIXED_CONTRACT, project_pricing_groups
+        agent = create_test_agent(space=self.space, agent_product='langfuse', name='Scoped')
+        params = {**self.params, 'agent_uuid': agent.uuid}
+        ready, precise = self.detail(1), self.detail(2)
+        for detail in (ready, precise):
+            detail['spans'][0]['resource_attributes']['aivision.agent.id'] = agent.uuid
+        precise['spans'][0]['attributes']['gen_ai.usage.total_cost'] = '0.0000000000005'
+        full = self.payload([ready, precise], raw=True)
+        full['meta']['agent_uuid'] = agent.uuid
+        def wire(value):
+            return response(json.dumps(value).encode())
+        self.get.side_effect = [wire(full)]
+        original = self.client.get(self.base + '/inventory', params)
+        self.assertEqual(original.status_code, 200, original.data)
+        self.assertEqual(original.data['data']['costCoverage']['knownSubtotal'], '0.0000100000005')
+        ready_obs = NativeTraceWindow([ready], project_id=str(self.space.uuid),
+                                      prices=pricing.get_space_model_prices(self.space)).traces[0]['observations']
+        projected = dict(complete=True, supported=True, contract=CONTRACT,
+                         meta={**full['meta'], 'traceCount': 1, 'spanCount': 1, 'billableCalls': 1},
+                         groups=project_pricing_groups(ready_obs))
+        mixed = dict(complete=True, supported=True, contract=MIXED_CONTRACT,
+                     traceCount=2, spanCount=2, raw=[precise], projected=projected)
+        self.get.reset_mock()
+        self.get.side_effect = [wire(mixed), wire(full)]
+        actual = self.client.get(self.base + '/inventory', params)
+        self.assertEqual((actual.status_code, actual.data), (200, original.data))
+        self.assertEqual([c.kwargs['headers']['X-AIVision-Pricing-Inventory'] for c in self.get.call_args_list],
+                         ['1', 'observations'])
+        self.assertEqual(self.get.call_args_list[0].kwargs['headers']['X-AIVision-Pricing-Representation'], 'mixed-v1')
+        # With no grouped amounts, the raw-only reducer can keep the original
+        # Decimal directly. A second observation read would be redundant.
+        empty = {**projected, 'groups': [], 'meta': {**projected['meta'], 'billableCalls': 0,
+                                                     'traceCount': 0, 'spanCount': 0}}
+        self.get.reset_mock()
+        self.get.side_effect = [wire({**mixed, 'traceCount': 1, 'spanCount': 1, 'projected': empty})]
+        raw_only = self.client.get(self.base + '/inventory', params)
+        self.assertEqual(raw_only.status_code, 200, raw_only.data)
+        self.assertEqual(raw_only.data['data']['costCoverage']['knownSubtotal'], '0.0000000000005')
+        self.get.assert_called_once()
+        for change in ('duplicate', 'time', 'trace', 'space'):
+            invalid = deepcopy(mixed)
+            detail = invalid['raw'][0]
+            span = detail['spans'][0]
+            if change == 'duplicate':
+                detail['spans'].append(deepcopy(span))
+                invalid['spanCount'] += 1
+            elif change == 'time':
+                span['start_time_unix_nano'] = str(self.upper * 1000000)
+            elif change == 'trace':
+                span['trace_id'] = ready['traceId']
+            else:
+                span['resource_attributes']['aivision.space.id'] = 'wrong'
+            self.get.side_effect = [wire(invalid)]
+            with self.subTest(change=change):
+                result = self.client.get(self.base + '/inventory', params)
+                self.assertGreaterEqual(result.status_code, 400)
+                self.assertIsNone(result.data.get('data'))
 
     def test_transport_timeouts_and_disconnects_are_structured(self):
         for error, status in ((requests.Timeout('private endpoint'), 504),

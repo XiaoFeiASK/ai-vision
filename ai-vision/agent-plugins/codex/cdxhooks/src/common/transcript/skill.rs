@@ -1,6 +1,6 @@
 //! skill ownership module.
 
-use super::Turn;
+use super::{ToolCall, Turn};
 use super::Value;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -347,6 +347,158 @@ pub(super) fn parse_static_exec_command_wrapper(source: &str) -> Option<String> 
         return Some(command);
     }
     None
+}
+
+/// `head`/`tail` count options attached to the number: `-20`, `-n20`, `-c20`,
+/// `--lines=20`, `--bytes=20`.
+fn attached_line_count(token: &str) -> bool {
+    let Some(rest) = token.strip_prefix('-') else {
+        return false;
+    };
+    let digits = match rest.strip_prefix('n').or_else(|| rest.strip_prefix('c')) {
+        Some(digits) => digits,
+        None if rest.starts_with('-') => match rest[1..].split_once('=') {
+            Some(("lines" | "bytes", digits)) => digits,
+            _ => return false,
+        },
+        None => rest,
+    };
+    digits.parse::<i64>().is_ok()
+}
+
+fn skill_read_from_argv(arguments: &[&str]) -> Option<String> {
+    let (program, operands) = arguments.split_first()?;
+    let program = program.rsplit('/').next()?;
+    let paths = match program {
+        "cat" => operands,
+        "head" | "tail" => match operands {
+            [_] | ["--", _] => operands,
+            ["-n" | "-c" | "--lines" | "--bytes", count, path @ ..]
+                if count.parse::<i64>().is_ok() =>
+            {
+                path
+            }
+            [count, path @ ..] if attached_line_count(count) => path,
+            _ => return None,
+        },
+        // Recognize the usual range-print form, without interpreting sed scripts.
+        "sed" => {
+            let ["-n", expression, paths @ ..] = operands else {
+                return None;
+            };
+            let range = expression.strip_suffix('p')?;
+            if !range
+                .chars()
+                .all(|c| c.is_ascii_digit() || matches!(c, ',' | '$'))
+                || paths
+                    .iter()
+                    .any(|path| path.starts_with('-') && *path != "--")
+            {
+                return None;
+            }
+            paths
+        }
+        _ => return None,
+    };
+    // A command's overall exit code cannot identify which of several files failed.
+    let mut reading_options = true;
+    let mut paths = paths.iter().filter(|path| {
+        if reading_options && **path == "--" {
+            reading_options = false;
+            return false;
+        }
+        !reading_options || **path == "-" || !path.starts_with('-')
+    });
+    let path = paths.next()?;
+    if !path.ends_with("/SKILL.md") || paths.next().is_some() {
+        return None;
+    }
+    extract_skill_reference_from_command_text(path).map(|reference| reference.name)
+}
+
+fn skill_read_from_shell_text(command: &str) -> Option<String> {
+    let command = command.trim();
+    if command.contains([';', '|', '&', '<', '>', '\n', '`']) || command.contains("$(") {
+        return None;
+    }
+    let arguments = shlex::split(command)?;
+    let argv: Vec<_> = arguments.iter().map(String::as_str).collect();
+    skill_read_from_argv(&argv)
+}
+
+pub(crate) fn extract_skill_read_name(tool: &ToolCall) -> Option<String> {
+    if tool.name == "exec" {
+        let command = parse_static_exec_command_wrapper(tool.input.as_str()?)?;
+        return skill_read_from_shell_text(&command);
+    }
+    if !super::is_shell_tool(&tool.name) {
+        return None;
+    }
+    let command = tool
+        .input
+        .get("command")
+        .or_else(|| tool.input.get("cmd"))?;
+    match command {
+        Value::String(text) => skill_read_from_shell_text(text),
+        Value::Array(arguments) => {
+            let argv: Vec<_> = arguments.iter().map(Value::as_str).collect::<Option<_>>()?;
+            if let [shell, "-c" | "-lc", command] = argv.as_slice() {
+                if matches!(
+                    shell.rsplit('/').next(),
+                    Some("sh" | "bash" | "zsh" | "dash" | "ksh")
+                ) {
+                    return skill_read_from_shell_text(command);
+                }
+            }
+            skill_read_from_argv(&argv)
+        }
+        _ => None,
+    }
+}
+
+/// True when a failed command's output names this skill's `SKILL.md` as the
+/// file a reader could not open: `cat: <path>/skills/<name>/SKILL.md: No such
+/// file or directory`, `head: cannot open '<path>' for reading: ...`, `bash:
+/// line 1: <path>: ...`. A whole-command exit alone says nothing about which
+/// step failed; this line is the evidence that the Skill read did.
+pub(crate) fn output_names_failed_read(output: &Value, name: &str) -> bool {
+    let suffixes = [
+        format!("/skills/{name}/SKILL.md"),
+        format!("/skills/.system/{name}/SKILL.md"),
+    ];
+    match output {
+        Value::String(text) => text
+            .lines()
+            .any(|line| line_names_failed_read(line, &suffixes)),
+        Value::Object(fields) => ["stderr", "output", "error"].iter().any(|key| {
+            fields
+                .get(*key)
+                .and_then(Value::as_str)
+                .is_some_and(|text| {
+                    text.lines()
+                        .any(|line| line_names_failed_read(line, &suffixes))
+                })
+        }),
+        _ => false,
+    }
+}
+
+fn line_names_failed_read(line: &str, suffixes: &[String; 2]) -> bool {
+    let Some((program, rest)) = line.split_once(": ") else {
+        return false;
+    };
+    if program.is_empty() || program.len() > 64 || program.chars().any(char::is_whitespace) {
+        return false;
+    }
+    let Some((subject, reason)) = rest.rsplit_once(": ") else {
+        return false;
+    };
+    let subject = subject
+        .trim_end()
+        .strip_suffix(" for reading")
+        .unwrap_or(subject.trim_end())
+        .trim_end_matches(['\'', '"']);
+    !reason.trim().is_empty() && suffixes.iter().any(|suffix| subject.ends_with(suffix))
 }
 
 pub(super) fn detect_skill_from_tool_input(

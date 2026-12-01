@@ -2,7 +2,9 @@ import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import path from "node:path"
 import test from "node:test"
+import { setTimeout as sleep } from "node:timers/promises"
 import ts from "typescript"
+import { QueryClient } from "@tanstack/react-query"
 
 type Call = { path: string; options: RequestInit }
 type Envelope = { code: number; data: unknown }
@@ -427,4 +429,44 @@ test("Trace list IO explicitly opts into bounded previews while full IO consumer
   })
   assert.equal(Object.hasOwn(fullRequest, "preview_only"), false)
   assert.equal(Object.hasOwn(fullRequest, "sourceSystem"), false)
+})
+
+test("inventory retries one busy response after Retry-After and cancels outstanding retries", async () => {
+  const client = new QueryClient()
+  const window = { from: "2026-11-02", to: "2026-11-09" }
+  const results: Response[] = []
+  const times: number[] = []
+  const { load } = fixture(() => {
+    times.push(Date.now())
+    const response = results.shift()
+    assert.ok(response, "unexpected inventory retry")
+    return response
+  })
+  const pricing = load("features/model-pricing/api.ts") as typeof import("../src/features/model-pricing/api")
+  const busy = (delay: string) => Response.json({ code: 3037, message: "busy" }, {
+    status: 429, headers: { "Retry-After": delay },
+  })
+  const fetchInventory = (key: string) => client.fetchQuery({
+    queryKey: [key], ...pricing.inventoryRetry,
+    queryFn: ({ signal }) => pricing.getPricingInventory("space", window, signal),
+  })
+  results.push(busy("1"), Response.json({ code: 0, data: { provider: "signoz", complete: true } }))
+  assert.equal((await fetchInventory("recovered")).complete, true)
+  assert.ok(times[1] - times[0] >= 980)
+  results.push(busy("0"), busy("0"))
+  await assert.rejects(fetchInventory("still-busy"), /busy/)
+  for (const [status, code] of [[413, 3036], [429, 1001], [502, 3035]]) {
+    results.push(Response.json({ code, message: "failed" }, { status }))
+    await assert.rejects(fetchInventory(String(status)), /failed/)
+  }
+  results.push(busy("1"))
+  const canceled = fetchInventory("canceled")
+  const assertion = assert.rejects(canceled)
+  await sleep(20)
+  await client.cancelQueries({ queryKey: ["canceled"] })
+  await assertion
+  await sleep(1050)
+  assert.equal(times.length, 8)
+  assert.equal(results.length, 0)
+  client.clear()
 })

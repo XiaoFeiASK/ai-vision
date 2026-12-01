@@ -35,18 +35,21 @@ export class ApiBusinessError extends Error {
   code: number | string
   statusCode?: number
   data?: unknown
+  retryAfter?: string | null
 
   constructor(
     code: number | string,
     message: string,
     statusCode?: number,
-    data?: unknown
+    data?: unknown,
+    retryAfter?: string | null
   ) {
     super(message || `API business error: code ${code}`)
     this.name = "ApiBusinessError"
     this.code = code
     this.statusCode = statusCode
     this.data = data
+    this.retryAfter = retryAfter
   }
 }
 
@@ -230,7 +233,8 @@ async function readJsonResponse<T>(response: Response): Promise<T> {
             body.code ?? response.status,
             body.message,
             response.status,
-            body.data
+            body.data,
+            response.headers.get("Retry-After")
           )
         }
       } catch (e) {

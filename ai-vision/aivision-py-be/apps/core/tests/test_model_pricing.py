@@ -264,7 +264,7 @@ class PricingApiTests(TestCase):
         ordinary_trace = trace('ordinary', 'production-model', '0.125', ordinary.uuid)
         demo_trace = trace('demo', 'demo-model', '0.875', demo.uuid)
 
-        def inventory_window(query, *, _metrics):
+        def inventory_window(query, *, _metrics, _pricing_inventory):
             details = [demo_trace] if query.agent_uuid else [ordinary_trace, demo_trace]
             return (
                 NativeTraceWindow(details, project_id=str(self.space.uuid)),

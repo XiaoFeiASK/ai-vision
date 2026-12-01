@@ -3,7 +3,7 @@
 from typing import Annotated
 
 from fastapi import APIRouter, Depends
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 from sqlalchemy import select
 
 from agentlens.domain.errors import NotFound
@@ -27,6 +27,7 @@ from agentlens.web.schemas.diagnosis_record import record_detail_out
 router = APIRouter(prefix="/api/v1/quick-runs", tags=["quick-runs"])
 diagnosis_runs_router = APIRouter(prefix="/api/v1/runs", tags=["diagnosis-runs"])
 TraceDep = Annotated[TraceStore, Depends(get_trace_store)]
+_task_start_time = TypeAdapter(LocalDateTime | None)
 
 
 class PreflightInput(BaseModel):
@@ -138,7 +139,9 @@ def create(payload: RunInput, session: SessionDep, traces: TraceDep) -> Accepted
 
 @router.get("/tasks/{uuid}/context")
 def context(uuid: str, session: SessionDep):
-    return task_context(session, uuid)
+    result = task_context(session, uuid)
+    result["started_at"] = _task_start_time.dump_python(result["started_at"], mode="json")
+    return result
 
 
 class ValidateInput(BaseModel):

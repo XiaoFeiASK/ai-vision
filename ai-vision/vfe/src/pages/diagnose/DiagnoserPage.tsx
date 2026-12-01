@@ -564,12 +564,12 @@ export function DiagnoserPage() {
     <SpaceAgentGuard>
       <div className="flex min-w-0 flex-col gap-4 overflow-hidden px-4 pt-3 pb-6">
         {/* 标题 + 操作 */}
-        <div className="flex items-start justify-between">
+        <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
           <PageBreadcrumb
             pageTitle={t("diagnose.diagnoser.title")}
-            agentProduct={agentUuid}
+            agent={currentAgent}
           />
-          <div className="flex items-center gap-2">
+          <div className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-2">
             {canTrialSpecialist && (
               <Button
                 variant="outline"

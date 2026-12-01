@@ -394,6 +394,7 @@ function ProcessEntry({
           (user
             ? "ml-auto rounded-tr-sm border-chart-1/25 bg-chart-1/7"
             : "mr-auto rounded-tl-sm border-border bg-card"),
+        !tool && primarySource?.field === "output" && "trace-output",
         matched && "border-foreground/40 ring-1 ring-foreground/15",
         focused && "ring-2 ring-primary/60"
       )}
@@ -433,7 +434,7 @@ function ProcessEntry({
             {entry.result !== undefined ? (
               <Fold
                 label={t("traceProcess.result")}
-                className="basis-20 open:basis-full"
+                className="trace-output basis-20 open:basis-full"
                 data-process-payload="result"
               >
                 <ProcessValue value={entry.result} />

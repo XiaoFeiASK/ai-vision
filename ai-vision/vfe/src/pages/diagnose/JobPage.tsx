@@ -352,7 +352,7 @@ export function JobPage() {
         <div className="flex items-center justify-between">
           <PageBreadcrumb
             pageTitle={t("nav.diagnoseJobs")}
-            agentProduct={currentAgent?.agent_product ?? ""}
+            agent={currentAgent}
           />
         </div>
 

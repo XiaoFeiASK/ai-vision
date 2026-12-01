@@ -924,7 +924,7 @@ test("media outputs render direct lazy cards without requiring source navigation
     })
   )
   assert.match(html, /data-trace-media-entry/)
-  assert.match(html, /Load media/)
+  assert.match(html, /Load image/)
   assert.doesNotMatch(html, /<img|src=/)
 })
 
@@ -966,7 +966,7 @@ test("media collections retain text, unknown values and errors between adjacent 
     [...body.querySelectorAll('[role="group"]')].map((node) =>
       node.getAttribute("aria-label")
     ),
-    ["Image 1", "Image 2", "Image 4", "Image 5"]
+    ["Image 1", "Image 2", "three.png", "Image 4", "Image 5"]
   )
   assert.match(
     body.textContent!,

@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useState } from "react"
 import { useTranslation } from "react-i18next"
-import { FileText, X } from "lucide-react"
+import { ChevronRight, FileCode2, FileText, X } from "lucide-react"
 import remarkGfm from "remark-gfm"
 import { Button } from "@/components/ui/button"
 import {
@@ -18,17 +18,33 @@ import TraceHtmlPreview from "./TraceHtmlPreview"
 import { findTraceDocuments, type TraceDocument } from "./traceDocuments"
 import { findTraceHtmlLinks } from "./traceHtmlLinks"
 import { fetchTraceHtml, TraceHtmlRequestError } from "./traceMediaText"
+import {
+  tracePreviewFileName,
+  traceRecordedFileName,
+} from "./tracePreviewFileName"
 import type { TraceHtmlPreviewSelection } from "./traceEnhancedVisibility"
 
 type PreviewEntry = TraceDocument & { remote?: true }
 type RemoteResult = { source: string } | { error: "request" | "response" }
 
+function documentName(entry: PreviewEntry): string | undefined {
+  if (entry.remote) return tracePreviewFileName(entry.source)
+  // Discovery records object keys in dot notation or as JSON-quoted bracket keys.
+  const quotedKey = /\[("(?:[^"\\]|\\.)*")\]$/u.exec(entry.path)
+  const key: string | undefined = quotedKey
+    ? JSON.parse(quotedKey[1])
+    : /(?:^|\.)([\w-]+)$/u.exec(entry.path)?.[1]
+  return key && /^https?:\/\//i.test(key)
+    ? tracePreviewFileName(key)
+    : traceRecordedFileName(key)
+}
+
 function DocumentDialog({
   entry,
-  qualifier,
+  attachmentName,
 }: {
   entry: PreviewEntry
-  qualifier?: string
+  attachmentName?: string
 }) {
   const { t } = useTranslation()
   const [open, setOpen] = useState(false)
@@ -36,8 +52,10 @@ function DocumentDialog({
   const [result, setResult] = useState<RemoteResult | null>(null)
   const [attempt, setAttempt] = useState(0)
   const label = t(`traceDocuments.${entry.format}`)
+  const Icon = entry.format === "html" ? FileCode2 : FileText
   const format = entry.format === "html" ? "HTML" : "Markdown"
-  const name = qualifier ? `${label} · ${qualifier}` : label
+  const name = attachmentName ? `${label} · ${attachmentName}` : label
+  const title = attachmentName ? `${attachmentName} · ${format}` : format
   const source = entry.remote
     ? result && "source" in result
       ? result.source
@@ -76,16 +94,36 @@ function DocumentDialog({
           type="button"
           variant="outline"
           size="sm"
-          className="h-7 max-w-full gap-1.5 px-2 text-xs"
-          title={entry.path || name}
+          className={
+            attachmentName
+              ? "relative min-h-11 min-w-0 justify-start gap-2.5 rounded-none border-0 border-b border-border bg-transparent px-3 text-sm font-medium text-foreground last:border-b-0 hover:bg-muted focus-visible:z-10 focus-visible:ring-inset"
+              : "trace-preview-action max-w-full gap-1.5 px-3 text-xs"
+          }
+          title={attachmentName || documentName(entry) || label}
+          aria-label={name}
           data-trace-document={entry.format}
           data-trace-document-link={entry.remote ? "" : undefined}
         >
-          <FileText
-            className="size-3.5 shrink-0 text-muted-foreground"
+          <Icon
+            className={
+              attachmentName
+                ? "size-4 shrink-0 text-sky-700 dark:text-sky-300"
+                : "size-4 shrink-0"
+            }
             aria-hidden
           />
-          <span className="truncate">{name}</span>
+          <span className="min-w-0 truncate">{attachmentName || label}</span>
+          {attachmentName && (
+            <>
+              <span className="ml-auto shrink-0 pl-2 text-xs font-normal text-muted-foreground">
+                {format}
+              </span>
+              <ChevronRight
+                className="size-3.5 shrink-0 text-sky-700 dark:text-sky-300"
+                aria-hidden
+              />
+            </>
+          )}
         </Button>
       </DialogTrigger>
       <DialogContent
@@ -95,50 +133,51 @@ function DocumentDialog({
         aria-describedby={undefined}
         className="grid-rows-[auto_minmax(0,1fr)] gap-3 overflow-hidden p-3 sm:p-4"
       >
-        <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-2">
-          <DialogTitle className="text-sm" title={entry.path || undefined}>
-            {format}
+        <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2 sm:grid-cols-[minmax(0,1fr)_auto_auto]">
+          <DialogTitle
+            className="line-clamp-2 min-w-0 text-sm [overflow-wrap:anywhere]"
+            title={title}
+          >
+            {title}
           </DialogTitle>
-          <div className="ml-auto flex min-w-0 items-center gap-1.5">
-            {source !== null && (
-              <>
-                <ToggleGroup
-                  type="single"
-                  value={mode}
-                  onValueChange={(value) => value && setMode(value)}
-                  className="gap-0 rounded-md border p-0.5"
-                  aria-label={t("traceView.contentMode")}
-                >
-                  {(["preview", "source"] as const).map((value) => (
-                    <ToggleGroupItem
-                      key={value}
-                      value={value}
-                      className="h-7 !rounded-sm border-0 px-2 text-xs data-[state=on]:bg-foreground data-[state=on]:text-background"
-                    >
-                      {t(`traceDocuments.${value}`)}
-                    </ToggleGroupItem>
-                  ))}
-                </ToggleGroup>
-                <TraceCopyButton
-                  value={source}
-                  label={t("spanContent.copyContent")}
-                  className="size-8"
-                />
-              </>
-            )}
-            <DialogClose asChild>
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-sm"
-                className="size-8 shrink-0 bg-secondary"
-                aria-label={t("common.close")}
-                title={t("common.close")}
+          {source !== null && (
+            <div className="col-span-2 row-start-2 flex min-w-0 items-center justify-between gap-1.5 sm:col-span-1 sm:col-start-2 sm:row-start-1">
+              <ToggleGroup
+                type="single"
+                value={mode}
+                onValueChange={(value) => value && setMode(value)}
+                className="gap-0 rounded-md border p-0.5"
+                aria-label={t("traceView.contentMode")}
               >
-                <X aria-hidden />
-              </Button>
-            </DialogClose>
-          </div>
+                {(["preview", "source"] as const).map((value) => (
+                  <ToggleGroupItem
+                    key={value}
+                    value={value}
+                    className="h-11 !rounded-sm border-0 px-2 text-xs data-[state=on]:bg-foreground data-[state=on]:text-background sm:h-7"
+                  >
+                    {t(`traceDocuments.${value}`)}
+                  </ToggleGroupItem>
+                ))}
+              </ToggleGroup>
+              <TraceCopyButton
+                value={source}
+                label={t("spanContent.copyContent")}
+                className="size-11 sm:size-8"
+              />
+            </div>
+          )}
+          <DialogClose asChild>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              className="col-start-2 row-start-1 size-11 shrink-0 bg-secondary sm:col-start-3 sm:size-8"
+              aria-label={t("common.close")}
+              title={t("common.close")}
+            >
+              <X aria-hidden />
+            </Button>
+          </DialogClose>
         </div>
         <div className="min-h-0 min-w-0 overflow-auto overscroll-contain rounded-md border bg-background">
           {source === null ? (
@@ -225,6 +264,7 @@ export default function TraceDocumentPreviewContent({
   allowHtmlLinks: boolean
   onHtmlPreviewSelection?: (selection: TraceHtmlPreviewSelection) => void
 }) {
+  const { t } = useTranslation()
   const links = useMemo(
     () => (allowHtmlLinks ? findTraceHtmlLinks(value) : []),
     [allowHtmlLinks, value]
@@ -246,28 +286,28 @@ export default function TraceDocumentPreviewContent({
       sources: new Set(links.map((link) => link.source)),
     })
   }, [links, onHtmlPreviewSelection, value])
+  const names = useMemo(() => entries.map(documentName), [entries])
   if (!entries.length) return null
+  const collection = entries.length > 1
   return (
-    <div className="mb-2 flex min-w-0 flex-wrap gap-1.5">
+    <div
+      data-trace-document-previews
+      className={
+        collection
+          ? "mb-2 grid min-w-0 overflow-hidden rounded-lg border bg-muted/20"
+          : "mb-2 flex min-w-0 flex-wrap gap-1.5"
+      }
+    >
       {entries.map((entry, index) => {
-        const siblings = entries.filter(
-          (other) => other.format === entry.format
+        const name = names[index]
+        const sameName = entries.filter(
+          (other, i) => other.format === entry.format && names[i] === name
         )
-        const ordinal = siblings.indexOf(entry) + 1
-        const nameOf = (entry: PreviewEntry) =>
-          entry.remote
-            ? new URL(entry.source).pathname.split("/").at(-1)
-            : entry.path
-        const name = nameOf(entry)
-        const uniqueName =
-          name &&
-          siblings.filter((other) => nameOf(other) === name).length === 1
-        const qualifier =
-          siblings.length === 1
-            ? undefined
-            : uniqueName
-              ? name
-              : String(ordinal)
+        const attachmentName = name
+          ? sameName.length > 1
+            ? `${name} · ${sameName.indexOf(entry) + 1}`
+            : name
+          : t("traceDocuments.unnamed", { number: index + 1 })
         return (
           <DocumentDialog
             key={JSON.stringify([
@@ -276,7 +316,7 @@ export default function TraceDocumentPreviewContent({
               index,
             ])}
             entry={entry}
-            qualifier={qualifier}
+            attachmentName={collection ? attachmentName : undefined}
           />
         )
       })}

@@ -9,6 +9,8 @@ Kept free of Django imports so the trace projection can use it on hot paths.
 import json
 import re
 
+from .tool_outcome import tool_span_outcome
+
 # Span attribute variants written by the plugins, in probe order. Mirrors
 # ARGUMENT_KEYS in the frontend resolver.
 ARGUMENT_KEYS = (
@@ -16,7 +18,9 @@ ARGUMENT_KEYS = (
     "gen_ai.tool.call.arguments",
     "gen_ai.tool.call.input",
 )
-SKILL_MD_PATH = re.compile(r"skills/([A-Za-z0-9._-]+)/SKILL\.md")
+# Codex keeps its bundled skills below an intermediate .system/ directory,
+# which the collector strips before naming the skill.
+SKILL_MD_PATH = re.compile(r"skills/(?:\.system/)?([A-Za-z0-9._-]+)/SKILL\.md")
 # Reader-gate allowlists, mirroring the collector side (skill.rs
 # READER_PROGRAMS / WRAPPER_PROGRAMS). A SKILL.md mention only counts as a
 # read when some pipeline segment's first program is a reader.
@@ -387,44 +391,278 @@ def _skill_span_info(span: dict) -> tuple[str, bool] | None:
     return None
 
 
-def _native_skill_name(attributes: object) -> str | None:
-    """Name from the plugin's own report (recognition branches 1/2). Native
-    records are authoritative — except command-path fallbacks, whose
-    arguments carry no command text to re-judge; they re-enter through the
-    gated shape branch on the exec TOOL span instead."""
+def _reported_skill_name(attributes: object) -> str | None:
     if not isinstance(attributes, dict):
         return None
     tool_type = _attribute_text(attributes, "agentic.tool.type")
     if tool_type and tool_type.lower() == "skill":
-        name = _attribute_text(attributes, "agentic.tool.name") or _attribute_text(
+        return _attribute_text(attributes, "agentic.tool.name") or _attribute_text(
             attributes, "agentic.skill.name"
         )
-    else:
-        name = _attribute_text(attributes, "agentic.skill.name")
-    if name is None or _is_fallback_invocation(attributes):
-        return None
-    return name
+    return _attribute_text(attributes, "agentic.skill.name")
 
 
-def trace_skill_tags(spans: object) -> list[str]:
-    """Sorted ``skill:<name>`` tags for one trace's spans, in the collector's
-    tag shape.
+def _native_skill_name(attributes: object) -> str | None:
+    """Exclude synthetic command-path reports whose source tool carries the evidence."""
+    name = _reported_skill_name(attributes)
+    return name if name is not None and not _is_fallback_invocation(attributes) else None
 
-    The collector writes trace tags only for natively reported tool types
-    (``agentic.tool.type`` of skill/mcp); derived skill usage — shell reads
-    of SKILL.md — never reaches
-    ``langfuse.trace.tags``, leaving every tags consumer (preview Tags
-    section, trace list rows, facets, tag filters) blind to it. Recognition
-    is the same one the labs scanner uses, so a tag never names a skill the
-    usage scanner would reject.
-    """
-    if not isinstance(spans, list):
+
+def _is_codex_shell(span: dict, attributes: dict, agent_product: str) -> bool:
+    name = (
+        _attribute_text(attributes, "agentic.tool.raw_name")
+        or _attribute_text(attributes, "gen_ai.tool.call.name")
+        or _attribute_text(attributes, "gen_ai.tool.name")
+        or ""
+    ).lower()
+    if name == "exec_command":
+        return True
+    if name not in {"bash", "shell_command"}:
+        return False
+    resource = span.get("resource")
+    resource = resource.get("attributes", resource) if isinstance(resource, dict) else None
+    sources = (attributes, resource, span.get("resource_attributes"))
+    identities = [span.get("agent_product"), agent_product]
+    for key in ("aivision.agent.product", "ant.agent.product", "ant.agent.type", "agentic.runtime.name"):
+        identities.extend(source.get(key) for source in sources if isinstance(source, dict))
+        identities.append(span.get(f"resource.attributes.{key}"))
+    return any(isinstance(value, str) and value.strip().lower() == "codex" for value in identities)
+
+
+# head/tail option forms: -n N / -c N / --lines N / --bytes N split, and
+# -20 / -n20 / -c20 / --lines=20 / --bytes=20 attached to the count.
+_HEAD_TAIL_OPTIONS = frozenset({"-n", "-c", "--lines", "--bytes"})
+_ATTACHED_COUNT = re.compile(r"-(?:n|c)?[+-]?[0-9]+|--(?:lines|bytes)=[0-9]+")
+
+
+def _single_read_tokens(command: object) -> list[str]:
+    if isinstance(command, list) and all(isinstance(token, str) for token in command):
+        return command
+    if not isinstance(command, str) or re.search(r"[;|&<>\n`]|\$\(", command.strip()):
         return []
-    names = {
-        info[0]
-        for span in spans
-        if isinstance(span, dict)
-        for info in (_skill_span_info(span),)
-        if info and info[0]
-    }
-    return sorted(f"skill:{name}" for name in names)
+    return [_unquote(token) for token in _shell_tokens(command)]
+
+
+def _reader_operands(program: str, paths: list[str]) -> list[str] | None:
+    """File operands of a recognized single-file reader form; None otherwise."""
+    if program in {"head", "tail"}:
+        if (
+            len(paths) >= 3
+            and paths[0] in _HEAD_TAIL_OPTIONS
+            and re.fullmatch(r"[+-]?[0-9]+", paths[1])
+        ):
+            paths = paths[2:]
+        elif len(paths) > 1 and _ATTACHED_COUNT.fullmatch(paths[0]):
+            paths = paths[1:]
+        elif len(paths) > 1 and not (len(paths) == 2 and paths[0] == "--"):
+            return None
+    elif program == "sed":
+        if len(paths) < 3 or paths[0] != "-n" or not re.fullmatch(r"[0-9,$]*p", paths[1]):
+            return None
+        paths = paths[2:]
+        if any(path.startswith("-") and path != "--" for path in paths):
+            return None
+    elif program != "cat":
+        return None
+    option_end = paths.index("--") if "--" in paths else len(paths)
+    return [
+        path
+        for index, path in enumerate(paths)
+        if index > option_end or path == "-" or not path.startswith("-")
+    ]
+
+
+def _argument_values(attributes: dict) -> list[object]:
+    """Decoded argument payloads: an envelope object, argv, or raw text."""
+    values: list[object] = []
+    for key in ARGUMENT_KEYS:
+        value = attributes.get(key)
+        if not isinstance(value, str) or not value.strip():
+            continue
+        for _ in range(2):
+            try:
+                value = json.loads(value)
+            except ValueError:
+                break
+            if not isinstance(value, str):
+                break
+        values.append(value)
+    return values
+
+
+def _shell_command(value: object) -> object:
+    """The shell command text an argument payload carries, if any."""
+    if isinstance(value, dict):
+        return value.get("command", value.get("cmd"))
+    if isinstance(value, list):
+        return value
+    return value
+
+
+def _carries_shell_command(attributes: dict) -> bool:
+    """True when the span's arguments are a shell command rather than a
+    reader tool's path; a native Skill call never carries one."""
+    for value in _argument_values(attributes):
+        command = _shell_command(value)
+        if isinstance(command, list):
+            return True
+        if isinstance(command, dict):
+            continue
+        if isinstance(command, str):
+            tokens = _shell_tokens(command.strip())
+            if tokens and tokens[0].rsplit("/", 1)[-1] in (
+                SKILL_READER_PROGRAMS | SKILL_WRAPPER_PROGRAMS
+            ):
+                return True
+    return False
+
+
+def _skill_path_name(text: str) -> str | None:
+    """The skill a pure SKILL.md path argument refers to, if that is all it is."""
+    trimmed = text.strip()
+    match = SKILL_MD_PATH.search(trimmed)
+    if match and match.end() == len(trimmed) and _is_pure_path_argument(trimmed):
+        return match.group(1)
+    return None
+
+
+def _single_read_name(attributes: dict) -> str | None:
+    """The skill read alone by this span: a single direct SKILL.md operand of a
+    shell reader, or a reader tool's pure SKILL.md path argument."""
+    for value in _argument_values(attributes):
+        command = _shell_command(value)
+        if command is None:
+            if isinstance(value, dict):
+                paths = [
+                    path for path in value.values() if isinstance(path, str) and _skill_path_name(path)
+                ]
+                if len(paths) == 1:
+                    return _skill_path_name(paths[0])
+            continue
+        tokens = _single_read_tokens(command)
+        if not tokens:
+            continue
+        program, *paths = tokens
+        if (
+            len(tokens) == 3
+            and program.rsplit("/", 1)[-1] in SKILL_WRAPPER_PROGRAMS
+            and paths[0] in {"-c", "-lc"}
+        ):
+            tokens = _single_read_tokens(paths[1])
+            if not tokens:
+                continue
+            program, *paths = tokens
+        operands = _reader_operands(program.rsplit("/", 1)[-1], paths)
+        if operands and len(operands) == 1 and operands[0].endswith("/SKILL.md"):
+            match = SKILL_MD_PATH.search(operands[0])
+            if match:
+                return match.group(1)
+    return None
+
+
+def _read_error_pattern(name: str) -> re.Pattern[str]:
+    """A stderr line naming this skill's SKILL.md as the file a reader could
+    not open: ``cat: /skills/<name>/SKILL.md: No such file or directory``,
+    ``head: cannot open '<path>' for reading: ...``, ``bash: line 1: <path>: ...``."""
+    return re.compile(
+        r"^[^\n:]{1,64}:(?: \d+:| line \d+:)? (?:cannot open |can't read |can't open )?"
+        r"['\"]?[^\n'\"]*?skills/(?:\.system/)?"
+        + re.escape(name)
+        + r"/SKILL\.md['\"]?(?: for reading)?: ",
+        re.MULTILINE,
+    )
+
+
+def _error_texts(value: object, depth: int = 0) -> list[str]:
+    if isinstance(value, str):
+        texts = [value]
+        if depth < 2 and value.lstrip()[:1] in {"{", "[", '"'}:
+            try:
+                texts.extend(_error_texts(json.loads(value), depth + 1))
+            except ValueError:
+                pass
+        return texts
+    if depth >= 4:
+        return []
+    if isinstance(value, dict):
+        return [text for item in value.values() for text in _error_texts(item, depth + 1)]
+    if isinstance(value, list):
+        return [text for item in value for text in _error_texts(item, depth + 1)]
+    return []
+
+
+def _error_names_read(span: dict, name: str) -> bool:
+    """True when the tool's error output names this skill's SKILL.md as the
+    file the reader failed on, so a compound command's failure belongs to
+    the read and not to another step."""
+    attributes = span["attributes"]
+    status = span.get("status") if isinstance(span.get("status"), dict) else {}
+    texts = [status.get("message")]
+    for key in ("gen_ai.tool.call.result", "langfuse.observation.output"):
+        if key in attributes:
+            texts.append(attributes[key])
+    pattern = _read_error_pattern(name)
+    return any(pattern.search(text) for text in _error_texts(texts))
+
+
+def _failed_skill_read(
+    span: dict, info: tuple[str, bool], *, reported: bool, agent_product: str = ""
+) -> bool:
+    """Detect failure on the source read, preserving native Skill call outcomes."""
+    name, derived = info
+    attributes = span["attributes"]
+    if str(attributes.get("gen_ai.span.kind", "")).upper() != "TOOL":
+        return False
+    codex_shell = _is_codex_shell(span, attributes, agent_product)
+    shell = codex_shell or _carries_shell_command(attributes)
+    if reported and not shell:
+        return False
+    if tool_span_outcome(span, codex_shell=codex_shell) != "error":
+        return False
+    # A shell exit belongs to the whole command, whichever agent ran it. It is
+    # evidence for the read only when the command reads that file alone, or
+    # the error output names the file; a reader tool fails as a whole read.
+    if _single_read_name(attributes) == name or _error_names_read(span, name):
+        return True
+    # Older hooks can label the physical Bash span as a Skill. Its reader
+    # arguments must match that Skill name. When arguments are unavailable,
+    # the derived-read marker distinguishes a read from an attributed script.
+    arguments = (attributes[key] for key in ARGUMENT_KEYS if attributes.get(key) is not None)
+    return (
+        shell
+        and reported
+        and derived
+        and all(
+            isinstance(part, str)
+            and part.strip() in {"", "[REDACTED]", '"[REDACTED]"', "[TRUNCATED]", '"[TRUNCATED]"'}
+            for part in arguments
+        )
+        and tool_span_outcome(span) == "error"
+    )
+
+
+def trace_skill_tag_changes(spans: object) -> tuple[list[str], set[str]]:
+    """Derive Skill tags and identify stale ones written by a failed-read fallback."""
+    if not isinstance(spans, list):
+        return [], set()
+    calls: set[str] = set()
+    failed: set[str] = set()
+    tagged_fallbacks: set[str] = set()
+    for span in spans:
+        info = _skill_span_info(span)
+        attributes = span.get("attributes") if isinstance(span, dict) else None
+        if not info or not info[0]:
+            name = _reported_skill_name(attributes)
+            if name and _is_fallback_invocation(attributes):
+                tagged_fallbacks.add(name)
+            continue
+        name = info[0]
+        reported = _native_skill_name(attributes) is not None
+        if _failed_skill_read(span, info, reported=reported):
+            failed.add(name)
+            if reported:
+                tagged_fallbacks.add(name)
+        else:
+            calls.add(name)
+    stale = failed.intersection(tagged_fallbacks).difference(calls)
+    return sorted(f"skill:{name}" for name in calls), {f"skill:{name}" for name in stale}

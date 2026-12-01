@@ -1,0 +1,89 @@
+name: Propose SigNoz dependency update
+
+on:
+  schedule:
+    - cron: '37 * * * *'
+  workflow_dispatch:
+  pull_request:
+    branches: [develop]
+    paths:
+      - .github/workflows/signoz-dependency.yml
+      - scripts/ci/signoz_dependency.py
+      - deploy/config/release-dependencies.json
+
+permissions: {}
+
+jobs:
+  verify:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Verify the proposed lock against the exact upstream attempt
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/ci/signoz_dependency.py --verify
+
+  propose:
+    if: github.event_name != 'pull_request' && github.repository == 'antgroup/ai-vision' && github.ref == 'refs/heads/develop'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    concurrency:
+      group: signoz-dependency-pr
+      cancel-in-progress: false
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: develop
+          persist-credentials: false
+      - name: Verify the published upstream image and prepare the lock
+        id: pin
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/ci/signoz_dependency.py --write
+      - name: Check whether this attempt already has a PR
+        id: prior
+        if: steps.pin.outputs.build != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_BRANCH: build/signoz-${{ steps.pin.outputs.build }}
+        run: |
+          count=$(gh api --method GET "repos/$GITHUB_REPOSITORY/pulls" -f base=develop \
+            -f "head=$GITHUB_REPOSITORY_OWNER:$HEAD_BRANCH" -f state=all -F per_page=1 --jq length)
+          echo "count=$count" >> "$GITHUB_OUTPUT"
+      - name: Open the dependency review
+        if: steps.prior.outputs.count == '0'
+        uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8.1.3
+        with:
+          base: develop
+          author: 'github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com>'
+          branch: build/signoz-${{ steps.pin.outputs.build }}
+          add-paths: deploy/config/release-dependencies.json
+          commit-message: 'build(deps): Update the SigNoz dependency lock'
+          title: 'build(deps): Update SigNoz to ${{ steps.pin.outputs.source }}'
+          body: |
+            ## Problem and impact
+
+            Refs #62
+
+            Adopt the published SigNoz image from [this upstream build](${{ steps.pin.outputs.url }}).
+
+            ## Validation
+
+            Verified the successful image job and both Linux architectures against the upstream source and run attempt. The proposed image is `${{ steps.pin.outputs.image }}`.
+
+            ## Screenshots and interaction
+
+            Only the product dependency lock changes.
+
+            ## Compatibility and unverified scope
+
+            After merge, the next eligible Daily qualifies this digest with OceanBase CE and seekdb before advancing the rolling Daily.

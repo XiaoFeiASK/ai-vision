@@ -13,11 +13,12 @@ VERSION = 'native-trace-statistics-v1'
 OPERATION_TYPES = frozenset({'GENERATION', 'EMBEDDING', 'TOOL'})
 
 
-def project_statistics(trace):
+def project_statistics(trace, *, ambiguous=None):
     from .native_query import _status
     observations = trace['observations']
     root = next(item for item in observations if item['id'] == trace['rootObservationId'])
-    ambiguous = ambiguous_call_ids(observations)
+    if ambiguous is None:
+        ambiguous = ambiguous_call_ids(observations)
     calls = []
     for item in observations:
         if item['type'] not in OPERATION_TYPES:

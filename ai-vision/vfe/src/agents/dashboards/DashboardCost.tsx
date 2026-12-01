@@ -12,7 +12,7 @@ import {
   PopoverTrigger,
 } from "@/components/ui/popover"
 import { CostSummary } from "@/features/model-pricing/CostSummary"
-import { getPricingInventory } from "@/features/model-pricing/api"
+import { getPricingInventory, inventoryRetry } from "@/features/model-pricing/api"
 import { PRICING_INVENTORY_QUERY } from "@/features/model-pricing/pricingQueryInvalidation"
 import { isValidPricingWindow } from "@/features/model-pricing/timeRange"
 import { useDashboardTraceSourceSystem } from "./DashboardTraceSourceContext"
@@ -81,7 +81,7 @@ export function DashboardCost({
     },
     enabled:
       traceSource === "signoz" && !!spaceId && !!agentUuid && validWindow,
-    retry: false,
+    ...inventoryRetry,
     refetchOnWindowFocus: false,
   })
 

@@ -74,8 +74,14 @@ for (const [language, theme] of [
     )
     await expect(output.locator("[data-message-disclosure]")).toHaveAttribute(
       "aria-expanded",
-      "false"
+      "true"
     )
+    const preview = output.locator("[data-content-body]").first()
+    await expect(preview).toHaveCSS("overflow", "hidden")
+    expect(
+      await preview.evaluate((el) => el.scrollHeight > el.clientHeight)
+    ).toBe(true)
+    await output.locator("[data-message-disclosure]").click()
     await input.locator("[data-message-disclosure]").click()
     await expect(output.locator("[data-message-disclosure]")).toHaveAttribute(
       "aria-expanded",

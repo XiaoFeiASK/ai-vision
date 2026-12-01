@@ -52,6 +52,43 @@ test("shows a single assistant answer in the output preview", async ({
   expect(unexpected).toEqual([])
 })
 
+test("selecting a root call previews its output before showing the full text", async ({
+  page,
+}, info) => {
+  const answer = Array.from(
+    { length: 12 },
+    (_, i) => `Paragraph ${i + 1}.`
+  ).join("\n\n")
+  const { unexpected } = await openOutput(
+    page,
+    answer + "\n\n```js\na();\n```",
+    "Codex"
+  )
+  await page
+    .locator('[data-testid="native-chain-span"][data-span-id="root"]')
+    .click()
+  const output = sourceOutput(page)
+  const body = output.locator("[data-content-body]")
+  await expect(
+    output.getByRole("button", {
+      name: label("nativeSpanUsage.output"),
+      exact: true,
+    })
+  ).toHaveAttribute("aria-expanded", "true")
+  await expect(body).toContainText("Paragraph 1.")
+  await expect(body).toHaveCSS("overflow", "hidden")
+  expect(await body.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(
+    true
+  )
+  await output.screenshot({ path: info.outputPath("root-output-preview.png") })
+  await output
+    .getByRole("button", { name: label("spanContent.expandText"), exact: true })
+    .click()
+  await expect(body).toHaveCSS("overflow", "visible")
+  await expect(body).toContainText("Paragraph 12.")
+  expect(unexpected).toEqual([])
+})
+
 test("shows the two latest assistant replies in order and preserves the original source", async ({
   page,
 }) => {

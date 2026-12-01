@@ -23,6 +23,10 @@ on:
         description: SDK Docker acceptance coverage selected from the previous release
         type: string
         default: full
+      sdk_use_data_backend:
+        description: Require the candidate data-backend for SDK acceptance
+        type: boolean
+        default: false
       public_platform_images:
         description: Pinned public candidate images from the current release attempt
         type: string
@@ -65,6 +69,11 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: Require candidate deployment images for the Daily SDK matrix
+        if: inputs.sdk_use_data_backend && !inputs.public_deploy_images
+        run: |
+          echo '::error::Daily SDK acceptance requires the candidate deployment images.'
+          exit 1
       - id: plan
         env:
           REQUESTED_TIER: ${{ inputs.tier || 'pr' }}
@@ -119,6 +128,7 @@ jobs:
     if: needs.scope.outputs.framework == 'true'
     uses: ./.github/workflows/framework-e2e.yml
     with:
+      sdk_candidate_images: ${{ inputs.sdk_use_data_backend && inputs.public_deploy_images || '' }}
       sdk_coverage: ${{ needs.scope.outputs.tier == 'daily' && inputs.sdk_coverage || 'full' }}
       public_platform_images: ${{ inputs.public_platform_images }}
       tier: ${{ needs.scope.outputs.tier }}

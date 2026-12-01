@@ -1255,7 +1255,7 @@ function NativeSessionTurnCard({
           </div>
 
           {/* Output section */}
-          <div className="px-4 py-3">
+          <div className="trace-output px-4 py-3">
             <div className="mb-2 flex items-center gap-2">
               <span className="text-xs font-normal text-muted-foreground">
                 {t("nativeSpanUsage.output")}

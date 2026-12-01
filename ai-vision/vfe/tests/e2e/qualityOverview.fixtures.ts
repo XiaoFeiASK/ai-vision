@@ -3,10 +3,12 @@ import { prepare } from "./traceLabs.fixtures"
 import type {
   DiagnosisRunOptions,
   DiagnosisStatsResponse,
+  JobDTO,
   TaskDTO,
 } from "../../src/components/diagnose/types"
 
 type QualityPageOptions = {
+  jobs?: JobDTO[]
   taskUuid?: string
   stats?: DiagnosisStatsResponse
   pointStats?: DiagnosisStatsResponse
@@ -108,22 +110,21 @@ export async function qualityPage(
       })
     if (path.endsWith("/datasource-config"))
       return ok({ traceSources: ["signoz"], defaultSource: "signoz" })
-    if (path.endsWith("/diagnose/jobs"))
-      return ok({
-        items: [
-          {
-            uuid: "job",
-            name: "Delivery review",
-            status: "enabled",
-            trigger_type: "manual",
-            agent_uuid: "agent",
-            space_uuid: "space-a",
-            diagnoser_uuids: [],
-            spec: {},
-          },
-        ],
-        total: 1,
-      })
+    if (path.endsWith("/diagnose/jobs")) {
+      const items = options.jobs ?? [
+        {
+          uuid: "job",
+          name: "Delivery review",
+          status: "enabled",
+          trigger_type: "manual",
+          agent_uuid: "agent",
+          space_uuid: "space-a",
+          diagnoser_uuids: [],
+          spec: {},
+        },
+      ]
+      return ok({ items, total: items.length })
+    }
     if (path.endsWith("/diagnose/stats")) {
       statsRequests.push(url)
       const taskId = url.searchParams.get("task_uuid")

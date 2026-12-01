@@ -126,7 +126,7 @@ class CandidateWorkflowTests(unittest.TestCase):
     def test_product_release_has_daily_manual_and_formal_tag_triggers(self):
         document = yaml.safe_load((ROOT / '.github/workflows/release-images.yml').read_text())
         triggers = document.get('on', document.get(True))
-        self.assertEqual(triggers['schedule'], [{'cron': '23 18 * * *'}])
+        self.assertEqual(triggers['schedule'], [{'cron': '23 18 * * *'}, {'cron': '47 5 * * *'}])
         self.assertIn('workflow_dispatch', triggers)
         self.assertEqual(triggers['push'], {'tags': ['v*']})
 

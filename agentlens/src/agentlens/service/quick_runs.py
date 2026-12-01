@@ -24,6 +24,7 @@ from agentlens.domain.enums import (
     JobStatus,
     JobTriggerType,
     ModelConnectionStatus,
+    TaskStatus,
 )
 from agentlens.domain.errors import Conflict, NotFound, Validation
 from agentlens.domain.execution_policy import (
@@ -681,6 +682,9 @@ def task_context(session, task_uuid):
         "space_uuid": job.space_uuid,
         "agent_uuid": job.agent_uuid,
         "trace_ids": ids,
+        "started_at": None
+        if task.status in {TaskStatus.PENDING, TaskStatus.DISPATCHED}
+        else task.started_at,
         "definitions": definitions,
         "definition_source": source,
         "can_retest": can_retest,

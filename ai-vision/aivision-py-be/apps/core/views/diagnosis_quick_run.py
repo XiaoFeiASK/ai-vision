@@ -90,6 +90,21 @@ def _record_definition(row):
     }
 
 
+def _trace_job_label(receipt, context):
+    name = None
+    check_uuid = receipt.canonical_input.get("diagnoser_uuid")
+    if check_uuid and context.get("definition_source") == "task_snapshot":
+        definition = context["definitions"].get(check_uuid, {})
+        snapshot_name = definition.get("name")
+        if (
+            definition.get("uuid") == check_uuid
+            and isinstance(snapshot_name, str)
+            and snapshot_name.strip()
+        ):
+            name = snapshot_name
+    return {"check_name": name, "started_at": context.get("started_at")}
+
+
 class QuickAPIView(APIView):
     def handle_exception(self, exc):
         if isinstance(exc, QuickRunError):
@@ -147,6 +162,7 @@ class QuickGuardedAPIView(QuickAPIView):
     """Guard before handlers/cache; enrich only verified resources after forwarding."""
 
     quick_mutation_permission = DIAGNOSIS_MANAGE
+    include_trace_job_labels = False
 
     def initial(self, request, *args, **kwargs):
         super().initial(request, *args, **kwargs)
@@ -382,6 +398,9 @@ class QuickGuardedAPIView(QuickAPIView):
                         }:
                             continue
                         raise
+                    if self.include_trace_job_labels and field == "job_uuid":
+                        _, context = self.quick_contexts[receipt.task_uuid]
+                        row["trace_run"] = _trace_job_label(receipt, context)
                 self._decorate(row, request)
                 items.append(row)
             data["items"] = items

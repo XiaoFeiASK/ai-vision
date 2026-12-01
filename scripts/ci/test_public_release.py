@@ -232,6 +232,7 @@ class PublicReleaseTests(unittest.TestCase):
             patch("release_publish.inspect_digest", return_value=None),
             patch("release_publish.verify_remote_assets", return_value={}),
             patch("release_publish.run", side_effect=lambda *args, **_: events.append(("write", args))),
+            patch("release_publish.require_daily_dependency"),
             patch("public_registry.verify_public_images", side_effect=lambda images: events.append(("images", images))),
             patch("public_registry.verify_public_tag", side_effect=lambda ref, digest: events.append(("tag", (ref, digest)))),
         ):
@@ -261,6 +262,7 @@ class PublicReleaseTests(unittest.TestCase):
                 patch("release_publish.api", return_value={"full_name": PUBLIC_REPOSITORY,
                                                            "visibility": visibility}) as gh,
                 patch("release_publish.run") as write,
+                patch("release_publish.require_daily_dependency"),
                 patch("public_registry.verify_public_images",
                       side_effect=ValueError("anonymous pull denied")) as anonymous,
             ):

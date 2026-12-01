@@ -20,6 +20,10 @@ function setup({
   agentUuid = undefined as string | undefined,
 } = {}) {
   let params = new URLSearchParams(url)
+  const routeLocation = () => ({
+    pathname: "/trace",
+    search: params.size ? `?${params}` : "",
+  })
   const slots: unknown[] = []
   const deps: (readonly unknown[] | undefined)[] = []
   const setters: ((next: unknown) => void)[] = []
@@ -88,6 +92,7 @@ function setup({
   const h = nativeUiHarness({
     react,
     "react-router-dom": {
+      useLocation: routeLocation,
       useSearchParams: () => [params, setParams],
       useNavigate: () => () => {},
     },
@@ -216,18 +221,28 @@ function setup({
     setItem() {},
   } as unknown as Storage
   const render = (overrides: Record<string, unknown> = {}) => {
-    let result: unknown
-    let rounds = 0
-    do {
-      dirty = false
-      cursor = 0
-      queries = []
-      effects = []
-      result = Page({ ...base, ...overrides })
-      effects.forEach((fn) => fn())
-      assert.ok(++rounds < 15, "URL effects must settle without a write loop")
-    } while (dirty)
-    return result
+    const previousWindow = globalThis.window
+    globalThis.window = {
+      get location() {
+        return routeLocation()
+      },
+    } as Window & typeof globalThis
+    try {
+      let result: unknown
+      let rounds = 0
+      do {
+        dirty = false
+        cursor = 0
+        queries = []
+        effects = []
+        result = Page({ ...base, ...overrides })
+        effects.forEach((fn) => fn())
+        assert.ok(++rounds < 15, "URL effects must settle without a write loop")
+      } while (dirty)
+      return result
+    } finally {
+      globalThis.window = previousWindow
+    }
   }
   return {
     render,

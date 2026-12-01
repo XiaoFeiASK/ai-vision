@@ -138,12 +138,14 @@ function Message({
   heading,
   description,
   initiallyExpanded = false,
+  focusOnMount = false,
   children,
 }: {
   message: ContentMessage
   heading?: string
   description?: string
   initiallyExpanded?: boolean
+  focusOnMount?: boolean
   children?: ReactNode
 }) {
   const { t } = useTranslation()
@@ -151,9 +153,11 @@ function Message({
   const [fullMessage, setFullMessage] = useState(false)
   const fullMessageId = useId()
   const contentId = useId()
-  const [expanded, setExpanded] = useState(!heading || initiallyExpanded)
+  const [expanded, setExpanded] = useState(
+    !heading || initiallyExpanded || focusOnMount
+  )
   const disclosureRef = useRef<HTMLButtonElement>(null)
-  const restoreDisclosureFocus = useRef(initiallyExpanded)
+  const restoreDisclosureFocus = useRef(focusOnMount)
   useLayoutEffect(() => {
     if (restoreDisclosureFocus.current) {
       disclosureRef.current?.focus({ preventScroll: true })
@@ -465,7 +469,7 @@ export function ToolResultBody({
       resolveToolOutcome({ status: field.value }) !== model.outcome
   )
   return (
-    <div className="space-y-3">
+    <div className="trace-output space-y-3">
       {traceMediaParts(model.output) ? (
         <SpanContentExcerpt value={model.output} />
       ) : hasTextResult ? (
@@ -548,7 +552,7 @@ export function SpanContentEnhancement({
           >
             <Message
               message={model.user}
-              initiallyExpanded={focusIO === "input"}
+              focusOnMount={focusIO === "input"}
               heading={t("nativeSpanUsage.input")}
               description={t("spanContent.lastUser")}
             >
@@ -568,14 +572,15 @@ export function SpanContentEnhancement({
             </Message>
           </section>
           <section
-            className="min-w-0"
+            className="trace-output min-w-0"
             data-conversation-io="output"
             aria-label={t("nativeSpanUsage.output")}
           >
             {model.latestOutput ? (
               <Message
                 message={model.latestOutput}
-                initiallyExpanded={focusIO === "output"}
+                initiallyExpanded
+                focusOnMount={focusIO === "output"}
                 heading={t("nativeSpanUsage.output")}
                 description={t("spanContent.latestOutput")}
               >

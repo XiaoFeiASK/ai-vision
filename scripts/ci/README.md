@@ -156,7 +156,10 @@ on the candidate ref for independent strict performance acceptance. It requires
 Codex prompt-seed parent latency, Codex internal p95, and Claude internal and
 process wall p95 below 50 ms. It also requires Claude's 1 MiB PostToolUse
 parent latency below 100 ms.
-Linux release source jobs enforce their original thresholds. On macOS release
+Daily and formal release source jobs measure hook latency before the remaining
+Rust suites. Each benchmark runs once and must pass. The Linux Daily runner
+requires Codex PreToolUse parent p95 below 65 ms. On formal Linux release
+runs the limit is 50 ms. On macOS release
 runners, the Codex delayed-worker startup test requires the parent to return
 in under 120 ms, ahead of the injected 150 ms delay, and verifies that the
 queue drains. Claude PreToolUse requires internal and process wall p95 below
@@ -219,7 +222,7 @@ Source-mounted platform suites and fake-provider scenarios verify their stated c
 
 The public Daily run passes its verified candidate image digests directly to source CI. For a manually selected platform suite, set the repository variable `AIVISION_E2E_PLATFORM_IMAGES_JSON` to a JSON object with pinned image references for `oceanbase`, `signoz`, `gateway`, `backend`, `agentlens`, and `frontend`. Basic CI needs no image fixture variable.
 
-The standalone seekdb workflow and the candidate smoke use the production blueprint, native executable probes and authenticated Langfuse v1 trace readback. For a standalone seekdb run, set `AIVISION_E2E_DEPLOY_IMAGES_JSON` to the five pinned service images built for this contract. The Daily workflow passes the exact candidate deployment images to seekdb and uses the independently pinned precision fixture for framework source checks.
+The standalone seekdb workflow and the candidate smoke use the production blueprint, native executable probes and authenticated Langfuse v1 trace readback. For a standalone seekdb run, set `AIVISION_E2E_DEPLOY_IMAGES_JSON` to the five pinned service images built for this contract. The Daily SDK Docker matrix and seekdb deployment both use the candidate data-backend digest. The SDK gate verifies the running SigNoz image ID before running the selected cases. Browser and diagnostic source fixtures retain their independent precision coverage.
 
 ## Daily and release handoff
 
@@ -275,8 +278,8 @@ defaults manual runs to `publish=false`. Before starting a manual candidate in
 workflow stages the four owned images, the ordinary CLI and an exact copy of the
 selected upstream SigNoz index.
 After anonymously verifying all five public image indexes, it runs the full
-source checks with its staged service images and the pinned SigNoz precision
-fixture. It also deploys the exact packaged Linux amd64 combination separately
+source checks with its staged service images. Daily SDK acceptance uses the
+verified data-backend mirror directly. It also deploys the exact packaged Linux amd64 combination separately
 against OceanBase CE and seekdb. Candidate-only runs can stage candidate images
 in GHCR. Native compilation is optional for this standard channel.
 

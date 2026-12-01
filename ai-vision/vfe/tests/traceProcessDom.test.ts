@@ -671,7 +671,7 @@ test("non-text message content stays readable as source JSON without loading rem
       assert.match(entry.textContent!, /image_url|describe this image/)
       const media = entry.querySelector("[data-trace-media]")!
       assert.ok(media)
-      assert.match(media.textContent!, /spanContent.loadMedia/)
+      assert.match(media.textContent!, /traceMedia.loadImage/)
       assert.match(
         (await showJson(entry)).textContent!,
         /https:\/\/example.invalid\/private.png/

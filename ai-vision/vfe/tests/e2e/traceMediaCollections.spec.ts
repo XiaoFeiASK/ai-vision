@@ -127,7 +127,7 @@ async function screenshot(page: Page, name: string) {
 for (const direction of ["input", "output"] as const) {
   test(`${direction} multiple images preserve independent consent, preview and text order`, async ({
     page,
-  }) => {
+  }, testInfo) => {
     const requests: string[] = []
     await page.route("https://media.example/**", async (route) => {
       requests.push(route.request().url())
@@ -175,10 +175,16 @@ for (const direction of ["input", "output"] as const) {
       /Compare these views.*Keep this caption between the sets.*Choose the clearest view/s
     )
     await expectPreservedOrder(content, 3)
+    if (direction === "output") {
+      await imageGroups.first().screenshot({
+        animations: "disabled",
+        path: testInfo.outputPath("output-images.png"),
+      })
+    }
     await screenshot(page, `${direction}-images-unloaded`)
     await cards
       .nth(1)
-      .getByRole("button", { name: "Load media", exact: true })
+      .getByRole("button", { name: "Load image", exact: true })
       .click()
     await expect(cards.nth(1).locator("img")).toHaveJSProperty(
       "naturalWidth",
@@ -207,12 +213,91 @@ for (const direction of ["input", "output"] as const) {
     await expect(cards.nth(1).locator("img")).toHaveCount(0)
     await cards
       .nth(2)
-      .getByRole("button", { name: "Load media", exact: true })
+      .getByRole("button", { name: "Load image", exact: true })
       .click()
     await expect(cards.nth(2).locator("img")).toHaveAttribute(
       "src",
       "https://media.example/view-3.png"
     )
+  })
+}
+
+for (const collection of [false, true]) {
+  test(`${collection ? "gallery" : "single"} image keeps its keyboard action through loading, retry and hide`, async ({
+    page,
+  }) => {
+    const name = "概览.png"
+    const url = `https://media.example/${encodeURIComponent(name)}?signature=fixture`
+    const requests: string[] = []
+    let failFirstRequest!: () => void
+    const pending = new Promise<void>((resolve) => {
+      failFirstRequest = resolve
+    })
+    await page.route("https://media.example/**", async (route) => {
+      requests.push(route.request().url())
+      if (requests.length === 1) {
+        await pending
+        return route.abort()
+      }
+      return route.fulfill({ contentType: "image/png", body: image })
+    })
+    const content = await showMedia(page, "output", [
+      { type: "image_url", image_url: { url } },
+      ...(collection ? [imageBlock(2)] : []),
+    ])
+    const card = content.locator("[data-trace-media]").first()
+    const action = card.getByRole("button").first()
+    await expect(action).toHaveAccessibleName("Load image")
+    await expect(action).toHaveAccessibleDescription(name)
+    await expect(card.getByText(name, { exact: true })).toBeVisible()
+    await expect(card).not.toContainText("signature=")
+    const link = card.getByRole("link", { name: "Open source" })
+    await expect(link).toHaveAttribute("href", url)
+    const initialArea = (await action.boundingBox())!
+    const linkArea = (await link.boundingBox())!
+    expect(linkArea.y).toBeGreaterThanOrEqual(
+      initialArea.y + initialArea.height
+    )
+    if (!collection) expect(initialArea.height).toBeLessThanOrEqual(64)
+    expect(requests).toEqual([])
+
+    await action.focus()
+    await action.press("Enter")
+    await expect.poll(() => requests.length).toBe(1)
+    await expect(card.getByRole("status")).toHaveText("Loading...")
+    await expect(action).toHaveAttribute("aria-busy", "true")
+    await expect(action).toBeFocused()
+    await expect(
+      card.getByRole("button", { name: "Enlarge image" })
+    ).toHaveCount(0)
+    await page.keyboard.press("Enter")
+    expect(requests).toEqual([url])
+    failFirstRequest()
+    await expect(card.getByRole("alert")).toBeVisible()
+    await expect(action).toHaveAccessibleName("Retry")
+    await expect(action).toBeFocused()
+
+    await action.press("Enter")
+    await expect(action).toHaveAccessibleName("Enlarge image")
+    await expect(action).toBeFocused()
+    await expect(card.locator("img")).toHaveJSProperty("naturalWidth", 8)
+    const loadedArea = (await action.boundingBox())!
+    if (collection) {
+      expect(loadedArea.height).toBe(initialArea.height)
+      expect(loadedArea.width).toBe(initialArea.width)
+    } else {
+      expect(loadedArea.height).toBeGreaterThanOrEqual(190)
+    }
+    expect(requests).toEqual([url, url])
+    await action.press("Enter")
+    await expect(page.locator("[data-trace-media-dialog]")).toBeVisible()
+    await page.keyboard.press("Escape")
+    await expect(action).toBeFocused()
+    await card.getByRole("button", { name: "Hide media" }).press("Enter")
+    await expect(action).toHaveAccessibleName("Load image")
+    await expect(action).toBeFocused()
+    await expect(card.locator("img")).toHaveCount(0)
+    expect(requests.every((request) => request === url)).toBe(true)
   })
 }
 
@@ -225,10 +310,25 @@ for (const direction of ["input", "output"] as const) {
       const requests: string[] = []
       await page.route("https://media.example/**", async (route) => {
         requests.push(route.request().url())
+        const range = /^bytes=(\d+)-(\d*)$/.exec(
+          route.request().headers().range ?? ""
+        )
+        const start = range ? Number(range[1]) : 0
+        const last = Math.min(
+          Number(range?.[2] || fixture.body.length - 1),
+          fixture.body.length - 1
+        )
         await route.fulfill({
+          status: range ? 206 : 200,
           contentType: fixture.mime,
-          body: fixture.body,
-          headers: { "Access-Control-Allow-Origin": "*" },
+          body: fixture.body.subarray(start, last + 1),
+          headers: {
+            "Access-Control-Allow-Origin": "*",
+            "Accept-Ranges": "bytes",
+            ...(range && {
+              "Content-Range": `bytes ${start}-${last}/${fixture.body.length}`,
+            }),
+          },
         })
       })
       const block = (index: number) => ({
@@ -361,6 +461,40 @@ for (const direction of ["input", "output"] as const) {
         .first()
         .scrollIntoViewIfNeeded()
       await screenshot(page, `${direction}-multiple-${kind}`)
+      if (kind !== "pdf" && direction === "output") {
+        const position = (element: HTMLMediaElement) => element.currentTime
+        const player = cards.nth(1).locator(kind)
+        await player.evaluate((element: HTMLMediaElement) => {
+          element.currentTime = 0.5
+        })
+        await expect.poll(() => player.evaluate(position)).toBeCloseTo(0.5)
+        const enlarge = cards
+          .nth(1)
+          .getByRole("button", { name: "Preview", exact: true })
+        await enlarge.press("Enter")
+        const dialogPlayer = page
+          .locator("[data-trace-media-dialog]")
+          .locator(kind)
+        await expect
+          .poll(() => dialogPlayer.evaluate(position))
+          .toBeCloseTo(0.5)
+        await expect(dialogPlayer).toHaveJSProperty("paused", true)
+        await dialogPlayer.evaluate((element: HTMLMediaElement) => {
+          element.currentTime = 0.25
+        })
+        await expect
+          .poll(() => dialogPlayer.evaluate(position))
+          .toBeCloseTo(0.25)
+        if (kind === "video") {
+          await page.evaluate(() =>
+            document.dispatchEvent(new CustomEvent("trace-media-close-preview"))
+          )
+        } else {
+          await page.keyboard.press("Escape")
+        }
+        await expect(enlarge).toBeFocused()
+        await expect.poll(() => player.evaluate(position)).toBeCloseTo(0.25)
+      }
       await cards
         .nth(1)
         .getByRole("button", { name: "Hide media", exact: true })
@@ -408,7 +542,7 @@ test("many images keep the narrow translated layout within the viewport", async 
   await screenshot(page, "many-images-ja-dark-narrow")
   await expect(
     content.getByRole("button", {
-      name: uiText("ja-JP", "spanContent.loadMedia"),
+      name: uiText("ja-JP", "traceMedia.loadImage"),
       exact: true,
     })
   ).toHaveCount(18)
@@ -493,7 +627,7 @@ test("Chinese desktop collections show images and full-width audio without repea
     await images
       .nth(index)
       .getByRole("button", {
-        name: uiText("zh-CN", "spanContent.loadMedia"),
+        name: uiText("zh-CN", "traceMedia.loadImage"),
         exact: true,
       })
       .click()

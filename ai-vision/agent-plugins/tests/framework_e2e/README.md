@@ -154,7 +154,9 @@ workflow 中固定 digest。需要更新时同时审查对应镜像仓库、支�
 诊断套件挂载当前 AgentLens 源码，仍使用 canonical `/internal/readyz` 数据库检查；
 当前挂载后端的 readiness 和发布候选的原始探针保持不变。
 
-此 workflow 固定的旧 SigNoz 基础镜像未包含
+产品 Daily 的 SDK Docker 矩阵直接运行候选清单中的 `data-backend@sha256:…`，使用产品健康探针，并在运行 SDK 前核对容器镜像 ID。全量覆盖的 110 项用例和精简覆盖使用同一条部署路径。
+
+独立源码测试使用的旧 SigNoz 基础镜像未包含
 [AV-003](../../../../KNOWN_ISSUES.md#av-003存储查询中-telemetry-json-的大整数精度) 修复。
 为严格验证 SDK 原始纳秒和属性，CI 从固定上游 commit
 `1deab460854209ca0b18094d10128dcd0598aea9` 下载校验过的源码，应用

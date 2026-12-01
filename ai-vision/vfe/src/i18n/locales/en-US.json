@@ -1,5 +1,6 @@
 {
   "traceDocuments": {
+    "unnamed": "Document {{number}}",
     "html": "Preview HTML",
     "markdown": "Preview Markdown",
     "preview": "Preview",
@@ -9,6 +10,7 @@
     "linkResponseHint": "The link did not return HTML that Trace can preview."
   },
   "traceMedia": {
+    "loadImage": "Load image",
     "load": "Load",
     "preview": "Preview",
     "zoomIn": "Zoom in",
@@ -1519,7 +1521,8 @@
     },
     "jobSelector": {
       "label": "Diagnosis Job",
-      "auto": "Auto (all)"
+      "auto": "Auto (all)",
+      "traceDiagnosis": "Trace diagnosis"
     },
     "transcript": {
       "title": "Trace Transcript",
@@ -3549,6 +3552,11 @@
         "help": "Status and duration describe the observed node. A successful read does not establish Skill task completion.",
         "readOk": "Read succeeded",
         "readError": "Read failed",
+        "failedReads": "{{count}} failed reads",
+        "failedReads_one": "{{count}} failed read",
+        "failedReads_other": "{{count}} failed reads",
+        "readAttemptAgents": "Read attempts by {{agents}}",
+        "readAttemptNumber": "Read attempt #{{number}}",
         "nodeOk": "Node succeeded",
         "nodeError": "Node failed",
         "readDuration": "Read duration",

@@ -857,7 +857,7 @@ def aggregate_usage(observations, *, prices=None, context=None) -> dict[str, Any
     elif result["total"] is None:
         result["unknownReason"] = "usage_missing"
     evidence_calls = [{**item, "usage": usage} for item, usage in zip(unique.values(), usages)]
-    result["costCoverage"] = cost_coverage(evidence_calls, context=context)
+    result["costCoverage"] = cost_coverage(evidence_calls, _ambiguous_calls=ambiguous)
     costs = [usage["cost"] for usage in usages]
     result["cost"] = {
         "total": None,

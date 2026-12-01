@@ -18,7 +18,7 @@ jobs:
           - name: Codex PreToolUse p95
             manifest: ai-vision/agent-plugins/codex/cdxhooks/Cargo.toml
             target: async_parent_integration
-            test: pretool_parent_timing_p95_stays_below_50_ms
+            test: pretool_parent_timing_p95_stays_within_budget
             release: false
           - name: Codex prompt-seed PreToolUse
             manifest: ai-vision/agent-plugins/codex/cdxhooks/Cargo.toml

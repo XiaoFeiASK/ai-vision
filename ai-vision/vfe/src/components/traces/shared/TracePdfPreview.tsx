@@ -8,24 +8,30 @@ pdfjs.GlobalWorkerOptions.workerSrc = workerUrl
 
 export default function TracePdfPreview({
   source,
+  page,
+  onPageChange,
+  onReady,
   onError,
 }: {
   source: string
+  page: number
+  onPageChange: (page: number) => void
+  onReady: () => void
   onError: () => void
 }) {
   const { t } = useTranslation()
   const canvas = useRef<HTMLCanvasElement>(null)
+  const readyHandler = useRef(onReady)
   const errorHandler = useRef(onError)
   useEffect(() => {
+    readyHandler.current = onReady
     errorHandler.current = onError
-  }, [onError])
-  const [selection, setSelection] = useState({ source, page: 1 })
+  }, [onError, onReady])
   const [loaded, setLoaded] = useState<{
     source: string
     document: pdfjs.PDFDocumentProxy
   } | null>(null)
   const document = loaded?.source === source ? loaded.document : null
-  const page = selection.source === source ? selection.page : 1
   const count = document?.numPages ?? 0
 
   useEffect(() => {
@@ -63,6 +69,7 @@ export default function TracePdfPreview({
           viewport,
         })
         await render.promise
+        if (!cancelled) readyHandler.current()
       })
       .catch(() => {
         if (!cancelled) errorHandler.current()
@@ -74,14 +81,14 @@ export default function TracePdfPreview({
   }, [document, page])
 
   return (
-    <div className="mt-2">
+    <div>
       <div className="flex items-center gap-2">
         <Button
           type="button"
           variant="outline"
           size="sm"
           disabled={page <= 1}
-          onClick={() => setSelection({ source, page: page - 1 })}
+          onClick={() => onPageChange(page - 1)}
         >
           {t("traceMedia.previous")}
         </Button>
@@ -93,7 +100,7 @@ export default function TracePdfPreview({
           variant="outline"
           size="sm"
           disabled={page >= count}
-          onClick={() => setSelection({ source, page: page + 1 })}
+          onClick={() => onPageChange(page + 1)}
         >
           {t("traceMedia.next")}
         </Button>

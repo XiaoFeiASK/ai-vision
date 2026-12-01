@@ -1,5 +1,6 @@
 {
   "traceDocuments": {
+    "unnamed": "文档 {{number}}",
     "html": "预览 HTML",
     "markdown": "预览 Markdown",
     "preview": "预览",
@@ -9,6 +10,7 @@
     "linkResponseHint": "此链接未返回可预览的 HTML。"
   },
   "traceMedia": {
+    "loadImage": "加载图片",
     "load": "加载",
     "preview": "预览",
     "zoomIn": "放大",
@@ -1519,7 +1521,8 @@
     },
     "jobSelector": {
       "label": "诊断任务",
-      "auto": "自动（全部）"
+      "auto": "自动（全部）",
+      "traceDiagnosis": "轨迹诊断"
     },
     "transcript": {
       "title": "轨迹转录",
@@ -3546,6 +3549,11 @@
         "help": "状态和耗时对应观测节点；读取成功不表示 Skill 任务完成。",
         "readOk": "读取成功",
         "readError": "读取失败",
+        "failedReads": "{{count}} 次读取失败",
+        "failedReads_one": "{{count}} 次读取失败",
+        "failedReads_other": "{{count}} 次读取失败",
+        "readAttemptAgents": "尝试读取的 Agent：{{agents}}",
+        "readAttemptNumber": "第 {{number}} 次读取尝试",
         "nodeOk": "节点成功",
         "nodeError": "节点失败",
         "readDuration": "读取耗时",

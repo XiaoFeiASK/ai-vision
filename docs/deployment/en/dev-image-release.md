@@ -10,7 +10,7 @@ Native compilation is available through an [optional candidate workflow](../../.
 
 | Run | Source and version | Result after validation |
 | --- | --- | --- |
-| Scheduled Daily, 02:23 Asia/Shanghai | Exact event commit on the default `develop` branch. `VERSION-daily.YYYYMMDD` | For a new source commit or the first Daily, a versioned prerelease with both Linux Personal Edition kits and an updated rolling `daily` entry |
+| Scheduled Daily, 02:23 and 13:47 Asia/Shanghai | Exact event commit on the default `develop` branch. `VERSION-daily.YYYYMMDD` | At most one scheduled prerelease per Shanghai snapshot day, with both Linux Personal Edition kits and an updated rolling `daily` entry |
 | Manual `daily`, default `publish=false` | Current default branch; `VERSION-daily.YYYYMMDD[.N]` | Frozen candidate assets and acceptance; no Release or product aliases |
 | Manual `dev`, default `publish=false` | Current default branch; `VERSION-dev.YYYYMMDD.RUN_NUMBER[.ATTEMPT]` | Frozen development candidate; no Release or product aliases |
 | Manual trial alias | Selected pushed branch; unique non-version alias and selected candidate channel | Candidate assets only; publication is rejected before version-tag writes |
@@ -18,7 +18,9 @@ Native compilation is available through an [optional candidate workflow](../../.
 | Manual `release_preview=true` | Selected branch and exact `VERSION` | Formal release qualification and frozen artifacts with publication disabled |
 | Push of a `v*` tag | Tag matches `VERSION` and identifies a commit in `main` history | Reviewed stable Release or RC prerelease after protected approval |
 
-GitHub schedules the Daily after this workflow reaches the default `develop` branch. Before preparing a candidate, the scheduled run checks whether the rolling `daily` entry already publishes the exact event commit. It skips the build when the linked versioned Release's checksummed manifest, both Git tags, and all five rolling image aliases agree. A different commit or a repository with neither a rolling Release nor a `daily` tag proceeds to qualification. Unavailable or inconsistent publication evidence stops the scheduled run. See [Daily and Dev publication recovery](#daily-and-dev-publication-recovery) for interrupted publications.
+GitHub schedules two runs on the default `develop` branch. [GitHub Actions can delay or drop scheduled events during high load](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule). The afternoon run gives Daily a second chance if the first event was delayed, missed, or failed before publication. Both runs use the same queue and qualification checks.
+
+Before preparing a candidate, each run reads the rolling `daily` entry. If it already points to the event commit or to a snapshot dated the same day or later, the run verifies the versioned manifest checksum, both Git tags and all five rolling image aliases before skipping the build. Later commits are eligible the next day. A first Daily proceeds when both the rolling Release and its Git tag are absent. Inconsistent publication evidence fails the check. See [Daily and Dev publication recovery](#daily-and-dev-publication-recovery) for interrupted publications.
 
 The snapshot date comes from the original run creation time in Asia/Shanghai and stays fixed on reruns. Scheduled builds use revision `1`. After qualification, the workflow publishes the versioned prerelease, downloads and verifies its assets, then advances the rolling `daily` entry.
 
@@ -34,11 +36,11 @@ PRs select Linux basic checks by changed paths, including version/release PRs. I
 
 ## Candidate validation and publication
 
-1. Resolve the exact source SHA and approve an immutable upstream SigNoz index. Scheduled Daily, Stable and RC builds use the index recorded in [the dependency lock](../../../deploy/config/release-dependencies.json) for the numeric product version. For public candidates, stage and verify the same index as `ghcr.io/antgroup/ai-vision/data-backend`.
+1. Resolve the exact source SHA and approve an immutable upstream SigNoz index. Scheduled and manual rolling Daily, Stable and RC builds use the index recorded in [the dependency lock](../../../deploy/config/release-dependencies.json) for the numeric product version. For public candidates, stage and verify the same index as `ghcr.io/antgroup/ai-vision/data-backend`.
 2. Before a manual candidate run, confirm basic CI passed on the selected source. The workflow builds plugins and the matching ordinary CLI.
 3. Build changed product-owned images on Linux amd64/arm64 builders, or verify both architectures reused from a published Release. Record their actual build identities and digests under unique candidate tags.
 4. Assemble checksummed CLI/assets, `release-manifest.json` and both pinned vars files. The manifest binds `source_repository`, `release_tag`, `product_version`, source SHA and original build ID.
-5. Verify anonymous access to all five public candidate image references. Run the full source checks with the staged owned images and the pinned SigNoz precision fixture. Deploy the packaged Linux amd64 CLI and exact release images separately against OceanBase CE and seekdb. Require health, authentication, OTLP ingestion and API readback (including native memory operations), recast persistence, image identity and cleanup checks.
+5. Verify anonymous access to all five public candidate image references. The Daily SDK matrix runs directly on the candidate data-backend mirror and checks the running container image ID before ingestion. The browser, diagnostic and native source suites use their precision fixtures. Deploy the packaged Linux amd64 CLI and exact release images separately against OceanBase CE and seekdb. Require health, authentication, OTLP ingestion and API readback (including native memory operations), recast persistence, image identity and cleanup checks.
 6. Freeze the exact asset sizes and hashes and both sanitized passed smoke receipts in `candidate-acceptance.json`. When the run includes Personal Edition, qualify both kits and add their receipts to final acceptance. Candidate-only runs stop after acceptance.
 7. During publication, validate candidate provenance and current remote state, tag the five public packages, publish the versioned Release, then download and compare its actual asset bytes before moving rolling aliases. Stable and RC additionally require reviewed notes and protected approval.
 
@@ -54,7 +56,7 @@ On disposable GitHub-hosted Linux x64 runners with less than 64 GiB free on the 
 
 Confirm these prerequisites before expensive builds or publication:
 
-- For a scheduled Daily, keep the dependency lock matched to `VERSION` on `develop`. Review the image digest, upstream source commit, and build receipt. For manual Daily and Dev, set `AIVISION_SIGNOZ_IMAGE` or pass `signoz_image` with an approved `ghcr.io/ob-labs/signoz-ob@sha256:...` index containing both Linux architectures.
+- Keep the dependency lock matched to `VERSION` on `develop`. Scheduled and manual `daily` use this lock. An explicit `signoz_image` must match it. Publication, promotion and recovery verify the frozen candidate against the lock at its source commit. For Dev or a unique trial alias, set `AIVISION_SIGNOZ_IMAGE` or pass `signoz_image` with an approved `ghcr.io/ob-labs/signoz-ob@sha256:...` index containing both Linux architectures.
 - Confirm that the product repository is public and the intended actor has package and Release access. Candidate runs stage bytes in GHCR even when `publish=false`. The first authorized staging run can create private packages and stop before deployment smoke. Configure repository association, workflow access and public visibility for all five packages in GHCR. Then rerun the candidate so the registry gate can verify anonymous access.
 - For stable/RC, configure the `release` environment with required reviewers, prevention of self-review and administrator bypass disabled. If deployment is restricted to selected tags, add the exact new version tag to the environment's deployment rules before pushing it. Prepare an asset-free draft for that tag with reviewed English and Chinese notes using the [release template](../../../.github/RELEASE_TEMPLATE.md). The protected publishing job resolves that draft and verifies its uploaded assets before publication.
 - An optional `AIVISION_E2E_DOCKER_LINUX_RUNNER` must identify a trusted Linux Docker runner with enough resources for the full stack.
@@ -72,7 +74,11 @@ gh workflow run release-images.yml -R antgroup/ai-vision \
 gh run list -R antgroup/ai-vision --workflow release-images.yml --limit 5
 ```
 
-This assumes the external dependency variable is configured. Otherwise also pass `-f signoz_image=IMAGE@sha256:DIGEST` with the approved reference. A newly added workflow is dispatchable by name after reaching the default branch.
+With `tag=daily`, the workflow reads the SigNoz digest from the dependency lock at the selected commit. Leave `signoz_image` empty. Only Dev and unique trial aliases need a digest from the repository variable or an explicit input. A newly added workflow is dispatchable by name after reaching the default branch.
+
+The [SigNoz lock workflow](../../../.github/workflows/signoz-dependency.yml) checks the upstream image workflow hourly at minute 37 and can also run manually on `develop`. It selects the newest successful image attempt newer than the lock, even if a later rerun failed. It reads the index digest from that attempt's build receipt and verifies both Linux images' source revision and BuildKit provenance before opening a lock-only PR against `develop`. If the repository token lacks cross-repository artifact access, the workflow downloads the public archive through nightly.link and checks its size and SHA-256 against GitHub's artifact metadata. A missing, expired or invalid receipt stops the proposal. An existing lock can still be verified by digest after the receipt expires.
+
+An existing open, merged or declined PR for an attempt is left alone. For the first upstream update after rollout, confirm the bot opened the PR against `develop` and approve its checks if GitHub requests it. After merge, check that the next eligible scheduled Daily qualifies that digest with both databases and that the published Daily manifest records it.
 
 The release plan records the SDK Docker coverage and selection reason.
 A Daily with a verified published baseline, an unchanged SigNoz digest and
@@ -267,6 +273,8 @@ For a draft, recovery verifies the reviewed title and notes and the exact bytes 
 An HTTP 502 during upload can leave a zero-byte attachment in the `starter` state. If the publisher reports one, wait for the publishing jobs to stop. Use `release.release_id` from the journal to read the Release by ID and verify it is still a draft for the original version tag. Check that the reported attachment is the only entry with that name and that the name appears in the original frozen assets. Re-read the attachment by ID and confirm its state is still `starter` and its size is zero. Delete just that placeholder by its numeric attachment ID, list the draft attachments again, then dispatch recovery with the original run ID and attempt. Leave `uploaded` attachments in place for the recovery job to verify. [GitHub release asset API](https://docs.github.com/en/rest/releases/assets#upload-a-release-asset)
 
 ### Daily and Dev publication recovery
+
+Before rolling out the source-lock requirement, check that the rolling Release points to the newest published versioned Daily, that both Git tags match its manifest's source SHA, and that all five `:daily` image digests match the manifest. If a legacy manual Daily used a SigNoz override and only the rolling Release metadata is pending, complete the metadata recovery below on the existing `develop` workflow before merging the source-lock change.
 
 Advancing `daily` requires both a newer workflow attempt and a product version that does not move backward. The publisher verifies the current version through its published versioned Release, authenticated manifest/checksum and live tags, then compares the numeric base version, snapshot date and revision. A later run cannot replace a newer date or revision; unknown or inconsistent prior provenance stops publication.
 

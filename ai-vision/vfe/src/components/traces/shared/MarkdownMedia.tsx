@@ -1,15 +1,16 @@
+import { tracePreviewFileName } from "./tracePreviewFileName"
 import { readTraceMediaText } from "./traceMediaText"
 import { hasPrivacyMarker } from "@/labs/privacy/privacyMarkers"
 import { useTranslation } from "react-i18next"
 /* eslint-disable react-refresh/only-export-components */
-import { useEffect, useState } from "react"
-import { Dialog, DialogTitle } from "@/components/ui/dialog"
+import { useEffect, useRef, useState, type ReactNode } from "react"
+import { Dialog, DialogTitle, DialogTrigger } from "@/components/ui/dialog"
 import { DialogContent } from "@/components/dialogs/DialogContent"
 import {
-  HoverCard,
-  HoverCardContent,
-  HoverCardTrigger,
-} from "@/components/ui/hover-card"
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "@/components/ui/popover"
 
 type MediaType = "image" | "video" | "audio" | "file"
 type ShowType = "embedded" | "popup" | "hover"
@@ -56,7 +57,7 @@ function resolveType(parsed: ParsedMedia, src?: string): MediaType {
   return "image"
 }
 
-function FilePreview({ src, alt }: { src?: string; alt: string }) {
+function FilePreview({ src }: { src?: string }) {
   const { t } = useTranslation()
   const [content, setContent] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
@@ -88,20 +89,25 @@ function FilePreview({ src, alt }: { src?: string; alt: string }) {
 
   if (src && loading)
     return (
-      <span className="text-xs text-muted-foreground">
+      <span role="status" className="text-xs text-muted-foreground">
         {t("common.loading")}
       </span>
     )
   if (!src || error || content === null) {
     return (
-      <a
-        href={src}
-        target="_blank"
-        rel="noopener noreferrer"
-        className="inline-flex items-center gap-1 text-primary underline underline-offset-4"
-      >
-        {alt || src}
-      </a>
+      <span className="inline-flex flex-wrap items-center gap-2 text-sm">
+        <span role="alert">{t("traceMedia.error")}</span>
+        {src && (
+          <a
+            href={src}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="text-primary underline underline-offset-4"
+          >
+            {t("traceMedia.open")}
+          </a>
+        )}
+      </span>
     )
   }
 
@@ -114,7 +120,7 @@ function FilePreview({ src, alt }: { src?: string; alt: string }) {
 
 function FileElement({ src, alt }: { src?: string; alt: string }) {
   if (isPreviewableFile(src)) {
-    return <FilePreview key={src} src={src} alt={alt} />
+    return <FilePreview key={src} src={src} />
   }
   return (
     <a
@@ -123,7 +129,7 @@ function FileElement({ src, alt }: { src?: string; alt: string }) {
       rel="noopener noreferrer"
       className="inline-flex items-center gap-1 text-primary underline underline-offset-4"
     >
-      {alt || src}
+      {alt}
     </a>
   )
 }
@@ -144,92 +150,105 @@ function MediaElement({
           src={src}
           controls
           preload="metadata"
-          className="max-w-full rounded-lg"
+          aria-label={alt}
+          className="max-h-[65vh] max-w-full rounded-lg object-contain"
         />
       )
     case "audio":
-      return <audio src={src} controls preload="metadata" className="w-full" />
+      return (
+        <audio
+          src={src}
+          aria-label={alt}
+          controls
+          preload="metadata"
+          className="w-full"
+        />
+      )
     case "file":
       return <FileElement src={src} alt={alt} />
     default:
-      return <img src={src} alt={alt} className="max-w-full rounded-lg" />
+      return (
+        <img
+          src={src}
+          alt={alt}
+          className="max-h-[65vh] max-w-full rounded-lg object-contain"
+        />
+      )
   }
 }
 
-function MediaPopup({
-  type,
-  src,
-  alt,
+const inlineAction =
+  "trace-preview-action trace-inline-preview inline-flex max-w-full items-center gap-1.5 rounded-md px-2 py-1 text-start text-xs text-primary underline underline-offset-4 focus-visible:outline-2 focus-visible:outline-ring"
+
+function HoverMedia({
+  name,
+  label,
+  children,
 }: {
-  type: MediaType
-  src?: string
-  alt: string
+  name: string
+  label: (granted: boolean) => ReactNode
+  children: ReactNode
 }) {
-  const { t } = useTranslation()
+  const [granted, setGranted] = useState(false)
   const [open, setOpen] = useState(false)
-  const label =
-    alt ||
-    (type === "video"
-      ? t("traceLabels.media.playVideo")
-      : type === "audio"
-        ? t("traceLabels.media.playAudio")
-        : type === "file"
-          ? t("traceLabels.media.openFile")
-          : t("traceLabels.media.viewImage"))
-
-  return (
-    <Dialog open={open} onOpenChange={setOpen}>
-      <button
-        type="button"
-        onClick={() => setOpen(true)}
-        className="cursor-pointer text-primary underline underline-offset-4"
-      >
-        {label}
-      </button>
-      <DialogContent size="workspace" className="p-2">
-        <DialogTitle className="sr-only">{label}</DialogTitle>
-        <div className="flex items-center justify-center">
-          <MediaElement type={type} src={src} alt={alt} />
-        </div>
-      </DialogContent>
-    </Dialog>
+  const pointerPreview = useRef(false)
+  const leaveTimer = useRef<ReturnType<typeof setTimeout> | undefined>(
+    undefined
   )
-}
-
-function MediaHover({
-  type,
-  src,
-  alt,
-}: {
-  type: MediaType
-  src?: string
-  alt: string
-}) {
-  const { t } = useTranslation()
-  const label =
-    alt ||
-    (type === "video"
-      ? t("traceLabels.media.previewVideo")
-      : type === "audio"
-        ? t("traceLabels.media.previewAudio")
-        : type === "file"
-          ? t("traceLabels.media.previewFile")
-          : t("traceLabels.media.previewImage"))
-
+  function cancelClose() {
+    clearTimeout(leaveTimer.current)
+  }
+  function scheduleClose() {
+    if (pointerPreview.current)
+      leaveTimer.current = setTimeout(() => setOpen(false), 180)
+  }
+  useEffect(() => () => clearTimeout(leaveTimer.current), [])
   return (
-    <HoverCard openDelay={200} closeDelay={100}>
-      <HoverCardTrigger asChild>
+    <Popover
+      open={open}
+      onOpenChange={(next) => {
+        cancelClose()
+        pointerPreview.current = false
+        if (next) setGranted(true)
+        setOpen(next)
+      }}
+    >
+      <PopoverTrigger asChild>
         <button
           type="button"
-          className="cursor-pointer text-primary underline underline-offset-4"
+          className={inlineAction}
+          onPointerEnter={(event) => {
+            cancelClose()
+            if (event.pointerType === "mouse" && granted && !open) {
+              pointerPreview.current = true
+              setOpen(true)
+            }
+          }}
+          onPointerLeave={scheduleClose}
         >
-          {label}
+          {label(granted)}
         </button>
-      </HoverCardTrigger>
-      <HoverCardContent className="w-auto max-w-lg p-2" side="top">
-        <MediaElement type={type} src={src} alt={alt} />
-      </HoverCardContent>
-    </HoverCard>
+      </PopoverTrigger>
+      <PopoverContent
+        aria-label={name}
+        side="top"
+        className="w-auto max-w-[min(32rem,90vw)] p-2"
+        onPointerEnter={cancelClose}
+        onPointerLeave={scheduleClose}
+        onOpenAutoFocus={(event) => {
+          if (pointerPreview.current) event.preventDefault()
+        }}
+        onCloseAutoFocus={(event) => {
+          if (pointerPreview.current) event.preventDefault()
+        }}
+        onFocusCapture={() => {
+          cancelClose()
+          pointerPreview.current = false
+        }}
+      >
+        {children}
+      </PopoverContent>
+    </Popover>
   )
 }
 
@@ -247,34 +266,67 @@ export function DeferredMarkdownMedia({
   if (!active) return null
   if (src && (hasPrivacyMarker(src) || src.includes("[FILTERED_")))
     return <span>{t("traceMedia.filtered")}</span>
-  if (!src || loadedSource !== src)
-    return (
-      <button
-        type="button"
-        className="text-primary underline"
-        onClick={() => setLoadedSource(src ?? "")}
-      >
-        {t("spanContent.loadMedia")}{" "}
-        {src && /^https?:\/\//i.test(src) && (
-          <span className="break-all">{src}</span>
-        )}
-      </button>
-    )
-  return <ResolvedMarkdownMedia key={src} src={src} alt={alt} />
-}
+  if (!src) return <span>{t("traceMedia.invalid")}</span>
 
-function ResolvedMarkdownMedia({ src, alt }: { src?: string; alt?: string }) {
   const parsed = parseMediaAlt(alt)
   const type = resolveType(parsed, src)
-
-  switch (parsed.showType) {
-    case "popup":
-      return <MediaPopup type={type} src={src} alt={parsed.alt} />
-    case "hover":
-      return <MediaHover type={type} src={src} alt={parsed.alt} />
-    default:
-      return <MediaElement type={type} src={src} alt={parsed.alt} />
-  }
+  const format = t(
+    type === "file" ? "traceMedia.type.text" : `traceMedia.type.${type}`
+  )
+  const name = parsed.alt || tracePreviewFileName(src) || format
+  const loaded = loadedSource === src
+  const media = <MediaElement type={type} src={src} alt={name} />
+  const action = (label: string) => (
+    <>
+      <span className="shrink-0">{label}</span>
+      <span className="min-w-0 truncate font-medium" title={name}>
+        {name}
+      </span>
+    </>
+  )
+  if (parsed.showType === "popup")
+    return (
+      <Dialog key={src}>
+        <DialogTrigger asChild>
+          <button type="button" className={inlineAction}>
+            {action(t("traceMedia.preview"))}
+          </button>
+        </DialogTrigger>
+        <DialogContent size="workspace">
+          <DialogTitle className="pr-8 [overflow-wrap:anywhere]">
+            {name}
+          </DialogTitle>
+          <div className="flex max-h-[70vh] min-w-0 items-center justify-center overflow-auto">
+            {media}
+          </div>
+        </DialogContent>
+      </Dialog>
+    )
+  if (parsed.showType === "hover")
+    return (
+      <HoverMedia
+        key={src}
+        name={name}
+        label={(granted) =>
+          action(t(granted ? "traceMedia.preview" : "spanContent.loadMedia"))
+        }
+      >
+        {media}
+      </HoverMedia>
+    )
+  return (
+    <>
+      <button
+        type="button"
+        className={inlineAction}
+        aria-expanded={loaded}
+        onClick={() => setLoadedSource(loaded ? null : src)}
+      >
+        {action(t(loaded ? "traceMedia.close" : "spanContent.loadMedia"))}
+      </button>
+      {loaded && media}
+    </>
+  )
 }
 
 export const markdownMediaComponents = { img: DeferredMarkdownMedia }

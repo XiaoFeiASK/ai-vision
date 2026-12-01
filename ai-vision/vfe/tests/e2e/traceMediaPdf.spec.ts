@@ -78,4 +78,17 @@ test("a Trace PDF renders both pages with the emitted module worker", async ({
     .toBe(true)
   await expect(card.getByRole("alert")).toHaveCount(0)
   await card.screenshot({ path: testInfo.outputPath("pdf-page-2.png") })
+  const preview = card.getByRole("button", {
+    name: uiText("en-US", "traceMedia.preview"),
+    exact: true,
+  })
+  await preview.press("Enter")
+  const dialog = page.locator("[data-trace-media-dialog]")
+  await expect(dialog.getByText("2 / 2", { exact: true })).toBeVisible()
+  await dialog
+    .getByRole("button", { name: uiText("en-US", "traceMedia.previous") })
+    .click()
+  await page.keyboard.press("Escape")
+  await expect(preview).toBeFocused()
+  await expect(card.getByText("1 / 2", { exact: true })).toBeVisible()
 })

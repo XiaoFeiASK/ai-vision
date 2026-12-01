@@ -49,7 +49,7 @@ def predicate(expression, inputs, outputs=None):
                   **{'steps.unit-scope.outputs.' + key: value for key, value in (outputs or {}).items()},
                   'steps.codex-contracts.outcome': 'success'}
         return evaluate_condition(expression, values)
-    if expression == "inputs.source && inputs.tier == 'release'":
+    if expression.startswith("inputs.source && inputs.tier"):
         return evaluate_condition(expression, {
             'inputs.source': inputs['source'], 'inputs.tier': inputs['tier'],
         })
@@ -79,7 +79,8 @@ def render(value, inputs, needs, temporary):
                           'steps.hook-latency.outcome'):
             return 'success'
         if 'runner.os' in expression:
-            values = {'inputs.source': inputs['source'], 'runner.os': inputs.get('runner_os', 'Linux')}
+            values = {'inputs.source': inputs['source'], 'inputs.tier': inputs['tier'],
+                      'runner.os': inputs.get('runner_os', 'Linux')}
             return json.dumps(evaluate_condition(expression, values))
         if expression.startswith('inputs.'):
             if expression == 'inputs.unit_scope':
@@ -273,16 +274,15 @@ class NativeWorkflowScopeTests(unittest.TestCase):
                 self.assertEqual(evaluate_condition(claude['if'], values, cancelled=cancelled, success=False),
                                  source and not cancelled and outcome == 'failure')
 
-    def test_release_runtime_evidence_precedes_fail_closed_rust_gate(self):
+    def test_daily_and_release_runtime_evidence_precedes_fail_closed_rust_gate(self):
         job = workflow()['jobs']['native-source']
         rust_steps = [step for step in job['steps']
                       if step.get('id') in ('codex-contracts', 'claude-contracts')]
         self.assertEqual(len(rust_steps), 2)
-        gate = next(step for step in job['steps']
-                    if step.get('name') == 'Require the release Rust and performance checks')
+        gate = next(step for step in job['steps'] if 'HOOK_LATENCY' in step.get('env', {}))
         for tier, source in itertools.product(('pr', 'daily', 'release'), (False, True)):
             values = {'inputs.source': source, 'inputs.tier': tier}
-            keep_running = source and tier == 'release'
+            keep_running = source and tier in ('daily', 'release')
             with self.subTest(tier=tier, source=source):
                 for step in rust_steps:
                     expression = EXPRESSIONS.fullmatch(step['continue-on-error'])[1]
@@ -308,7 +308,7 @@ class NativeWorkflowScopeTests(unittest.TestCase):
                 )
                 self.assertEqual(result.returncode == 0, codex == claude == benchmark == 'success')
 
-    def test_release_source_scopes_hook_performance_budgets_by_os(self):
+    def test_daily_and_release_source_scope_hook_performance_budgets_by_os(self):
         steps = workflow()['jobs']['native-source']['steps']
         for variable, selected_os in (
             ('AIVISION_WINDOWS_HOOK_P95_REPORT_ONLY', 'Windows'),
@@ -324,7 +324,7 @@ class NativeWorkflowScopeTests(unittest.TestCase):
             ):
                 inputs = dict(tier=tier, source=source, runner_os=runner_os)
                 with self.subTest(variable=variable, **inputs):
-                    self.assertEqual(predicate(step['if'], inputs), source and tier == 'release')
+                    self.assertEqual(predicate(step['if'], inputs), source and tier in ('daily', 'release'))
                     self.assertEqual(json.loads(render(step['env'][variable], inputs, {}, '')),
                                      runner_os == selected_os)
 
@@ -335,7 +335,7 @@ class NativeWorkflowScopeTests(unittest.TestCase):
         self.assertEqual(job['runs-on'], 'windows-2025')
         rows = job['strategy']['matrix']['include']
         self.assertEqual({row['test'] for row in rows}, {
-            'pretool_parent_timing_p95_stays_below_50_ms',
+            'pretool_parent_timing_p95_stays_within_budget',
             'prompt_seed_is_reused_by_pretool_control_response',
             'pretooluse_parent_latency_stays_under_fifty_milliseconds',
             'large_posttool_payload_handoff_stays_below_parent_budget',
@@ -347,11 +347,27 @@ class NativeWorkflowScopeTests(unittest.TestCase):
         self.assertEqual(benchmark['env']['AIVISION_WINDOWS_HOOK_P95_REPORT_ONLY'], 'false')
         self.assertEqual(benchmark['env']['AIVISION_WINDOWS_RELEASE_PROMPT_SEED_BUDGET'], 'false')
 
-    def test_release_measures_hook_latency_before_the_remaining_rust_suites(self):
-        _, commands = source_commands(dict(tier='release', units=False, source=True, platform=False))
+    def test_daily_and_release_measure_hook_latency_before_the_remaining_rust_suites(self):
+        for tier in ('daily', 'release'):
+            with self.subTest(tier=tier):
+                _, commands = source_commands(dict(tier=tier, units=False, source=True, platform=False))
+                self.assert_isolated_hook_commands(commands)
+
+    def test_codex_p95_allowance_applies_only_to_the_daily_linux_benchmark(self):
+        variable = 'AIVISION_DAILY_LINUX_CODEX_P95'
+        steps = workflow()['jobs']['native-source']['steps']
+        selected = [step for step in steps if variable in step.get('env', {})]
+        self.assertEqual([step['id'] for step in selected], ['hook-latency'])
+        for tier, runner_os in itertools.product(('pr', 'daily', 'release'), ('Linux', 'macOS', 'Windows')):
+            inputs = dict(tier=tier, runner_os=runner_os, source=True)
+            with self.subTest(**inputs):
+                self.assertEqual(json.loads(render(selected[0]['env'][variable], inputs, {}, '')),
+                                 tier == 'daily' and runner_os == 'Linux')
+
+    def assert_isolated_hook_commands(self, commands):
         benchmarks = [
             ('codex/cdxhooks', 'async_parent_integration', [
-                'pretool_parent_timing_p95_stays_below_50_ms',
+                'pretool_parent_timing_p95_stays_within_budget',
                 'prompt_seed_is_reused_by_pretool_control_response',
                 'delayed_worker_start_does_not_delay_parent_or_strand_the_queue',
                 'one_second_collector_does_not_delay_post_parent',
@@ -368,8 +384,10 @@ class NativeWorkflowScopeTests(unittest.TestCase):
             self.assertIn(manifest, full)
             expected_filters = ['--', '--exact']
             for test in tests:
-                early, = [command for command in commands
-                          if command[-4:] == [test, '--', '--exact', '--nocapture'] and manifest in command]
+                matches = [command for command in commands
+                           if command[-4:] == [test, '--', '--exact', '--nocapture'] and manifest in command]
+                self.assertEqual(len(matches), 1, test)
+                early, = matches
                 self.assertEqual(early[-6:], ['--test', target, test, '--', '--exact', '--nocapture'])
                 self.assertLess(commands.index(early), commands.index(full_suites[0]))
                 self.assertEqual('--release' in early, crate == 'claudecode/cchooks')

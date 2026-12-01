@@ -9,8 +9,10 @@ from types import SimpleNamespace
 from ..native_query import NativeTraceWindow, FIELDS
 from ..native_projection import _display_preview
 from ..metrics_projection import VERSION as METRICS_VERSION, project_metrics
+from ..pricing_inventory import CONTRACT as PRICING_CONTRACT, project_pricing_groups
 from ..statistics_projection import VERSION as STATISTICS_VERSION, project_statistics, decline_statistics
 from ..semantics.observations import timestamp_ns
+from ..semantics.usage import ambiguous_call_ids
 from ..types import TraceDetailQuery, TraceQueryServiceError
 from ..memory_budget import query_memory_scope, positive_setting
 from .read_model import PATH, SEMANTICS_VERSION, projection_context
@@ -18,6 +20,23 @@ from .read_model import PATH, SEMANTICS_VERSION, projection_context
 
 class ProjectionDeferred(Exception):
     """An unprojectable source remains dirty and forces the verified fallback."""
+
+
+# Moving the pricing list into the existing nonempty statistics object adds
+# exactly this marker to the default JSON encoding of the stored document.
+_PRICING_MARKER_BYTES = len(', "_pricingInventoryV1": true')
+
+
+def _storage_projection(payload):
+    row = payload.get('row', {})
+    groups = row.get('_pricingInventoryV1')
+    if not isinstance(groups, list):
+        return payload
+    # The public statistics receipt covers the original canonical facts.
+    # Only the storage envelope shares their existing private JSON subtree.
+    stored_row = {**row, '_pricingInventoryV1': True,
+                  '_statistics': {**row['_statistics'], '_pricingInventoryV1': groups}}
+    return {**payload, 'row': stored_row}
 
 
 def _payload_size(payload):
@@ -89,8 +108,10 @@ def build_projection(snapshot, *, space_id, prices):
             **{key: value[0] for key, value in values.items()},
             **{key + '_truncated': value[1] for key, value in values.items()},
         }
+    coverage = trace['usage']['costCoverage']
+    ambiguous = set() if coverage['additive'] else ambiguous_call_ids(trace['observations'])
     row.update(_traceTags=tags, _sceneValues=scenes, _metrics=project_metrics(trace),
-               _statistics=project_statistics(trace), _operation_previews=previews)
+               _statistics=project_statistics(trace, ambiguous=ambiguous), _operation_previews=previews)
     # Match NativeTraceWindow's existing literal, lower-normalized search bytes.
     text = lambda key: str(row.get(key) or "").lower()
     payload = {"space_id": str(space_id), "trace_id": trace_id, "source_revision": revision,
@@ -136,7 +157,8 @@ def build_projection(snapshot, *, space_id, prices):
             raise ProjectionDeferred("dimension_values_outside_v1_bounds")
     try:
         # requests' JSON transport uses ASCII escaping and rejects NaN too.
-        if _payload_size(payload) > 16 * 1024 * 1024 - 4096:
+        base_size = _payload_size(payload)
+        if base_size > 16 * 1024 * 1024 - 4096:
             # Optional AP facts must not remove a previously representable
             # Trace/Session projection, nor leave missing facts enrolled forever.
             facts = row.pop('_statistics')
@@ -149,10 +171,15 @@ def build_projection(snapshot, *, space_id, prices):
             # Reserve at least 2 KiB for batch framing. The bounded decline can
             # use part of the original 4 KiB reserve, preserving base documents
             # that were already exactly at their previous ordinary soft limit.
-            if _payload_size(payload) > 16 * 1024 * 1024 - 2048:
+            base_size = _payload_size(payload)
+            if base_size > 16 * 1024 * 1024 - 2048:
                 raise ProjectionDeferred("document_outside_v1_bounds")
     except (TypeError, ValueError) as exc:
         raise ProjectionDeferred("unrepresentable_projection") from exc
+    groups = project_pricing_groups(trace['observations'], ambiguous=ambiguous, trace_coverage=coverage)
+    # Reserve the complete wire layout before accepting optional pricing facts.
+    available = 16 * 1024 * 1024 - 2048 - base_size - len(', "_pricingInventoryV1": ') - _PRICING_MARKER_BYTES
+    row['_pricingInventoryV1'] = groups if groups is not None and _payload_size(groups) <= min(65536, available) else None
     return payload
 
 
@@ -228,6 +255,11 @@ def _recover_source(client, space_id, identifier, snapshot):
 def _publish_chunk(client, payloads, payload_sizes=None):
     if not payloads:
         return []
+    stored = [_storage_projection(payload) for payload in payloads]
+    if payload_sizes is not None:
+        payload_sizes = [size + (_PRICING_MARKER_BYTES if wire is not original else 0)
+                         for size, wire, original in zip(payload_sizes, stored, payloads)]
+    payloads = stored
     # Bound the envelope too; each individual projection has its own smaller
     # validated limit. Splitting never changes per-source revision CAS.
     if len(payloads) > 1:
@@ -272,7 +304,8 @@ def project_batch(client, *, space_id, prices, limit=100, after_trace_id="", bac
                                                 "after_trace_id": after_trace_id,
                                                 "required_supplement": METRICS_VERSION,
                                                 "required_statistics": STATISTICS_VERSION,
-                                                "projection_context": projection_context(prices)})
+                                                "projection_context": projection_context(prices),
+                                                "required_pricing": PRICING_CONTRACT})
     if dirty.get("supported") is not True:
         raise ProjectionDeferred(dirty.get("reason", "projector_unavailable"))
     if 'required_supplement' in dirty and dirty['required_supplement'] != METRICS_VERSION:

@@ -52,6 +52,29 @@ class StatisticsProjectionTests(SimpleTestCase):
         self.assertEqual(facts['trace']['latency_ms'], result['duration'])
         self.assertEqual(facts['trace']['error_count'], int(result['status'] == 2))
 
+    def test_storage_pricing_layout_preserves_statistics_and_exact_wire_size(self):
+        from apps.core.trace_query.signoz.read_model_projection import (
+            _payload_size, _PRICING_MARKER_BYTES, _storage_projection,
+        )
+        payload = build_projection(self.snapshot(), space_id='space', prices=[])
+        canonical = deepcopy(payload)
+        wire = _storage_projection(payload)
+        self.assertIs(wire['row']['_pricingInventoryV1'], True)
+        statistics = dict(wire['row']['_statistics'])
+        self.assertEqual(statistics.pop('_pricingInventoryV1'), canonical['row']['_pricingInventoryV1'])
+        self.assertEqual(statistics, canonical['row']['_statistics'])
+        self.assertEqual(payload, canonical)
+        self.assertEqual(_payload_size(wire), _payload_size(payload) + _PRICING_MARKER_BYTES)
+        self.assertIs(_storage_projection(wire), wire)
+        for value in (None, []):
+            payload['row']['_pricingInventoryV1'] = value
+            wire = _storage_projection(payload)
+            if value is None:
+                self.assertIs(wire, payload)
+            else:
+                self.assertEqual(wire['row']['_statistics']['_pricingInventoryV1'], [])
+                self.assertIs(wire['row']['_pricingInventoryV1'], True)
+
     def test_typed_facts_do_not_invent_unknown_usage_or_round_decimal_cost(self):
         from apps.core.trace_query.statistics_projection import project_statistics
         attrs = self.detail['spans'][0]['attributes']

@@ -555,6 +555,23 @@
   }
 }
 
+/* Distinguish document and media previews from the surrounding output controls. */
+.trace-output .trace-preview-action {
+  @apply border border-sky-300 bg-sky-50 font-semibold text-sky-900 dark:border-sky-700 dark:bg-sky-950 dark:text-sky-200;
+}
+
+.trace-output [data-trace-document-previews] {
+  @apply mb-3;
+}
+
+.trace-output .trace-inline-preview {
+  @apply max-w-full rounded-md px-2 py-0.5 text-start text-xs no-underline focus-visible:outline-2 focus-visible:outline-ring;
+}
+
+.trace-output .trace-preview-action:hover {
+  @apply border-sky-500 bg-sky-100 text-sky-950 dark:bg-sky-900 dark:text-sky-100;
+}
+
 /* ============================================================
    agent 诊断模块表单控件 — 对齐 AI Vision 设计规范
    规范:白底 / 1px #E0E6EE 边框 / input·select 圆角 10px / textarea 12px /

@@ -147,13 +147,21 @@ class _SigNozClient:
             raise TraceQueryServiceError("Invalid SigNoz response", 3035)
         return payload
 
-    def get(self, path: str, *, params: dict[str, Any] | None = None) -> dict[str, Any]:
+    def get(self, path: str, *, params: dict[str, Any] | None = None, pricing_inventory=False) -> dict[str, Any]:
         admit_query()
+        headers = self.headers
+        if pricing_inventory:
+            headers = {**headers, 'X-AIVision-Pricing-Inventory': '1'}
+            if pricing_inventory == 'observations':
+                headers['X-AIVision-Pricing-Inventory'] = 'observations'
+            else:
+                # Older data planes still recognize the original grouped contract.
+                headers['X-AIVision-Pricing-Representation'] = 'mixed-v1'
         with external_call_timer("signoz", path):
             response = requests.get(
                 f"{self.endpoint}{path}",
                 params=params,
-                headers=self.headers,
+                headers=headers,
                 timeout=30,
                 stream=True,
             )
@@ -434,7 +442,7 @@ class SignozTraceProvider:
             "timeBoundary": "fromInclusiveToExclusive",
         }}
 
-    def _window(self, query: BaseTraceQuery, *, _snapshot=True, _raw=False, _metrics=False):
+    def _window(self, query: BaseTraceQuery, *, _snapshot=True, _raw=False, _metrics=False, _pricing_inventory=False):
         from apps.core.trace_query.native_query import NativeTraceWindow, validate_params
         validate_params(query.query_params)
         # Do not trust a storage backend to implement public filtering semantics.
@@ -445,7 +453,8 @@ class SignozTraceProvider:
         from .query_control import query_mode
         raw = (_raw or query_mode() == "raw" or needs_raw_observations(query.query_params)
                or _metrics and metrics_need_content(query.query_params))
-        snapshot = (query_snapshot_window(self, BaseTraceQuery(query.space, query.user, params), raw=raw, include_metrics=_metrics)
+        snapshot = (query_snapshot_window(self, BaseTraceQuery(query.space, query.user, params), raw=raw, include_metrics=_metrics,
+                                          pricing_inventory=_pricing_inventory)
                     if _snapshot and not query.query_params.get("purpose") else None)
         if snapshot is not None:
             return snapshot

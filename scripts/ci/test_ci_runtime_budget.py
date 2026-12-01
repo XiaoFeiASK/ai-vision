@@ -44,7 +44,10 @@ class RuntimeBudgetTests(unittest.TestCase):
         gate = gates[0]
         self.assertEqual(images['concurrency'], {'group': 'release-candidate-${{ github.ref }}', 'queue': 'max'})
         self.assertEqual(gate, {'group': 'release-publication', 'queue': 'max'})
-        self.assertEqual(jobs['check-scheduled-daily']['concurrency'], gate)
+        self.assertEqual(jobs['check-scheduled-daily']['concurrency'], {
+            'group': "${{ github.event_name == 'schedule' && 'release-publication' || format('release-inputs-{0}', github.run_id) }}",
+            'queue': 'max',
+        })
         self.assertNotEqual(promote.get('concurrency', {}).get('group'), gate['group'])
         for name in ('prepare', 'build-services', 'build-backend', 'manifest', 'artifact-smoke', 'personal'):
             self.assertNotEqual(jobs[name].get('concurrency', {}).get('group'), gate['group'])

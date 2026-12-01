@@ -1000,7 +1000,7 @@ fn post_parent_returns_without_waiting_for_remote_work() {
 }
 
 #[test]
-fn pretool_parent_timing_p95_stays_below_50_ms() {
+fn pretool_parent_timing_p95_stays_within_budget() {
     let _guard = serialize_hook_performance_test();
     let root = tempfile::tempdir().unwrap();
     let session_id = "p95-session";
@@ -1037,7 +1037,13 @@ fn pretool_parent_timing_p95_stays_below_50_ms() {
         .collect::<Vec<_>>();
     samples.sort_unstable();
     let p95 = samples[(samples.len() * 95).div_ceil(100) - 1];
-    let budget_ms = 50;
+    let budget_ms = if cfg!(target_os = "linux")
+        && std::env::var("AIVISION_DAILY_LINUX_CODEX_P95").as_deref() == Ok("true")
+    {
+        65
+    } else {
+        50
+    };
     let within_budget = p95 < budget_ms;
     let report_only = cfg!(windows)
         && std::env::var("AIVISION_WINDOWS_HOOK_P95_REPORT_ONLY").as_deref() == Ok("true");

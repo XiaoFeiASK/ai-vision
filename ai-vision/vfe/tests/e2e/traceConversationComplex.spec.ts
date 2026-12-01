@@ -253,7 +253,6 @@ for (const theme of ["light", "dark"]) {
     const currentInput = input.locator('[data-content-message-index="8"]')
     const currentOutput = output.locator('[data-content-message-index="6"]')
     await input.locator("[data-message-disclosure]").click()
-    await output.locator("[data-message-disclosure]").click()
     const inputTree = currentInput.locator('[data-content-tree="true"]')
     const outputTree = currentOutput.locator('[data-content-tree="true"]')
     await expect(currentInput.locator("[data-message-number]")).toHaveText("#9")
@@ -496,7 +495,8 @@ for (const theme of ["light", "dark"]) {
       const region = enhancement.locator(
         `[data-conversation-io="${direction}"]`
       )
-      await region.locator("[data-message-disclosure]").click()
+      if (direction === "input")
+        await region.locator("[data-message-disclosure]").click()
       const message = region.locator("[data-content-message-index]").first()
       const body = message.locator("[data-content-body]").first()
       await expect(body).toHaveCSS("overflow", "hidden")
@@ -616,11 +616,12 @@ for (const theme of ["light", "dark"]) {
     const output = page.locator('[data-conversation-io="output"]')
     const inputTree = input.locator('[data-content-tree="true"]')
     const tree = output.locator('[data-content-tree="true"]')
-    await expect(enhancement.locator("[data-content-body]")).toHaveCount(0)
+    await expect(inputTree).toHaveCount(0)
+    await expect(tree).toBeVisible()
     await expect(input.locator("[data-message-number]")).toHaveText("#9")
     await expect(output.locator("[data-message-number]")).toHaveText("#7")
     const defaultHeight = (await enhancement.boundingBox())!.height
-    expect(defaultHeight).toBeLessThan(220)
+    await expect(tree.locator('[data-json-depth="2"]')).toHaveCount(0)
     await captureRegion(
       page,
       enhancement,
@@ -633,9 +634,8 @@ for (const theme of ["light", "dark"]) {
     await input.locator("[data-message-disclosure]").click()
     await expect(output.locator("[data-message-disclosure]")).toHaveAttribute(
       "aria-expanded",
-      "false"
+      "true"
     )
-    await output.locator("[data-message-disclosure]").click()
     await expect(inputTree.locator('[data-json-depth="2"]')).toHaveCount(0)
     await expect(tree.locator('[data-json-depth="2"]')).toHaveCount(0)
     await expect(

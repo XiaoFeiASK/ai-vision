@@ -569,7 +569,26 @@ def native_inventory(*, space, user, params):
     # Reuse the bounded metrics snapshot, including canonical per-observation
     # pricing and ancestry, without hydrating every Trace's messages. The
     # provider retains its verified raw fallback for older data planes.
-    window, meta = SignozTraceProvider()._window(query, _metrics=True)
+    provider = SignozTraceProvider()
+    try:
+        window, meta = provider._window(query, _metrics=True, _pricing_inventory=bool(query.agent_uuid))
+    except TraceQueryServiceError as exc:
+        if exc.code != 3036 or not query.agent_uuid:
+            raise
+        # Older data planes budget the metrics snapshot across the product.
+        # Probe one record first. Only a complete page can supply billing data.
+        from apps.core.trace_query.signoz.pagination import query_trace_page
+        from apps.core.trace_query.types import TraceListQuery
+        page = query_trace_page(provider, TraceListQuery(space, user, {**frozen, 'page': 1, 'limit': 1}),
+                                complete_window=True)
+        if page is None:
+            raise
+        window, meta = page
+    result = {'from': frozen['from'], 'to': frozen['to'], 'complete': True, 'provider': 'signoz',
+              'scope': {'agentProduct': frozen.get('agent_product'), 'agentUuid': frozen.get('agent_uuid')},
+              'warnings': list(WARNINGS)}
+    if 'pricingInventory' in meta:
+        return {**result, **meta['pricingInventory']}
     if (meta.get('complete') is not True or meta.get('from') != frozen['from'] or meta.get('to') != frozen['to']
             or meta.get('totalItems') != len(window.traces)):
         raise TraceQueryServiceError('Inventory requires a verified complete native window; narrow the range and retry', 3035)
@@ -600,10 +619,7 @@ def native_inventory(*, space, user, params):
         usage = aggregate_usage(calls, context=observations)
         coverage = usage['costCoverage']
         models.append({'provider': provider, 'model': model, 'calls': coverage['billableCalls'], 'costCoverage': coverage})
-    return {'from': frozen['from'], 'to': frozen['to'], 'complete': True, 'provider': 'signoz',
-            'models': models, 'costCoverage': aggregate_usage(selected, context=observations)['costCoverage'],
-            'scope': {'agentProduct': frozen.get('agent_product'), 'agentUuid': frozen.get('agent_uuid')},
-            'warnings': list(WARNINGS)}
+    return {**result, 'models': models, 'costCoverage': aggregate_usage(selected, context=observations)['costCoverage']}
 
 
 class InventoryScopeNotFound(PricingError):

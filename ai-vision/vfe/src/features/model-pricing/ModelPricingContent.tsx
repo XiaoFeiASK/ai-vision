@@ -29,6 +29,7 @@ import {
   deletePricingRule,
   getModelPricing,
   getPricingInventory,
+  inventoryRetry,
   syncPricingCatalog,
 } from "./api"
 import { CostSummary } from "./CostSummary"
@@ -106,7 +107,7 @@ export default function ModelPricingContent({ spaceId }: { spaceId: string }) {
     queryKey: [PRICING_INVENTORY_QUERY, spaceId, window],
     queryFn: ({ signal }) => getPricingInventory(spaceId, window, signal),
     enabled: inventoryEnabled,
-    retry: false,
+    ...inventoryRetry,
   })
   const refetchInventory = inventory.refetch
   const previousCriteria = useRef(criteria)

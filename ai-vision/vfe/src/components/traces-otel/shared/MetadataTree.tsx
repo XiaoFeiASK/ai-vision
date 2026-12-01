@@ -1073,7 +1073,10 @@ export function IOSection({
   }
 
   return (
-    <div data-testid={`trace-io-${variant}`}>
+    <div
+      className={isOutput ? "trace-output" : undefined}
+      data-testid={`trace-io-${variant}`}
+    >
       <div className="mb-1 flex items-center gap-2">
         <h4 className="text-sm font-medium text-foreground">{title}</h4>
         {preserveValue &&

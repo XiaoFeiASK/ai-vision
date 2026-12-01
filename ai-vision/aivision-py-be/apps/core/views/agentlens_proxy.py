@@ -1575,6 +1575,7 @@ class DiagnoseDatasetDefaultSpecView(APIView):
 
 class DiagnoseJobListView(QuickGuardedAPIView):
     quick_mutation_permission = DIAGNOSIS_JOB_MANAGE
+    include_trace_job_labels = True
 
     def get(self, request, space_id):
         space, err = _check_space(request, space_id)

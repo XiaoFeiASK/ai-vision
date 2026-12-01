@@ -3,6 +3,10 @@ name: Agent framework E2E
 on:
   workflow_call:
     inputs:
+      sdk_candidate_images:
+        description: Verified deployment images for the Daily SDK matrix
+        type: string
+        default: ''
       public_platform_images:
         description: Pinned public candidate images from the current release attempt
         type: string
@@ -659,7 +663,7 @@ jobs:
       AIVISION_E2E_PLATFORM_IMAGES_JSON: ${{ inputs.public_platform_images || vars.AIVISION_E2E_PLATFORM_IMAGES_JSON }}
     steps:
       - name: Require pinned platform fixtures
-        if: env.AIVISION_E2E_PLATFORM_IMAGES_JSON == ''
+        if: inputs.sdk_candidate_images == '' && env.AIVISION_E2E_PLATFORM_IMAGES_JSON == ''
         run: |
           echo '::error::Supply pinned candidate images or configure AIVISION_E2E_PLATFORM_IMAGES_JSON.'
           exit 1
@@ -708,9 +712,11 @@ jobs:
       - name: Deploy candidate platform and verify actual ingestion and reads
         env:
           SDK_COVERAGE: ${{ inputs.sdk_coverage }}
+          CANDIDATE_IMAGES: ${{ inputs.sdk_candidate_images }}
         run: >-
           python ai-vision/agent-plugins/tests/framework_e2e/docker_platform.py
           --repo . --out artifacts/docker-platform --sdk-coverage "$SDK_COVERAGE"
+          --candidate-images "$CANDIDATE_IMAGES"
       - name: Preserve sanitized deployment and acceptance evidence
         if: always()
         uses: actions/upload-artifact@v4

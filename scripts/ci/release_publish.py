@@ -16,6 +16,7 @@ import windows_release_cli
 
 from product_registry import (
     PUBLIC_REPOSITORY,
+    UPSTREAM_SIGNOZ,
     product_image_repositories,
     require_product_repository,
     validate_data_backend_mirror,
@@ -29,6 +30,7 @@ from release_plan import (
     require_digest,
     require_draft_notes,
     require_release_environment,
+    workflow_date,
 )
 
 
@@ -444,8 +446,17 @@ def require_newer_daily(existing, plan, repository, *, rolling_source_sha=None):
     return tag, manifest["source_sha"]
 
 
+def require_daily_dependency(plan, image, repository):
+    # Recovery can run after develop advances. Read the lock at the frozen source.
+    path = f"repos/{repository}/contents/deploy/config/release-dependencies.json?ref={plan['source_sha']}"
+    lock = json.loads(run("gh", "api", "-H", "Accept: application/vnd.github.raw+json", path))
+    if (lock["product_version"] != plan["product_version"].split("-", 1)[0]
+            or lock["signoz"]["image"] != f"{UPSTREAM_SIGNOZ}@{image.split('@')[1]}"):
+        raise ValueError("Daily candidate differs from the reviewed SigNoz lock at its source commit")
+
+
 def check_scheduled_daily():
-    """Skip only a scheduled develop candidate already published in full."""
+    """Check whether the published Daily covers this commit or snapshot day."""
     if os.environ.get("GITHUB_EVENT_NAME") != "schedule" or os.environ.get("GITHUB_REF") != "refs/heads/develop":
         raise ValueError("Scheduled Daily provenance requires a schedule event on develop")
     source_sha = os.environ.get("GITHUB_SHA", "")
@@ -459,15 +470,18 @@ def check_scheduled_daily():
         raise ValueError("Scheduled Daily requires develop to be the public repository's default branch")
 
     existing = api(f"{endpoint}/releases/tags/daily", missing=True)
-    unchanged = False
+    skip_candidate = False
     if existing is None:
         if api(f"{endpoint}/git/ref/tags/daily", missing=True) is not None:
             raise ValueError("Daily tag has no published rolling Release provenance")
         print("No rolling Daily Release or tag exists. Continuing with the scheduled candidate.")
     else:
         tag, manifest = read_published_daily(existing, repository)
-        unchanged = manifest["source_sha"] == source_sha
-        if unchanged:
+        run_info = api(f"{endpoint}/actions/runs/{os.environ['GITHUB_RUN_ID']}")
+        snapshot = workflow_date(run_info["created_at"])
+        published_snapshot = daily_version_order(manifest["product_version"])[3]
+        skip_candidate = manifest["source_sha"] == source_sha or published_snapshot >= int(snapshot)
+        if skip_candidate:
             repositories = product_image_repositories(repository)
             images = manifest.get("images")
             if not isinstance(images, dict) or set(images) != set(repositories):
@@ -477,12 +491,12 @@ def check_scheduled_daily():
             # when two publications use the same source commit.
             for name, package in repositories.items():
                 public_registry.verify_public_tag(f"{package}:daily", images[name])
-            print(f"{tag} already publishes {source_sha}. Skipping the scheduled candidate.")
+            print(f"Skipping scheduled {snapshot} at {source_sha}: {tag} publishes {manifest['source_sha']}.")
         else:
             print(f"Scheduled event commit {source_sha} differs from {tag}. Continuing with the candidate.")
 
     with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
-        output.write(f"unchanged={json.dumps(unchanged)}\n")
+        output.write(f"skip_candidate={json.dumps(skip_candidate)}\n")
 
 
 def require_known_dev_assets(directory, repository, existing):
@@ -890,6 +904,8 @@ def main():
     if (not isinstance(live_repository, dict) or live_repository.get("full_name") != repository
             or live_repository.get("visibility") != "public"):
         raise ValueError("public publication requires the official repository to be public")
+    if plan["alias"] == "daily":
+        require_daily_dependency(plan, images["signoz-ob"], repository)
     public_registry.verify_public_images(images)
     if args.formal_journal:
         if (not stable or formal_release_channel(plan["product_version"]) != plan["channel"]

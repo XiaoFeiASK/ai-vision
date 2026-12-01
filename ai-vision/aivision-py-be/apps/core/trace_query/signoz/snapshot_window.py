@@ -53,7 +53,8 @@ def needs_raw_observations(params):
         for item in filters)
 
 
-def query_snapshot_window(provider, query, *, raw=False, physical_user=None, include_metrics=False, _prices=None):
+def query_snapshot_window(provider, query, *, raw=False, physical_user=None, include_metrics=False, _prices=None,
+                          pricing_inventory=False):
     raw = raw or include_metrics and metrics_need_content(query.query_params)
     compact = include_metrics and not raw
     client, config = provider._context(query)
@@ -70,31 +71,51 @@ def query_snapshot_window(provider, query, *, raw=False, physical_user=None, inc
         wire["user"] = physical_user
     wire.update(agent_uuid=query.agent_uuid or "", projection_context=projection_context(prices), raw="true" if raw else "false")
     read = lambda: _read_snapshot(provider, query, client, wire, raw=raw, compact=compact,
-                                  physical_user=physical_user, include_metrics=include_metrics, prices=prices)
+                                  physical_user=physical_user, include_metrics=include_metrics, prices=prices,
+                                  pricing_inventory=pricing_inventory)
     if compact:
         from .snapshot_inflight import read_once, scope_key
         # Each HTTP consumer retains and processes the shared snapshot. Admit
         # followers too, even when only the owner performs a storage read.
         admit_query()
-        return read_once(scope_key(client, wire), read)
+        key = scope_key(client, wire)
+        return read_once(('pricing-inventory', pricing_inventory, key) if pricing_inventory else key, read)
     return read()
 
 
-def _read_snapshot(provider, query, client, wire, *, raw, compact, physical_user, include_metrics, prices):
+def _read_snapshot(provider, query, client, wire, *, raw, compact, physical_user, include_metrics, prices,
+                   pricing_inventory=False):
+    def raw_snapshot():
+        return query_snapshot_window(provider, query, raw=True, physical_user=physical_user,
+                                     include_metrics=include_metrics, _prices=prices, pricing_inventory=pricing_inventory)
+
     try:
-        payload = client.get(PATH + ('/metrics-window' if compact else '/window'), params=wire)
+        options = {'pricing_inventory': pricing_inventory} if pricing_inventory else {}
+        payload = client.get(PATH + ('/metrics-window' if compact else '/window'), params=wire, **options)
     except TraceQueryServiceError as exc:
         if exc.code == 3019:
             if compact:
-                return query_snapshot_window(provider, query, raw=True, physical_user=physical_user, include_metrics=True, _prices=prices)
+                return raw_snapshot()
             return None
         raise
     if payload.get("supported") is False:
         if not isinstance(payload.get("reason"), str) or not payload["reason"]:
             invalid("unsupported response needs a reason")
         if compact:
-            return query_snapshot_window(provider, query, raw=True, physical_user=physical_user, include_metrics=True, _prices=prices)
+            return raw_snapshot()
         return None
+    if compact and pricing_inventory is True:
+        from ..pricing_inventory import CONTRACT as PRICING_CONTRACT, MIXED_CONTRACT, decode_pricing_inventory, read_mixed_pricing
+        if payload.get('contract') == MIXED_CONTRACT:
+            result = read_mixed_pricing(payload, wire, query, provider, prices)
+            if result is None:
+                # A residual amount exceeds the exact-integer contract. Let the
+                # original calculator see every individual call in one snapshot.
+                return query_snapshot_window(provider, query, physical_user=physical_user,
+                                             include_metrics=True, _prices=prices, pricing_inventory='observations')
+            return None, {'pricingInventory': result}
+        if payload.get('contract') == PRICING_CONTRACT:
+            return None, {'pricingInventory': decode_pricing_inventory(payload, wire)}
     meta, rows, details = payload.get("meta"), payload.get("rows"), payload.get("raw")
     if (payload.get("supported") is not True or payload.get("complete") is not True
             or payload.get("contract") != (METRICS_CONTRACT if compact else CONTRACT) or not isinstance(meta, dict)
@@ -196,13 +217,12 @@ def _read_snapshot(provider, query, client, wire, *, raw, compact, physical_user
                       'attributes.gen_ai.tool.call.arguments', 'attributes.gen_ai.tool.call.result'}
     if (not compact and not raw and any(row.get('_contentComplete') is False for row in rows)
             and (not fields or content_fields.intersection(fields) or metrics_need_content(query.query_params))):
-        return query_snapshot_window(provider, query, raw=True, physical_user=physical_user,
-                                     include_metrics=include_metrics, _prices=prices)
+        return raw_snapshot()
     if include_metrics and any(not isinstance(row.get('_metrics'), dict)
                                or row['_metrics'].get('version') != 'native-trace-metrics-v1' for row in rows):
         # Older summaries can still serve lists. Metrics require complete facts;
         # use one bounded raw snapshot while the managed projector upgrades them.
-        return query_snapshot_window(provider, query, raw=True, physical_user=physical_user, include_metrics=True, _prices=prices)
+        return raw_snapshot()
     try:
         window = NativeTraceWindow.from_summary_rows(rows, include_previews=not compact, include_metrics=include_metrics)
         window.operation_previews = {row['trace_id']: row['_operation_previews'] for row in rows

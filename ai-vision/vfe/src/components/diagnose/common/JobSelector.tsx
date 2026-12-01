@@ -1,4 +1,4 @@
-import { useEffect } from "react"
+import { useEffect, useId } from "react"
 import { useTranslation } from "react-i18next"
 import { Loader2 } from "lucide-react"
 import { useQuery } from "@tanstack/react-query"
@@ -17,6 +17,7 @@ import { useUser } from "@/contexts/UserContext"
 import { cn } from "@/lib/utils"
 
 import { listJobs } from "../diagnoseApi"
+import type { JobDTO } from "../types"
 
 function storageKey(spaceId: string, agentUuid: string): string {
   return `ai-vision:diagnose:last-job:${spaceId}:${agentUuid}`
@@ -66,7 +67,8 @@ export function JobSelector({
   fullWidth?: boolean
   preserveAnchoredValue?: boolean
 }) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const triggerLabelId = useId()
   const { user } = useUser()
   const { data, isLoading, isError } = useQuery({
     queryKey: [
@@ -109,6 +111,58 @@ export function JobSelector({
     onChange(jobUuid)
   }
 
+  const fallbackName = t("diagnose.jobSelector.traceDiagnosis")
+  const getName = (job: JobDTO) =>
+    job.trace_run
+      ? job.trace_run.check_name || fallbackName
+      : job.name || job.uuid
+  const names = new Map<string, number>()
+  for (const job of jobs) {
+    const name = getName(job)
+    names.set(name, (names.get(name) ?? 0) + 1)
+  }
+  const timeFormat = new Intl.DateTimeFormat(
+    i18n?.resolvedLanguage ?? i18n?.language,
+    {
+      month: "short",
+      day: "numeric",
+      hour: "numeric",
+      minute: "2-digit",
+      second: "2-digit",
+    }
+  )
+  const getLabel = (job: JobDTO) => {
+    const name = getName(job)
+    if (!job.trace_run) return { name }
+    const { check_name, started_at } = job.trace_run
+    const time = started_at ? Date.parse(started_at) : NaN
+    return {
+      name,
+      startedAt:
+        (!check_name || (names.get(name) ?? 0) > 1) && Number.isFinite(time)
+          ? timeFormat.format(time)
+          : undefined,
+    }
+  }
+  const renderJob = (job: JobDTO) => {
+    const { name, startedAt } = getLabel(job)
+    return (
+      <SelectItem key={job.uuid} value={job.uuid} className="[&>[id]]:min-w-0">
+        <span className="grid min-w-0">
+          <span className="truncate" title={name}>
+            {name}
+          </span>
+          {startedAt && (
+            <span className="text-xs font-normal text-muted-foreground">
+              {startedAt}
+            </span>
+          )}
+        </span>
+      </SelectItem>
+    )
+  }
+  const selected = jobs.find((job) => job.uuid === resolvedValue)
+  const label = selected && getLabel(selected)
   const statusGroups = [
     {
       status: "enabled" as const,
@@ -133,13 +187,30 @@ export function JobSelector({
           onValueChange={selectJob}
         >
           <SelectTrigger
+            aria-labelledby={triggerLabelId}
             className={cn(
               "h-8 max-w-full text-xs font-normal",
               fullWidth ? "w-full" : "w-[200px]"
             )}
           >
-            <span className="truncate">
-              {t("diagnose.jobSelector.label")}：<SelectValue />
+            <span
+              id={triggerLabelId}
+              className="truncate"
+              title={
+                label?.startedAt
+                  ? `${label.name} · ${label.startedAt}`
+                  : label?.name
+              }
+            >
+              {t("diagnose.jobSelector.label")}：
+              <SelectValue>
+                {label?.name}
+                {label?.startedAt && (
+                  <span className="text-muted-foreground">
+                    {` · ${label.startedAt}`}
+                  </span>
+                )}
+              </SelectValue>
             </span>
           </SelectTrigger>
           <SelectContent
@@ -153,18 +224,10 @@ export function JobSelector({
                   <SelectGroup key={group.status}>
                     {groupIndex > 0 ? <SelectSeparator /> : null}
                     <SelectLabel>{group.label}</SelectLabel>
-                    {group.items.map((job) => (
-                      <SelectItem key={job.uuid} value={job.uuid}>
-                        {job.name || job.uuid}
-                      </SelectItem>
-                    ))}
+                    {group.items.map(renderJob)}
                   </SelectGroup>
                 ))
-              : jobs.map((job) => (
-                  <SelectItem key={job.uuid} value={job.uuid}>
-                    {job.name || job.uuid}
-                  </SelectItem>
-                ))}
+              : jobs.map(renderJob)}
           </SelectContent>
         </Select>
       )}

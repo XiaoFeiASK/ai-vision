@@ -3,14 +3,25 @@ import {
   readTraceMediaText,
   TRACE_HTML_PREVIEW_MAX_BYTES,
 } from "./traceMediaText"
-import { lazy, Suspense, useContext, useEffect, useRef, useState } from "react"
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+} from "react"
 import { useTranslation } from "react-i18next"
 import {
   AudioLines,
   ExternalLink,
   FileText,
+  FileCode2,
+  FileJson,
+  FileWarning,
   Film,
-  Image as ImageIcon,
+  LoaderCircle,
   Maximize2,
   X,
   type LucideIcon,
@@ -28,6 +39,8 @@ import {
   type TraceMediaPart,
 } from "./traceMediaProjection"
 
+import { TraceImageCard } from "./TraceImageCard"
+import { tracePreviewFileName } from "./tracePreviewFileName"
 import { TraceEnhancedVisibility } from "./traceEnhancedVisibility"
 import { TraceDocumentPreviews } from "./TraceDocumentPreviews"
 import { TraceFencedText } from "./TraceCodeSnippet"
@@ -39,11 +52,10 @@ const PdfPreview = lazy(() => import("./TracePdfPreview"))
 const HtmlPreview = lazy(() => import("./TraceHtmlPreview"))
 type MediaPart = Extract<TraceMediaPart, { kind: "media" }>
 const mediaIcons: Record<string, LucideIcon> = {
-  image: ImageIcon,
   audio: AudioLines,
   video: Film,
   pdf: FileText,
-  html: FileText,
+  html: FileCode2,
   text: FileText,
 }
 
@@ -84,15 +96,17 @@ function RenderText({
       </>
     )
   return (
-    <PrivacyMarkdown
-      remarkPlugins={[remarkGfm]}
-      components={{
-        img: () => null,
-        a: ({ children }) => <span>{children}</span>,
-      }}
-    >
-      {value}
-    </PrivacyMarkdown>
+    <div className="prose prose-sm dark:prose-invert max-w-none">
+      <PrivacyMarkdown
+        remarkPlugins={[remarkGfm]}
+        components={{
+          img: () => null,
+          a: ({ children }) => <span>{children}</span>,
+        }}
+      >
+        {value}
+      </PrivacyMarkdown>
+    </div>
   )
 }
 
@@ -109,11 +123,22 @@ function Media({
   const mime = part.mime.toLowerCase()
   const html = mime === "text/html"
   const kind = traceMediaKind(part.mime)
-  const Icon = mediaIcons[kind]
-  const gallery = collection && kind === "image"
-  const fileName = /^https?:\/\//i.test(part.source)
-    ? part.source.split(/[?#]/)[0].split("/").at(-1)
-    : undefined
+  const Icon = mime === "application/json" ? FileJson : mediaIcons[kind]
+  const format =
+    mime === "text/markdown"
+      ? "Markdown"
+      : mime === "application/json"
+        ? "JSON"
+        : t(`traceMedia.type.${kind}`)
+  const fileName = part.fileName ?? tracePreviewFileName(part.source)
+  const name = fileName ?? label ?? format
+  const [attempt, setAttempt] = useState(0)
+  const [assetReady, setAssetReady] = useState(false)
+  const [pdfPage, setPdfPage] = useState(1)
+  const playbackTime = useRef(0)
+  const player = useRef<HTMLMediaElement | null>(null)
+  const primaryAction = useRef<HTMLButtonElement>(null)
+  const opener = useRef<HTMLElement | null>(null)
   const effectiveSource = part.source
   const [loadedSource, setLoadedSource] = useState<string | null>(null)
   const [open, setOpen] = useState(false)
@@ -127,13 +152,20 @@ function Media({
     left: number
     top: number
   } | null>(null)
+  const changeOpen = useCallback(
+    (next: boolean) => {
+      if (player.current) playbackTime.current = player.current.currentTime
+      setOpen(next)
+    },
+    [setOpen]
+  )
   useEffect(() => {
     if (!open) return
-    const close = () => setOpen(false)
+    const close = () => changeOpen(false)
     document.addEventListener("trace-media-close-preview", close)
     return () =>
       document.removeEventListener("trace-media-close-preview", close)
-  }, [open])
+  }, [open, changeOpen])
   const loaded = loadedSource === effectiveSource
   const [attachmentBlob, setAttachmentBlob] = useState<string | null>(null)
   useEffect(() => {
@@ -167,7 +199,7 @@ function Media({
       if (objectUrl) URL.revokeObjectURL(objectUrl)
       setAttachmentBlob(null)
     }
-  }, [loaded, effectiveSource, part.mime])
+  }, [loaded, effectiveSource, part.mime, attempt])
   const mediaSource = effectiveSource.startsWith("aivision-attachment:")
     ? attachmentBlob
     : effectiveSource
@@ -195,7 +227,7 @@ function Media({
         if (!controller.signal.aborted) setError(true)
       })
     return () => controller.abort()
-  }, [loaded, text, mediaSource, html])
+  }, [loaded, text, mediaSource, html, attempt])
   let decoded = remoteText ?? ""
   let decodeError = false
   if (loaded && text && effectiveSource.startsWith("data:")) {
@@ -209,225 +241,222 @@ function Media({
       decodeError = true
     }
   }
+  const failed = error || decodeError
+  const ready =
+    !!mediaSource &&
+    (text
+      ? remoteText !== null || effectiveSource.startsWith("data:")
+      : assetReady)
+  const pending = loaded && !failed && !ready
+  const originalHref =
+    !html && (/^https?:\/\//i.test(effectiveSource) || (loaded && !text))
+      ? mediaSource
+      : null
+  function load() {
+    setError(false)
+    setRemoteText(null)
+    setAssetReady(false)
+    setPdfPage(1)
+    playbackTime.current = 0
+    setLoadedSource(effectiveSource)
+    setAttempt((value) => value + 1)
+  }
+  function hide() {
+    setOpen(false)
+    setLoadedSource(null)
+    setError(false)
+    primaryAction.current?.focus({ preventScroll: true })
+  }
+  function enlarge() {
+    opener.current =
+      document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null
+    setZoom(1)
+    setPosition({ x: 0, y: 0 })
+    changeOpen(true)
+  }
+  function attachmentContent(expanded: boolean) {
+    if (!mediaSource || failed) return null
+    if (kind === "video" || kind === "audio") {
+      const Player = kind
+      return (
+        <Player
+          controls
+          preload="metadata"
+          aria-label={name}
+          ref={(element) => {
+            player.current = element
+          }}
+          src={mediaSource}
+          className={cn(
+            "block w-full",
+            kind === "video" &&
+              "aspect-video rounded-md bg-muted object-contain",
+            kind === "video" && (expanded ? "max-h-[70vh]" : "max-h-80"),
+            !expanded && "max-w-xl"
+          )}
+          onLoadedMetadata={(event) => {
+            if (playbackTime.current)
+              event.currentTarget.currentTime = playbackTime.current
+            setAssetReady(true)
+          }}
+          onError={() => setError(true)}
+        />
+      )
+    }
+    if (kind === "pdf")
+      return (
+        <Suspense fallback={null}>
+          <PdfPreview
+            source={mediaSource}
+            page={pdfPage}
+            onPageChange={setPdfPage}
+            onReady={() => setAssetReady(true)}
+            onError={() => setError(true)}
+          />
+        </Suspense>
+      )
+    if (text && ready)
+      return <RenderText value={decoded} mime={mime} expanded={expanded} />
+    return null
+  }
+  const actionLabel = failed
+    ? t("common.retry")
+    : pending
+      ? t("common.loading")
+      : loaded
+        ? t("traceMedia.preview")
+        : t("spanContent.loadMedia")
+  const auxiliary =
+    "inline-flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
   return (
-    <div
-      className={cn(
-        "min-w-0 rounded-md border p-2 text-sm",
-        gallery && "relative flex flex-col",
-        gallery && !error && !decodeError && "aspect-square overflow-hidden"
-      )}
-      data-trace-media
-      data-trace-media-entry
-      role={label ? "group" : undefined}
-      aria-label={label}
-    >
-      <div
-        className={cn(
-          "flex flex-wrap items-center gap-1",
-          gallery && !loaded && "min-h-0 flex-1",
-          gallery && loaded && "shrink-0 justify-end"
-        )}
-      >
-        {!collection ? (
-          <span className="mr-1 font-medium">
-            {t(`traceMedia.type.${kind}`)}
-          </span>
-        ) : (
-          !gallery && (
+    <>
+      {kind === "image" ? (
+        <TraceImageCard
+          name={name}
+          groupLabel={label}
+          source={mediaSource}
+          originalHref={originalHref}
+          collection={collection}
+          loaded={loaded}
+          error={failed}
+          onLoad={load}
+          onHide={hide}
+          onError={() => setError(true)}
+          onEnlarge={enlarge}
+        />
+      ) : (
+        <div
+          data-trace-media
+          data-trace-media-entry
+          role="group"
+          aria-label={label ?? name}
+          className="min-w-0 overflow-hidden rounded-lg border bg-card text-sm"
+        >
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-2.5 py-1.5">
             <Icon
-              aria-hidden="true"
-              className="mr-1 size-4 text-muted-foreground"
+              aria-hidden
+              className="size-4 shrink-0 text-sky-700 dark:text-sky-300"
             />
-          )
-        )}
-        {collection && !gallery && fileName && (
-          <span className="min-w-0 flex-1 truncate" title={fileName}>
-            {fileName}
-          </span>
-        )}
-        {!loaded && (
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            className={cn(
-              "h-7 px-2 text-xs",
-              gallery && "h-full w-full flex-col gap-2 whitespace-normal"
-            )}
-            aria-label={t("spanContent.loadMedia")}
-            onClick={() => {
-              setError(false)
-              setRemoteText(null)
-              setLoadedSource(effectiveSource)
-            }}
-          >
-            {gallery && (
-              <Icon
-                aria-hidden="true"
-                className="size-6 text-muted-foreground"
-              />
-            )}
-            {t(collection ? "traceMedia.load" : "spanContent.loadMedia")}
-          </Button>
-        )}
-        {loaded && (
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            className={collection ? "size-7 p-0" : "h-7 px-2 text-xs"}
-            aria-label={t("traceMedia.close")}
-            title={t("traceMedia.close")}
-            onClick={() => {
-              setOpen(false)
-              setLoadedSource(null)
-            }}
-          >
-            {collection ? (
-              <X aria-hidden="true" className="size-4" />
-            ) : (
-              t("traceMedia.close")
-            )}
-          </Button>
-        )}
-        {loaded &&
-          mediaSource &&
-          !gallery &&
-          (!html ||
-            (!error &&
-              !decodeError &&
-              (remoteText !== null ||
-                effectiveSource.startsWith("data:")))) && (
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              className={collection ? "size-7 p-0" : "h-7 px-2 text-xs"}
-              aria-label={t("traceMedia.preview")}
-              title={t("traceMedia.preview")}
-              onClick={() => {
-                setZoom(1)
-                setPosition({ x: 0, y: 0 })
-                setOpen(true)
-              }}
-            >
-              {collection ? (
-                <Maximize2 aria-hidden="true" className="size-4" />
-              ) : (
-                t("traceMedia.preview")
+            <div className="min-w-12 flex-1">
+              <div className="truncate font-medium" title={name}>
+                {name}
+              </div>
+              {name !== format && (
+                <div className="text-xs text-muted-foreground">{format}</div>
               )}
-            </Button>
-          )}
-        {!html &&
-          (/^https?:\/\//i.test(part.source) ||
-            (loaded && !text && mediaSource)) && (
-            <a
-              href={mediaSource ?? undefined}
-              target="_blank"
-              rel="noopener noreferrer"
-              download={
-                part.source.startsWith("data:") ? "attachment" : undefined
-              }
-              className={cn(
-                "rounded-md text-xs text-primary focus-visible:outline-2 focus-visible:outline-ring",
-                gallery && !loaded && "absolute top-1 right-1",
-                collection
-                  ? "inline-flex size-7 items-center justify-center hover:bg-accent"
-                  : "px-2 py-1 hover:underline"
+            </div>
+            <div className="ml-auto flex max-w-full items-center gap-0.5">
+              <Button
+                ref={primaryAction}
+                type="button"
+                variant="ghost"
+                size="sm"
+                aria-label={actionLabel}
+                aria-disabled={pending || undefined}
+                aria-busy={pending || undefined}
+                className="trace-preview-action h-8 px-2 text-xs"
+                onClick={() => {
+                  if (failed || !loaded) load()
+                  else if (ready) enlarge()
+                }}
+              >
+                {pending ? (
+                  <LoaderCircle
+                    aria-hidden
+                    className="size-3.5 motion-safe:animate-spin"
+                  />
+                ) : (
+                  loaded &&
+                  !failed && <Maximize2 aria-hidden className="size-3.5" />
+                )}
+                <span role={pending ? "status" : undefined}>{actionLabel}</span>
+              </Button>
+              {loaded && (
+                <button
+                  type="button"
+                  className={auxiliary}
+                  aria-label={t("traceMedia.close")}
+                  title={t("traceMedia.close")}
+                  onClick={hide}
+                >
+                  <X aria-hidden className="size-3.5" />
+                </button>
               )}
-              aria-label={t("traceMedia.open")}
-              title={
-                /^https?:\/\//i.test(part.source) ? part.source : undefined
-              }
-            >
-              {collection ? (
-                <ExternalLink aria-hidden="true" className="size-4" />
-              ) : (
-                t("traceMedia.open")
+              {originalHref && (
+                <a
+                  href={originalHref}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  download={
+                    originalHref.startsWith("data:") ? "attachment" : undefined
+                  }
+                  className={auxiliary}
+                  aria-label={t("traceMedia.open")}
+                  title={t("traceMedia.open")}
+                >
+                  <ExternalLink aria-hidden className="size-3.5" />
+                </a>
               )}
-              {!collection && /^https?:\/\//i.test(part.source) && (
-                <span className="ml-1 inline-block max-w-40 truncate align-bottom">
-                  {fileName}
-                </span>
-              )}
-            </a>
-          )}
-      </div>
-      {loaded && !error && !mediaSource && <span>{t("common.loading")}</span>}
-      {loaded &&
-        (!open || kind === "image") &&
-        !error &&
-        mediaSource &&
-        (part.mime.startsWith("image/") ? (
-          <button
-            type="button"
-            onClick={() => setOpen(true)}
-            className={cn(
-              "rounded-md focus-visible:outline-2 focus-visible:outline-ring",
-              gallery && "flex min-h-0 flex-1 items-center justify-center"
-            )}
-            aria-label={t("traceMedia.enlarge")}
-          >
-            <img
-              src={mediaSource}
-              alt={t("traceMedia.image")}
-              onError={() => setError(true)}
-              className={
-                gallery
-                  ? "h-full w-full object-contain"
-                  : "mt-2 max-h-48 max-w-full rounded-md"
-              }
-            />
-          </button>
-        ) : part.mime.startsWith("audio/") ? (
-          <audio
-            className="mt-2 w-full max-w-md"
-            controls
-            preload="metadata"
-            src={mediaSource}
-            onError={() => setError(true)}
-          />
-        ) : part.mime.startsWith("video/") ? (
-          <video
-            className="mt-2 aspect-video max-h-96 w-full max-w-md rounded bg-muted object-contain"
-            controls
-            preload="metadata"
-            src={mediaSource}
-            onError={() => setError(true)}
-          />
-        ) : part.mime === "application/pdf" ? (
-          <Suspense fallback={<span>{t("common.loading")}</span>}>
-            <PdfPreview source={mediaSource} onError={() => setError(true)} />
-          </Suspense>
-        ) : text &&
-          !decodeError &&
-          (remoteText !== null || part.source.startsWith("data:")) ? (
-          <div className="mt-2 max-h-64 overflow-auto">
-            <RenderText value={decoded} mime={mime} />
+            </div>
           </div>
-        ) : text && !decodeError ? (
-          <span>{t("common.loading")}</span>
-        ) : (
-          <p role="alert">{t("traceMedia.error")}</p>
-        ))}
-      {(error || decodeError) && <p role="alert">{t("traceMedia.error")}</p>}
-      <Dialog open={open && loaded} onOpenChange={setOpen}>
+          {failed ? (
+            <p role="alert" className="border-t px-3 py-2 text-xs">
+              {t("traceMedia.error")}
+            </p>
+          ) : (
+            loaded &&
+            !open &&
+            mediaSource &&
+            (!text || ready) && (
+              <div className="max-h-80 min-w-0 overflow-auto border-t p-2 [overflow-wrap:anywhere]">
+                {attachmentContent(false)}
+              </div>
+            )
+          )}
+        </div>
+      )}
+      <Dialog open={open && loaded} onOpenChange={changeOpen}>
         <DialogContent
           data-trace-media-dialog
           size="workspace"
-          onOpenAutoFocus={
-            html
-              ? (event) => {
-                  if (!dialogTitle.current) return
-                  // Start in the host dialog so Escape is available immediately.
-                  event.preventDefault()
-                  dialogTitle.current.focus({ preventScroll: true })
-                }
-              : undefined
-          }
+          onOpenAutoFocus={(event) => {
+            event.preventDefault()
+            dialogTitle.current?.focus({ preventScroll: true })
+          }}
+          onCloseAutoFocus={(event) => {
+            if (!opener.current?.isConnected) return
+            event.preventDefault()
+            opener.current.focus({ preventScroll: true })
+          }}
         >
-          <DialogTitle ref={dialogTitle} tabIndex={html ? -1 : undefined}>
-            {label ?? t(`traceMedia.type.${kind}`)}
+          <DialogTitle
+            ref={dialogTitle}
+            tabIndex={-1}
+            className="min-w-0 pr-8 [overflow-wrap:anywhere]"
+          >
+            {name}
           </DialogTitle>
           {mediaSource && part.mime.startsWith("image/") ? (
             <>
@@ -505,7 +534,7 @@ function Media({
               >
                 <img
                   src={mediaSource}
-                  alt={t("traceMedia.image")}
+                  alt={name}
                   draggable={false}
                   className="max-h-full max-w-full object-contain"
                   style={{
@@ -514,26 +543,16 @@ function Media({
                 />
               </div>
             </>
-          ) : mediaSource && part.mime.startsWith("audio/") ? (
-            <audio className="w-full" controls src={mediaSource} />
-          ) : mediaSource && part.mime.startsWith("video/") ? (
-            <video
-              controls
-              className="aspect-video max-h-[70vh] w-full object-contain"
-              src={mediaSource}
-            />
-          ) : mediaSource && part.mime === "application/pdf" ? (
-            <Suspense fallback={<span>{t("common.loading")}</span>}>
-              <PdfPreview source={mediaSource} onError={() => setError(true)} />
-            </Suspense>
-          ) : text ? (
-            <div className="max-h-[70vh] overflow-auto">
-              <RenderText value={decoded} mime={mime} expanded />
+          ) : failed ? (
+            <p role="alert">{t("traceMedia.error")}</p>
+          ) : (
+            <div className="max-h-[70vh] min-w-0 overflow-auto [overflow-wrap:anywhere]">
+              {attachmentContent(true)}
             </div>
-          ) : null}
+          )}
         </DialogContent>
       </Dialog>
-    </div>
+    </>
   )
 }
 
@@ -625,7 +644,13 @@ export function TraceMediaPartsContent({ parts }: { parts: TraceMediaPart[] }) {
             )}
           />
         ) : part.kind === "invalid" ? (
-          <p key={index} role="alert" data-trace-media-entry>
+          <p
+            key={index}
+            role="alert"
+            data-trace-media-entry
+            className="flex items-start gap-2 rounded-md border border-dashed px-3 py-2 text-sm text-muted-foreground"
+          >
+            <FileWarning aria-hidden className="mt-0.5 size-4 shrink-0" />
             {t(`traceMedia.${part.reason}`)}
           </p>
         ) : (

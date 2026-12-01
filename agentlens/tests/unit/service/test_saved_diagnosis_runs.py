@@ -1,13 +1,14 @@
 """Saved checks use exact selections without copying their private configuration into receipts."""
 
 import json
+from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 
 from agentlens.domain import execution_policy
-from agentlens.domain.enums import ModelConnectionStatus
+from agentlens.domain.enums import ModelConnectionStatus, TaskStatus
 from agentlens.domain.errors import Conflict, Validation
 from agentlens.service import quick_runs as service
 from agentlens.service.execution_snapshot import (
@@ -280,7 +281,25 @@ def test_legacy_retest_cannot_export_saved_specialist_snapshot(monkeypatch):
     assert "private-fixture" not in str(error.value)
 
 
-def test_saved_task_context_exposes_safe_identity_without_retest_or_private_policy(monkeypatch):
+@pytest.mark.parametrize(
+    ("status", "has_start", "expected_start"),
+    [
+        (TaskStatus.SUCCEEDED, True, True),
+        (TaskStatus.RUNNING, True, True),
+        (TaskStatus.PENDING, True, False),  # a previous attempt may have started
+        (TaskStatus.DISPATCHED, False, False),
+        (TaskStatus.CANCELED, False, False),
+    ],
+)
+def test_saved_task_context_exposes_safe_identity_and_actual_start(
+    monkeypatch, status, has_start, expected_start
+):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from agentlens.web.deps import get_session
+    from agentlens.web.routes.quick_runs import router
+
     row = specialist()
     job, dataset = task_inputs(row)
     dataset.spec["runtime_type"] = "langchain"
@@ -290,18 +309,35 @@ def test_saved_task_context_exposes_safe_identity_without_retest_or_private_poli
         [row],
         execution_policy=execution_policy.bounded_diagnosis_execution_policy(["trace-a"]),
     )
+    original_name = row.name
+    row.name = "Renamed after the run"
+    started_at = datetime(2026, 12, 1, 14, 32, 8)
     monkeypatch.setattr(
         service,
         "TaskTable",
         lambda _: SimpleNamespace(
             get_by_uuid=lambda _: SimpleNamespace(
-                uuid="task", job_uuid=job.uuid, execution_snapshot=frozen
+                uuid="task",
+                job_uuid=job.uuid,
+                execution_snapshot=frozen,
+                status=status,
+                started_at=started_at if has_start else None,
             )
         ),
     )
     monkeypatch.setattr(service, "JobTable", lambda _: SimpleNamespace(get_by_uuid=lambda _: job))
-    context = service.task_context(Mock(), "task")
+    app = FastAPI()
+    app.include_router(router)
+    app.dependency_overrides[get_session] = lambda: Mock()
+    with TestClient(app) as client:
+        response = client.get("/api/v1/quick-runs/tasks/task/context")
+    assert response.status_code == 200, response.text
+    context = response.json()
     assert context["trace_ids"] == ["trace-a"]
+    assert context["started_at"] == (
+        started_at.astimezone().isoformat() if expected_start else None
+    )
+    assert context["definitions"][row.uuid]["name"] == original_name
     assert context["can_retest"] is False
     assert context["retest_denial_reason"] is None
     assert "private-fixture" not in json.dumps(context)

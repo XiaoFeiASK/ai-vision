@@ -1895,6 +1895,7 @@ function TracePreview({
       null
   const sessionId =
     sessionIdProp || (attrs["gen_ai.conversation.id"] as string | undefined)
+  const SessionTag = onNavigateToSession ? "button" : "span"
   const model = getModelSpanPresentation(rootSpan).model
   const tags = parseTags(attrs["langfuse.trace.tags"])
 
@@ -2072,15 +2073,23 @@ function TracePreview({
       <div className="flex flex-wrap items-center gap-2 text-sm">
         {sessionId && (
           <Badge
+            asChild
             variant="secondary"
             className={`gap-1 font-normal ${onNavigateToSession ? "cursor-pointer hover:opacity-80" : ""}`}
-            onClick={() =>
-              onNavigateToSession?.(sessionId, traceId || undefined)
-            }
           >
-            <span>{t("traceLabels.session")}:</span>
-            <span className="font-mono">{sessionId}</span>
-            {onNavigateToSession && <ExternalLink className="ml-0.5 size-3" />}
+            <SessionTag
+              type={onNavigateToSession ? "button" : undefined}
+              onClick={
+                onNavigateToSession &&
+                (() => onNavigateToSession(sessionId, traceId || undefined))
+              }
+            >
+              <span>{t("traceLabels.session")}:</span>
+              <span className="font-mono">{sessionId}</span>
+              {onNavigateToSession && (
+                <ExternalLink aria-hidden className="ml-0.5 size-3" />
+              )}
+            </SessionTag>
           </Badge>
         )}
         <Badge variant="secondary" className="gap-1 font-normal">

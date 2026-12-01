@@ -199,7 +199,10 @@ class ProjectionEnvelopeMemoryTests(SimpleTestCase):
                 payloads = [{'trace_id': identifier, 'value': '中文😀\n\t"\\',
                              'source_revision': 1790985600000000001, 'padding': ''}
                             for identifier in ('a', 'b')]
-                envelope = {'projections': payloads}
+                for payload in payloads:
+                    payload['row'] = {'_pricingInventoryV1': [], '_statistics': {'receipt': 'hash'}}
+                wire_row = {'_pricingInventoryV1': True, '_statistics': {'receipt': 'hash', '_pricingInventoryV1': []}}
+                envelope = {'projections': [{**payload, 'row': wire_row} for payload in payloads]}
                 baseline = len(requests.Request('POST', 'https://fixture.invalid', json=envelope).prepare().body)
                 payloads[0]['padding'] = 'x' * ((16 << 20) + difference - baseline)
                 observed = []

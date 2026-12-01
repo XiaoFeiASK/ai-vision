@@ -28,6 +28,8 @@ export interface Agent {
   uuid?: string
   agent_name: string
   agent_product: string
+  name?: string
+  custom_name?: string | null
   agent_type_id?: number | null
   runtime_type?: string
   display_name?: string | null

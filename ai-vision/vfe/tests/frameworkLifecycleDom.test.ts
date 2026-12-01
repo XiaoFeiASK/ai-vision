@@ -28,6 +28,12 @@ function loadSource(file: string, dependencies: Record<string, unknown> = {}) {
       )
     if (name === "@/components/traces/shared/MarkdownMedia")
       return loadSource("../src/components/traces/shared/MarkdownMedia.tsx")
+    if (name === "./tracePreviewFileName")
+      return loadSource(
+        "../src/components/traces/shared/tracePreviewFileName.ts"
+      )
+    if (name === "../../../labs/privacy/privacyMarkers.ts")
+      return loadSource("../src/labs/privacy/privacyMarkers.ts")
     if (name === "./traceMediaText")
       return loadSource("../src/components/traces/shared/traceMediaText.ts")
     if (name === "@/labs/privacy/privacyMarkers")

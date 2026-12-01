@@ -1655,6 +1655,14 @@ Task retention returns expired instead of creating another Task. New saved runs 
 `can_retest=false` and no retest denial message; running again creates a new request using the current
 saved definition. Legacy Quick APIs and their frozen-condition retest contract remain compatible.
 
+The platform-only task context includes nullable `started_at`, serialized with the service-local
+UTC offset. Pending and dispatched Tasks have no displayed start time. The platform job list
+adds `trace_run` only for receipt-authorized trace Jobs. Its `check_name` comes from the original
+Task's validated snapshot and matches the receipt's saved diagnoser UUID. A missing name or start
+is returned as `null`. The existing receipt guard verifies ownership, current permission, resource
+identities, and the exact Trace IDs before a trace Job appears in the list. The Job's `name` and
+`uuid` keep their existing meanings.
+
 ### 可信快速诊断（兼容平台服务接口）
 
 以下接口受既有平台 token 保护，不直接开放给浏览器；最终用户 ACL 由 AI Vision 强制。

@@ -100,6 +100,15 @@ class ModelPricingInventoryView(APIView):
             logger.warning("Could not query pricing inventory (%s)", type(exc).__name__)
             return error_response("Could not query the pricing inventory. Try again later.")
         except TraceQueryServiceError as exc:
+            if exc.code == 3036:
+                return error_response(
+                    'Pricing inventory exceeds the query budget. Narrow the time range.',
+                    code=exc.code, status=413,
+                )
+            if exc.code == 3037:
+                response = error_response('Pricing inventory is busy. Retry shortly.', code=exc.code, status=429)
+                response['Retry-After'] = '1'
+                return response
             return error_response(exc.message, code=exc.code, status=422)
         except RequestException as exc:
             # Requests wraps streamed body read timeouts as connection errors.

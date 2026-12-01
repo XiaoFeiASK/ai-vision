@@ -81,7 +81,7 @@ export function TraceOverviewValue({
   )
   return (
     <section
-      className="min-w-0 rounded-lg border p-3"
+      className="trace-output min-w-0 rounded-lg border p-3"
       data-trace-overview-output
     >
       {expanded || structured ? (

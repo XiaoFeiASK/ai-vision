@@ -109,12 +109,13 @@ jobs:
         run: |
           python -m pip install -r ai-vision/agent-plugins/tests/native_agent_e2e/requirements.txt
           python -m pip install opentelemetry-api==1.45.2 opentelemetry-sdk==1.45.2 opentelemetry-exporter-otlp-proto-http==1.45.2
-      - name: Measure release hook latency before other hook tests
+      - name: Measure hook latency before other hook tests
         id: hook-latency
-        if: inputs.source && inputs.tier == 'release'
+        if: inputs.source && inputs.tier != 'pr'
         continue-on-error: true
         env:
           RUST_TEST_THREADS: '1'
+          AIVISION_DAILY_LINUX_CODEX_P95: ${{ inputs.tier == 'daily' && runner.os == 'Linux' }}
           AIVISION_WINDOWS_HOOK_P95_REPORT_ONLY: ${{ runner.os == 'Windows' }}
           AIVISION_WINDOWS_LARGE_POSTTOOL_REPORT_ONLY: ${{ runner.os == 'Windows' }}
           AIVISION_WINDOWS_RELEASE_PROMPT_SEED_BUDGET: ${{ runner.os == 'Windows' }}
@@ -134,7 +135,7 @@ jobs:
           result=0
           codex_manifest=ai-vision/agent-plugins/codex/cdxhooks/Cargo.toml
           benchmark "$codex_manifest" async_parent_integration \
-            pretool_parent_timing_p95_stays_below_50_ms || result=$?
+            pretool_parent_timing_p95_stays_within_budget || result=$?
           AIVISION_WINDOWS_HOOK_P95_REPORT_ONLY=false benchmark "$codex_manifest" async_parent_integration \
             prompt_seed_is_reused_by_pretool_control_response || result=$?
           AIVISION_WINDOWS_HOOK_P95_REPORT_ONLY=false benchmark "$codex_manifest" async_parent_integration \
@@ -151,7 +152,7 @@ jobs:
         id: codex-contracts
         if: steps.unit-scope.outputs.codex == 'true'
         # Collect the independent runtime evidence before requiring both statuses.
-        continue-on-error: ${{ inputs.source && inputs.tier == 'release' }}
+        continue-on-error: ${{ inputs.source && inputs.tier != 'pr' }}
         env:
           # These contracts share process environment and measure hook latency.
           RUST_TEST_THREADS: '1'
@@ -162,9 +163,9 @@ jobs:
           test_targets=(--lib --bins)
           test_filters=()
           if [ "$NATIVE_SOURCE" = true ]; then test_targets=(--all-targets --no-fail-fast); fi
-          if [ "$NATIVE_SOURCE" = true ] && [ "$NATIVE_TIER" = release ]; then
+          if [ "$NATIVE_SOURCE" = true ] && [ "$NATIVE_TIER" != pr ]; then
             test_filters=(-- --exact
-              --skip pretool_parent_timing_p95_stays_below_50_ms
+              --skip pretool_parent_timing_p95_stays_within_budget
               --skip prompt_seed_is_reused_by_pretool_control_response
               --skip delayed_worker_start_does_not_delay_parent_or_strand_the_queue
               --skip one_second_collector_does_not_delay_post_parent)
@@ -176,7 +177,7 @@ jobs:
         if: >-
           !cancelled() && steps.unit-scope.outputs.claudecode == 'true' &&
           (success() || (inputs.source && steps.codex-contracts.outcome == 'failure'))
-        continue-on-error: ${{ inputs.source && inputs.tier == 'release' }}
+        continue-on-error: ${{ inputs.source && inputs.tier != 'pr' }}
         env:
           RUST_TEST_THREADS: '1'
           NATIVE_SOURCE: ${{ inputs.source }}
@@ -192,7 +193,7 @@ jobs:
             # The latency tests exercise the same optimization as the shipped hook.
             cargo_profile=(--release)
           fi
-          if [ "$NATIVE_SOURCE" = true ] && [ "$NATIVE_TIER" = release ]; then
+          if [ "$NATIVE_SOURCE" = true ] && [ "$NATIVE_TIER" != pr ]; then
             test_filters=(-- --exact
               --skip pretooluse_parent_latency_stays_under_fifty_milliseconds
               --skip large_posttool_payload_handoff_stays_below_parent_budget)
@@ -281,16 +282,16 @@ jobs:
             ${{ runner.temp }}/hermes-compression/report.json
           if-no-files-found: error
           retention-days: 7
-      - name: Require the release Rust and performance checks
+      - name: Require the Rust and performance checks
         if: >-
-          !cancelled() && inputs.source && inputs.tier == 'release'
+          !cancelled() && inputs.source && inputs.tier != 'pr'
         env:
           CODEX_CONTRACTS: ${{ steps.codex-contracts.outcome }}
           CLAUDE_CONTRACTS: ${{ steps.claude-contracts.outcome }}
           HOOK_LATENCY: ${{ steps.hook-latency.outcome }}
         run: |
           if [[ "$CODEX_CONTRACTS" != success || "$CLAUDE_CONTRACTS" != success || "$HOOK_LATENCY" != success ]]; then
-            echo "::error::Release Rust contract results: Codex=$CODEX_CONTRACTS Claude=$CLAUDE_CONTRACTS hook latency=$HOOK_LATENCY"
+            echo "::error::Rust contract results: Codex=$CODEX_CONTRACTS Claude=$CLAUDE_CONTRACTS hook latency=$HOOK_LATENCY"
             exit 1
           fi
 

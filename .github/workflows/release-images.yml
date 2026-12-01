@@ -7,6 +7,7 @@ name: Release images
 on:
   schedule:
     - cron: '23 18 * * *' # 02:23 Asia/Shanghai
+    - cron: '47 5 * * *'  # 13:47 Asia/Shanghai catch-up
   push:
     tags: ["v*"]
   workflow_dispatch:
@@ -30,7 +31,7 @@ on:
         type: boolean
         default: false
       signoz_image:
-        description: Daily or Dev SigNoz digest override; formal builds use the versioned lock
+        description: Optional SigNoz digest for Dev or trial aliases. Rolling Daily and formal builds require the versioned lock
         type: string
         required: false
       reuse_release:
@@ -76,18 +77,20 @@ permissions:
 jobs:
   check-scheduled-daily:
     name: check for an already-published scheduled Daily
-    if: github.repository == 'antgroup/ai-vision' && github.event_name == 'schedule'
+    if: github.repository == 'antgroup/ai-vision'
     runs-on: ubuntu-22.04
     timeout-minutes: 10
     concurrency:
-      group: release-publication
+      group: ${{ github.event_name == 'schedule' && 'release-publication' || format('release-inputs-{0}', github.run_id) }}
       queue: max
     permissions:
       contents: read
+      actions: read
     outputs:
-      unchanged: ${{ steps.baseline.outputs.unchanged }}
+      skip_candidate: ${{ steps.baseline.outputs.skip_candidate }}
     steps:
-      - uses: actions/checkout@v4
+      - if: github.event_name == 'schedule'
+        uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
@@ -96,6 +99,10 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
+          if [[ "$GITHUB_EVENT_NAME" != schedule ]]; then
+            echo 'skip_candidate=false' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           python3 scripts/ci/release_publish.py check-scheduled-daily
 
@@ -105,9 +112,8 @@ jobs:
       !cancelled() &&
       github.repository == 'antgroup/ai-vision' &&
       !inputs.recover_formal_run_id && !inputs.recover_formal_run_attempt &&
-      (github.event_name != 'schedule' ||
-        (needs.check-scheduled-daily.result == 'success' &&
-          needs.check-scheduled-daily.outputs.unchanged == 'false'))
+      needs.check-scheduled-daily.result == 'success' &&
+      needs.check-scheduled-daily.outputs.skip_candidate == 'false'
     name: resolve exact source and external dependency
     runs-on: ubuntu-22.04
     timeout-minutes: 15
@@ -186,10 +192,11 @@ jobs:
           INPUT_SIGNOZ: ${{ inputs.signoz_image }}
           DEFAULT_SIGNOZ: ${{ vars.AIVISION_SIGNOZ_IMAGE }}
           RELEASE_CHANNEL: ${{ steps.plan.outputs.channel }}
+          RELEASE_ALIAS: ${{ steps.plan.outputs.alias }}
           PRODUCT_VERSION: ${{ steps.plan.outputs.product_version }}
         run: |
           set -euo pipefail
-          if [[ "$GITHUB_EVENT_NAME" == schedule || "$RELEASE_CHANNEL" == stable || "$RELEASE_CHANNEL" == rc ]]; then
+          if [[ "$RELEASE_ALIAS" == daily || "$RELEASE_CHANNEL" == stable || "$RELEASE_CHANNEL" == rc ]]; then
             lock=deploy/config/release-dependencies.json
             ref=$(jq -er --arg version "${PRODUCT_VERSION%%-*}" '
               select(.product_version == $version) | .signoz.image
@@ -478,6 +485,7 @@ jobs:
       sdk_coverage: ${{ needs.prepare.outputs.sdk_coverage || 'full' }}
       public_platform_images: ${{ needs.public-registry.outputs.platform_images }}
       public_deploy_images: ${{ needs.public-registry.outputs.deployment_images }}
+      sdk_use_data_backend: ${{ needs.prepare.outputs.channel == 'daily' }}
     permissions:
       contents: read
       packages: read
@@ -913,9 +921,12 @@ jobs:
       queue: max
     needs: [prepare, assets, artifact-smoke, acceptance, personal-acceptance]
     if: >-
-      (github.event_name == 'schedule' && needs.prepare.outputs.channel == 'daily') ||
-      (github.event_name == 'workflow_dispatch' && inputs.publish == true &&
-        (needs.prepare.outputs.channel == 'dev' || needs.prepare.outputs.channel == 'daily'))
+      !cancelled() && needs.prepare.result == 'success' && needs.assets.result == 'success' &&
+      needs.artifact-smoke.result == 'success' && needs.acceptance.result == 'success' &&
+      needs.personal-acceptance.result == 'success' &&
+      ((github.event_name == 'schedule' && needs.prepare.outputs.channel == 'daily') ||
+       (github.event_name == 'workflow_dispatch' && inputs.publish == true &&
+        (needs.prepare.outputs.channel == 'dev' || needs.prepare.outputs.channel == 'daily')))
     runs-on: ubuntu-22.04
     timeout-minutes: 15
     permissions:

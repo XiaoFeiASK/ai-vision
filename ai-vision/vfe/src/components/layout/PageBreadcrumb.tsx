@@ -1,5 +1,3 @@
-import { useMemo } from "react"
-
 import {
   Breadcrumb,
   BreadcrumbItem,
@@ -7,36 +5,44 @@ import {
   BreadcrumbPage,
   BreadcrumbSeparator,
 } from "@/components/ui/breadcrumb"
-import { useAgent } from "@/contexts/AgentContext"
-import { resolveAgentDisplayName } from "@/agents/lib/agent-display"
+import { useAgent, type Agent } from "@/contexts/AgentContext"
+import {
+  resolveAgentDisplayName,
+  resolveAgentInstanceDisplayName,
+} from "@/agents/lib/agent-display"
 import { isImageIcon } from "@/agents/lib/agentProducts"
 import { cn } from "@/lib/utils"
 
-interface PageBreadcrumbProps {
+type PageBreadcrumbProps = {
   pageTitle: string
-  agentProduct: string
   compact?: boolean
-}
+} & (
+  | { agent: Agent | null; agentProduct?: never }
+  | { agent?: never; agentProduct: string }
+)
 
 export function PageBreadcrumb({
   pageTitle,
+  agent,
   agentProduct,
   compact = false,
 }: PageBreadcrumbProps) {
   const { agentTypes } = useAgent()
 
-  const agentIcon = useMemo(() => {
-    const matched = agentTypes.find(
-      (agentType) => agentType.agent_product === agentProduct
-    )
-    return matched?.icon ?? null
-  }, [agentTypes, agentProduct])
-  const agentLabel = useMemo(() => {
-    return resolveAgentDisplayName(agentProduct, agentTypes)
-  }, [agentTypes, agentProduct])
+  const product =
+    agent?.agent_product || agent?.agent_name || agentProduct || ""
+  const agentIcon =
+    agentTypes.find((agentType) => agentType.agent_product === product)?.icon ??
+    null
+  const agentLabel = agent
+    ? resolveAgentInstanceDisplayName(agent, agentTypes)
+    : resolveAgentDisplayName(product, agentTypes)
+  const wrapInstanceLabel = agent !== undefined && !compact
 
   return (
-    <Breadcrumb>
+    <Breadcrumb
+      className={wrapInstanceLabel ? "max-w-full min-w-0" : undefined}
+    >
       <BreadcrumbList
         className={cn("min-h-8 text-base", compact && "flex-nowrap")}
       >
@@ -47,12 +53,15 @@ export function PageBreadcrumb({
           className={compact ? "max-sm:hidden" : undefined}
         />
         <BreadcrumbItem
-          className={compact ? "min-w-0 max-sm:hidden" : undefined}
+          className={cn(
+            compact && "min-w-0 max-sm:hidden",
+            wrapInstanceLabel && "max-w-full min-w-0"
+          )}
         >
           <BreadcrumbPage
             className={cn(
               "flex items-center gap-1.5 font-normal text-muted-foreground",
-              compact && "min-w-0"
+              (compact || wrapInstanceLabel) && "min-w-0"
             )}
           >
             {isImageIcon(agentIcon) ? (
@@ -66,8 +75,11 @@ export function PageBreadcrumb({
               // <img> would render as a broken-image placeholder.
               <span className="text-sm leading-none">{agentIcon}</span>
             ) : null}
-            {compact ? (
-              <span className="truncate" title={agentLabel}>
+            {compact || wrapInstanceLabel ? (
+              <span
+                className={compact ? "truncate" : "min-w-0 wrap-anywhere"}
+                title={compact ? agentLabel : undefined}
+              >
                 {agentLabel}
               </span>
             ) : (

@@ -1,5 +1,6 @@
 {
   "traceDocuments": {
+    "unnamed": "ドキュメント {{number}}",
     "html": "HTML をプレビュー",
     "markdown": "Markdown をプレビュー",
     "preview": "プレビュー",
@@ -9,6 +10,7 @@
     "linkResponseHint": "プレビューできる HTML が返されませんでした。"
   },
   "traceMedia": {
+    "loadImage": "画像を読み込む",
     "load": "読み込む",
     "preview": "プレビュー",
     "zoomIn": "拡大",
@@ -1502,7 +1504,8 @@
     },
     "jobSelector": {
       "label": "診断タスク",
-      "auto": "自動（すべて）"
+      "auto": "自動（すべて）",
+      "traceDiagnosis": "トレース診断"
     },
     "transcript": {
       "title": "トレースの文字起こし",
@@ -3549,6 +3552,11 @@
         "help": "状態と所要時間は観測ノードのものです。読み取り成功は Skill タスクの完了を意味しません。",
         "readOk": "読み取り成功",
         "readError": "読み取り失敗",
+        "failedReads": "読み取り失敗 {{count}} 回",
+        "failedReads_one": "読み取り失敗 {{count}} 回",
+        "failedReads_other": "読み取り失敗 {{count}} 回",
+        "readAttemptAgents": "読み取りを試みた Agent：{{agents}}",
+        "readAttemptNumber": "読み取り試行 #{{number}}",
         "nodeOk": "ノード成功",
         "nodeError": "ノード失敗",
         "readDuration": "読み取り時間",

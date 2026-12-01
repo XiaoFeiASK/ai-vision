@@ -11,7 +11,7 @@ import {
   type CSSProperties,
   type ReactNode,
 } from "react"
-import { useSearchParams } from "react-router-dom"
+import { useLocation, useSearchParams } from "react-router-dom"
 import { useQuery, useQueries } from "@tanstack/react-query"
 import {
   ArrowUp,
@@ -367,6 +367,7 @@ export default function TracePage({
   )
 
   // URL params for session/trace linking
+  const { pathname, search } = useLocation()
   const [searchParams, setSearchParams] = useSearchParams()
   const initialView = traceViewFromUrl(searchParams)
   const initialSession = sessionDetailFromUrl(searchParams, {
@@ -497,6 +498,14 @@ export default function TracePage({
 
   // Sync view mode, session, and search keyword to URL params
   useEffect(() => {
+    // A drawer can close before React Router delivers the location from opening it.
+    // Wait for that location before interpreting the old URL as history navigation.
+    if (
+      window.location.pathname !== pathname ||
+      window.location.search !== search
+    )
+      return
+
     const currentUrl = searchParams.toString()
     const urlKeys = traceViewUrlKeys(searchParams)
     const restoreList = urlKeys.list !== lastSyncedUrlRef.current.list
@@ -558,6 +567,8 @@ export default function TracePage({
     lastSyncedUrlRef.current = traceViewUrlKeys(next)
     setSearchParams(next, { replace: true })
   }, [
+    pathname,
+    search,
     searchParams,
     view,
     selectedSessionId,

@@ -1,9 +1,16 @@
 import { hasPrivacyMarker } from "@/labs/privacy/privacyMarkers"
 import { traceRecordedTextPart } from "./traceCodeTextParts"
+import { traceRecordedFileName } from "./tracePreviewFileName"
 
 export type TraceMediaPart =
   | { kind: "text"; text: string }
-  | { kind: "media"; mime: string; source: string; sha256?: string }
+  | {
+      kind: "media"
+      mime: string
+      source: string
+      sha256?: string
+      fileName?: string
+    }
   | { kind: "unknown"; value: unknown }
   | {
       kind: "invalid"
@@ -21,6 +28,8 @@ const validBase64 = (value: string) =>
   !/=/.test(value.slice(0, -2))
 const obj = (v: unknown): v is Record<string, unknown> =>
   !!v && typeof v === "object" && !Array.isArray(v)
+const declaredName = (record: Record<string, unknown>) =>
+  record.filename ?? record.file_name ?? record.fileName
 
 /** Only explicit SDK blocks and typed data are interpreted. Unknown blocks stay visible. */
 export function traceMediaParts(value: unknown): TraceMediaPart[] | null {
@@ -57,6 +66,7 @@ export function traceMediaParts(value: unknown): TraceMediaPart[] | null {
     }
     let source: unknown
     let mime: unknown
+    let descriptor: Record<string, unknown> | undefined
     if (
       type === "aivision_attachment" &&
       typeof block.id === "string" &&
@@ -74,6 +84,7 @@ export function traceMediaParts(value: unknown): TraceMediaPart[] | null {
       mime = block.mimeType
     } else if (["image_url", "audio_url", "video_url"].includes(type)) {
       const value = block[type]
+      if (obj(value)) descriptor = value
       source = obj(value) ? value.url : value
       mime =
         type === "image_url"
@@ -85,6 +96,7 @@ export function traceMediaParts(value: unknown): TraceMediaPart[] | null {
       source = block.image_url
       mime = "image/png"
     } else if (type === "input_audio" && obj(block.input_audio)) {
+      descriptor = block.input_audio
       source = block.input_audio.data
       mime =
         block.input_audio.format === "mp3"
@@ -123,6 +135,7 @@ export function traceMediaParts(value: unknown): TraceMediaPart[] | null {
       ["image", "audio", "video", "document", "file", "text"].includes(type) &&
       obj(block.source)
     ) {
+      descriptor = block.source
       source = block.source.data ?? block.source.url
       mime = block.source.media_type
     }
@@ -135,6 +148,10 @@ export function traceMediaParts(value: unknown): TraceMediaPart[] | null {
       found = true
       return { kind: "invalid", reason: "externalReference" }
     }
+    const fileName = traceRecordedFileName(
+      declaredName(block) ?? (descriptor && declaredName(descriptor))
+    )
+    const name = fileName ? { fileName } : {}
     if (source.startsWith("aivision-attachment:")) {
       found = true
       // The native attachment service does not accept the active HTML MIME.
@@ -145,6 +162,7 @@ export function traceMediaParts(value: unknown): TraceMediaPart[] | null {
             kind: "media",
             mime,
             source,
+            ...name,
             ...(typeof block.sha256 === "string" &&
             /^[0-9a-f]{64}$/i.test(block.sha256)
               ? { sha256: block.sha256.toLowerCase() }
@@ -184,7 +202,7 @@ export function traceMediaParts(value: unknown): TraceMediaPart[] | null {
       }
     }
     found = true
-    return { kind: "media", mime, source: source as string }
+    return { kind: "media", mime, source: source as string, ...name }
   })
   return found ? parts : null
 }
