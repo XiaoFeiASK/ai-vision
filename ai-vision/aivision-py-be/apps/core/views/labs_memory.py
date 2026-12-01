@@ -23,6 +23,8 @@ from ..services.trace_query_service import (
     TraceQueryServiceError,
     get_default_trace_query_service,
 )
+from ..trace_query.routing import resolve_trace_route
+from ..trace_query.types import TraceProviderNotConfiguredError
 from .common import check_space_access_or_error, error_response, success_response
 from .labs_mcp import (
     BUILTIN_MEMORY_SERVER_DECLARATIONS,
@@ -953,6 +955,14 @@ class MemoryObservationView(APIView):
             return error_response("fromTimestamp and toTimestamp are required", 3201)
         agent_product = str(request.query_params.get("agent_product", "")).strip()
         agent_uuid = str(request.query_params.get("agent_uuid", "")).strip()
+        try:
+            selected_source, selected_datasource = resolve_trace_route(
+                space,
+                agent_product=agent_product or None,
+            )
+        except TraceProviderNotConfiguredError:
+            selected_source = None
+            selected_datasource = None
 
         declared_by_server, server_descriptions = _declared_memory_semantics(space)
         try:
@@ -992,4 +1002,17 @@ class MemoryObservationView(APIView):
             "agentProduct": agent_product,
             "agentUuid": agent_uuid or None,
         }
+        if selected_source is not None:
+            agent_type = getattr(selected_datasource, "agent_type", None)
+            result["evidence"]["datasource"] = {
+                "sourceSystem": selected_source,
+                "agentProduct": (
+                    agent_type.agent_product if agent_type is not None else None
+                ),
+                "coverage": (
+                    "agent_trace_endpoint"
+                    if agent_product
+                    else "space_default_trace_endpoint"
+                ),
+            }
         return success_response(result)

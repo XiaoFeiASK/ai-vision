@@ -38,6 +38,7 @@ class ConfigurePowerContextServerTests(TestCase):
         self.assertEqual(identity.category, "CUSTOM")
         self.assertEqual(identity.setup_mode, "OTHER")
         self.assertTrue(identity.capabilities["service_identity"])
+        self.assertTrue(identity.capabilities["memory_provider"])
         self.assertTrue(identity.capabilities["supports_dashboard"])
         self.assertTrue(identity.capabilities["supports_trace"])
         self.assertEqual(identity.config_guide, CONFIG_GUIDE)

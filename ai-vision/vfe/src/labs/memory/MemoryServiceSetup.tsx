@@ -1,0 +1,319 @@
+import { useState } from "react"
+
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import {
+  ArrowRight,
+  CheckCircle2,
+  CircleDashed,
+  Loader2,
+  Plug,
+  Server,
+} from "lucide-react"
+import { useTranslation } from "react-i18next"
+import { Link } from "react-router-dom"
+
+import { buildAgentDashboardUrl } from "@/agents/lib/agentDashboardRoute"
+import { OnboardingGuideSections } from "@/components/agents/guidance/OnboardingGuideSections"
+import {
+  detectPlatform,
+  isConfigGuideV2,
+  type ConfigGuide,
+} from "@/components/agents/guidance/types"
+import { Button } from "@/components/ui/button"
+import { DialogContent } from "@/components/dialogs/DialogContent"
+import {
+  Dialog,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog"
+import { nativeApi } from "@/components/traces-otel/api"
+import { useAgent, type Agent, type AgentType } from "@/contexts/AgentContext"
+import { useSpace } from "@/contexts/SpaceContext"
+import { ApplicationConnectionDetails } from "@/pages/onboarding/ApplicationConnectionDetails"
+import { api, ensureCsrfToken, throwOnApiError } from "@/lib/api"
+
+const FIRST_TRACE_WINDOW_MS = 30 * 60 * 1000
+
+function firstTraceWindowStart(): string {
+  return new Date(Date.now() - FIRST_TRACE_WINDOW_MS).toISOString()
+}
+
+interface MemoryServiceSetupProps {
+  agentType: AgentType
+  agent?: Agent
+}
+
+/**
+ * Space-level setup for a shared memory service identity.
+ *
+ * The identity is created and verified once per Space rather than inside an
+ * Agent marketplace card, because several Agents can report to one memory
+ * service. Providers opt in through the `memory_provider` capability.
+ */
+export function MemoryServiceSetup({
+  agentType,
+  agent,
+}: MemoryServiceSetupProps) {
+  const { t } = useTranslation()
+  const queryClient = useQueryClient()
+  const { currentSpace } = useSpace()
+  const { refreshAgents } = useAgent()
+  const [guideOpen, setGuideOpen] = useState(false)
+  const spaceId = currentSpace?.id ?? ""
+  const canManage =
+    currentSpace?.permissions?.includes("agent.manage") ??
+    currentSpace?.role === 1
+  const agentProduct = agentType.agent_product
+  const displayName =
+    agentType.display_name || agentType.agent_name || agentProduct
+  const supportsDashboard = agentType.capabilities?.supports_dashboard !== false
+  const supportsTrace = agentType.capabilities?.supports_trace !== false
+  const configGuide = agentType.config_guide as ConfigGuide | null | undefined
+  const guide = isConfigGuideV2(configGuide) ? configGuide : undefined
+  const [platform, setPlatform] = useState(() =>
+    detectPlatform(
+      guide?.sections.flatMap((section) =>
+        section.type === "setup_steps" ? Object.keys(section.platforms) : []
+      ) ?? []
+    )
+  )
+
+  const traceQuery = useQuery({
+    queryKey: [
+      "labs",
+      "memory",
+      "service-first-trace",
+      spaceId,
+      agentProduct,
+      agent?.uuid ?? "",
+    ],
+    queryFn: async () => {
+      await ensureCsrfToken()
+      const from = firstTraceWindowStart()
+      return nativeApi
+        .post<{
+          code: number
+          message?: string
+          data: { meta: { totalItems: number } }
+        }>(`/spaces/${spaceId}/signoz/traces/list`, {
+          page: 1,
+          limit: 1,
+          agent_product: agentProduct,
+          agent_uuid: agent?.uuid,
+          from,
+        })
+        .then(throwOnApiError)
+    },
+    enabled: !!spaceId && !!agent?.uuid && supportsTrace,
+    retry: false,
+    refetchInterval: (query) =>
+      query.state.data?.data.meta.totalItems ? false : 5000,
+  })
+  const traceCount = traceQuery.data?.data.meta.totalItems ?? 0
+
+  const createIdentity = useMutation({
+    mutationFn: async () => {
+      if (!spaceId) throw new Error(t("labs.memory.serviceSetup.missingSpace"))
+      await ensureCsrfToken()
+      return throwOnApiError(
+        await api.post<{
+          code: number
+          message?: string
+          data: { agent_uuid: string }
+        }>(`/spaces/${spaceId}/agents/create`, {
+          agent_product: agentProduct,
+        })
+      )
+    },
+    onSuccess: async () => {
+      await Promise.allSettled([
+        refreshAgents({ silent: true }),
+        queryClient.invalidateQueries({ queryKey: ["agents", spaceId] }),
+        queryClient.invalidateQueries({ queryKey: ["agentTypes"] }),
+      ])
+      setGuideOpen(true)
+    },
+  })
+
+  if (!agent && !canManage) return null
+
+  const dashboardHref = agent?.uuid
+    ? buildAgentDashboardUrl(agentProduct, { agentUuid: agent.uuid })
+    : ""
+
+  return (
+    <>
+      <section
+        data-testid={`memory-service-setup-${agentProduct}`}
+        className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--color-border-labs)] bg-background px-4 py-3"
+      >
+        <div className="flex min-w-0 items-start gap-3">
+          <span className="flex size-9 shrink-0 items-center justify-center rounded-lg border border-[var(--color-border-labs)] bg-background text-[var(--color-labs)]">
+            {agentType.icon ? (
+              <img src={agentType.icon} alt="" className="size-4" />
+            ) : (
+              <Server className="size-4" aria-hidden="true" />
+            )}
+          </span>
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <h3 className="text-sm font-medium text-foreground">
+                {displayName}
+              </h3>
+              <span
+                className={
+                  agent
+                    ? "text-xs font-medium text-[var(--color-success)]"
+                    : "text-xs font-medium text-muted-foreground"
+                }
+              >
+                {agent
+                  ? t("labs.memory.serviceSetup.connected")
+                  : t("labs.memory.serviceSetup.notConnected")}
+              </span>
+            </div>
+            {agent?.uuid ? (
+              <p className="mt-0.5 text-xs text-muted-foreground">
+                {t("labs.memory.serviceSetup.agentUuid")}:{" "}
+                <code className="text-[var(--color-text-secondary)]">
+                  {agent.uuid}
+                </code>
+              </p>
+            ) : (
+              <p className="mt-0.5 max-w-2xl text-xs leading-5 text-muted-foreground">
+                {t("labs.memory.serviceSetup.summary")}
+              </p>
+            )}
+            {agent && supportsTrace ? (
+              <div className="mt-1 flex items-center gap-1.5 text-xs leading-5">
+                {traceQuery.isLoading ? (
+                  <>
+                    <Loader2
+                      className="size-3.5 animate-spin text-muted-foreground"
+                      aria-hidden="true"
+                    />
+                    <span className="text-muted-foreground">
+                      {t("labs.memory.serviceSetup.checkingFirstTrace")}
+                    </span>
+                  </>
+                ) : traceQuery.isError ? (
+                  <span role="alert" className="text-[var(--color-error)]">
+                    {t("labs.memory.serviceSetup.firstTraceError")}
+                  </span>
+                ) : traceCount > 0 ? (
+                  <>
+                    <CheckCircle2
+                      className="size-3.5 text-[var(--color-success)]"
+                      aria-hidden="true"
+                    />
+                    <span className="text-[var(--color-success)]">
+                      {t("labs.memory.serviceSetup.firstTraceReceived", {
+                        count: traceCount,
+                      })}
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <CircleDashed
+                      className="size-3.5 text-muted-foreground"
+                      aria-hidden="true"
+                    />
+                    <span className="text-muted-foreground">
+                      {t("labs.memory.serviceSetup.waitingFirstTrace")}
+                    </span>
+                  </>
+                )}
+              </div>
+            ) : null}
+            {createIdentity.isError ? (
+              <p
+                role="alert"
+                className="mt-1 text-xs text-[var(--color-error)]"
+              >
+                {createIdentity.error.message ||
+                  t("labs.memory.serviceSetup.createFailed")}
+              </p>
+            ) : null}
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          {agent ? (
+            <>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setGuideOpen(true)}
+              >
+                {t("labs.memory.serviceSetup.viewGuide")}
+              </Button>
+              {supportsDashboard && dashboardHref ? (
+                <Button asChild size="sm">
+                  <Link to={dashboardHref}>
+                    {t("labs.memory.serviceSetup.openServiceView")}
+                    <ArrowRight
+                      className="ml-1.5 size-3.5"
+                      aria-hidden="true"
+                    />
+                  </Link>
+                </Button>
+              ) : null}
+            </>
+          ) : canManage ? (
+            <Button
+              size="sm"
+              disabled={createIdentity.isPending}
+              onClick={() => createIdentity.mutate()}
+            >
+              {createIdentity.isPending ? (
+                <Loader2
+                  className="mr-1.5 size-3.5 animate-spin"
+                  aria-hidden="true"
+                />
+              ) : (
+                <Plug className="mr-1.5 size-3.5" aria-hidden="true" />
+              )}
+              {t("labs.memory.serviceSetup.connect", { name: displayName })}
+            </Button>
+          ) : null}
+        </div>
+      </section>
+
+      <Dialog open={guideOpen} onOpenChange={setGuideOpen}>
+        <DialogContent size="detail" className="max-h-[80vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle>
+              {t("labs.memory.serviceSetup.guideTitle", { name: displayName })}
+            </DialogTitle>
+            <DialogDescription>
+              {t("labs.memory.serviceSetup.guideDescription")}
+            </DialogDescription>
+          </DialogHeader>
+          {agent?.uuid ? (
+            <ApplicationConnectionDetails
+              spaceId={spaceId}
+              agentUuid={agent.uuid}
+            />
+          ) : null}
+          {guide ? (
+            <OnboardingGuideSections
+              guide={guide}
+              hasInstallationCommand={false}
+              platform={platform}
+              onPlatformChange={setPlatform}
+              agentName={displayName}
+              agentProduct={agentProduct}
+              readOnly
+            />
+          ) : null}
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setGuideOpen(false)}>
+              {t("common.close")}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </>
+  )
+}

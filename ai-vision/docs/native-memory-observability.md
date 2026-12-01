@@ -31,11 +31,11 @@ cd ai-vision/aivision-py-be
 uv run python manage.py configure_powercontext_server --endpoint https://<signoz-query>
 ```
 
-Idempotent. Creates/restores `POWERCONTEXT_SERVER` (`agent_product=powercontext-server`, `capabilities.service_identity=true`) and three default SigNoz routes (`traces`, `logs`, `metrics`; filter `powercontext-server`). It also adds the `config_guide` that renders the service card under **Shared services** in the Agent market. Set `SIGNOZ_API_KEY` if this is the first SigNoz route.
+Idempotent. Creates/restores `POWERCONTEXT_SERVER` (`agent_product=powercontext-server`, `capabilities.service_identity=true`, `capabilities.memory_provider=true`) and three default SigNoz routes (`traces`, `logs`, `metrics`; filter `powercontext-server`). The `memory_provider` capability makes **Memory observability** list the shared service for Space-level setup and first-trace verification; future memory services use the same contract. Set `SIGNOZ_API_KEY` if this is the first SigNoz route.
 
 ### 2. Create the service identity instance
 
-- UI: **Agents → Market → Shared services → PowerContext Server → Create collection project**.
+- UI: **Memory observability → Shared memory services → Connect PowerContext Server**. The card verifies the first trace from the selected service identity in the last 30 minutes.
 - API: `POST /api/v1/spaces/<space-id>/agents/create` with `{"agent_product":"powercontext-server"}`.
 
 Record the **Agent UUID** and **SpaceKey**. The identity is the global type; the Agent is the concrete instance in that Space.
@@ -47,7 +47,7 @@ uv tool install 'powercontext[cli,server,tracing-otlp]==1.6.0'
 
 export POWERCONTEXT_SERVER_TRACING_ENABLED=true
 export OTEL_EXPORTER_OTLP_ENDPOINT=https://<ai-vision>/api/public/otel
-export OTEL_EXPORTER_OTLP_HEADERS="Authorization=Basic%20$(printf '%s:%s' '<agent-uuid>' '<space-key>' | base64)"
+export OTEL_EXPORTER_OTLP_HEADERS="Authorization=Basic%20$(printf '%s:%s' '<agent-uuid>' '<space-key>' | base64 | tr -d '\n')"
 export OTEL_SERVICE_NAME=powercontext-server
 ```
 
@@ -73,7 +73,7 @@ python3 powercontext_server_acceptance.py \
 - Run on a quiet dedicated identity; concurrent traffic breaks the "exactly 2 calls" assertion.
 - The Server must use FTS/hybrid recall or synchronously index explicit atomic-memory writes. The probe waits `--memory-index-wait` (default 2s); a vector-only Server that does not embed explicit writes fails the marker assertion.
 - PowerContext 1.5.x does not emit `powercontext.scope.id`. For the regression baseline, pass `--expected-version 1.5.0`; the probe still verifies the isolated marker, call counts, durations and parent chain, and only requires the Scope attribute on 1.6.x.
-- The Agent market groups this entry under **Shared services**; the selector keeps it selectable but separate from Agent runtimes. The dashboard renders a PowerContext Server service view built from the existing Memory aggregation. Detailed calls and content remain on the Memory and Trace pages.
+- The Agent fleet lists this entry under **Shared services**; setup and first-trace verification live on **Memory observability**, because several Agents can share one memory service. The page renders one setup card per service identity with `capabilities.memory_provider=true`, so additional memory products do not need a PowerContext-specific UI branch. The selector keeps it selectable but separate from Agent runtimes. The dashboard renders a PowerContext Server service view built from the existing Memory aggregation. Detailed calls and content remain on the Memory and Trace pages.
 
 ## Trace and Run enhanced views
 

@@ -37,6 +37,7 @@ def _spans(
     *,
     include_scope=True,
     include_dependency=False,
+    include_transport=True,
     **stage_attributes,
 ):
     scope = {"powercontext.scope.id": "scope-1"} if include_scope else {}
@@ -48,13 +49,16 @@ def _spans(
         )
         spans.append(dependency)
         parent = dependency["span_id"]
-    transport = _span(
-        trace_id, f"{operation}-transport", parent, operation, "transport"
-    )
+    if include_transport:
+        transport = _span(
+            trace_id, f"{operation}-transport", parent, operation, "transport"
+        )
+        spans.append(transport)
+        parent = transport["span_id"]
     application = _span(
         trace_id,
         f"{operation}-application",
-        transport["span_id"],
+        parent,
         operation,
         "application",
         **scope,
@@ -67,7 +71,7 @@ def _spans(
         "stage",
         **{**scope, **stage_attributes},
     )
-    return [*spans, transport, application, stage_span]
+    return [*spans, application, stage_span]
 
 
 def _main_argv(*extra):
@@ -349,6 +353,73 @@ class PowerContextServerAcceptanceTests(unittest.TestCase):
         summary = _run(fake).run()
 
         self.assertTrue(summary["publicTraceChecked"])
+        self.assertEqual(set(summary["publicTrace"]), set(probe.OPERATIONS))
+        self.assertEqual(
+            summary["publicTrace"]["prepare_context"]["canonicalSpanId"],
+            "prepare_context-dependency",
+        )
+
+    def test_transport_layer_is_optional_for_detail_and_public_trace(self):
+        payload = _memory_payload()
+        for call in payload["data"]["servers"][0]["recentCalls"]:
+            call["spanId"] = f"{call['toolName']}-application"
+        fake = FakeServer(
+            memory_payload=payload,
+            spans={
+                "trace-prepare": _spans(
+                    "trace-prepare",
+                    "prepare_context",
+                    "memory.search",
+                    include_transport=False,
+                    **{"powercontext.memory.search.result_count": 1},
+                ),
+                "trace-capture": _spans(
+                    "trace-capture",
+                    "capture_content_source",
+                    "memory.capture",
+                    include_transport=False,
+                    **{"powercontext.memory.capture.source_count": 1},
+                ),
+            },
+        )
+
+        summary = _run(fake).run()
+
+        self.assertTrue(summary["publicTraceChecked"])
+        self.assertEqual(set(summary["publicTrace"]), set(probe.OPERATIONS))
+        self.assertEqual(
+            summary["publicTrace"]["prepare_context"]["canonicalSpanId"],
+            "prepare_context-application",
+        )
+
+    def test_transport_can_be_omitted_between_dependency_and_application(self):
+        payload = _memory_payload()
+        for call in payload["data"]["servers"][0]["recentCalls"]:
+            call["spanId"] = f"{call['toolName']}-dependency"
+        fake = FakeServer(
+            memory_payload=payload,
+            spans={
+                "trace-prepare": _spans(
+                    "trace-prepare",
+                    "prepare_context",
+                    "memory.search",
+                    include_dependency=True,
+                    include_transport=False,
+                    **{"powercontext.memory.search.result_count": 1},
+                ),
+                "trace-capture": _spans(
+                    "trace-capture",
+                    "capture_content_source",
+                    "memory.capture",
+                    include_dependency=True,
+                    include_transport=False,
+                    **{"powercontext.memory.capture.source_count": 1},
+                ),
+            },
+        )
+
+        summary = _run(fake).run()
+
         self.assertEqual(set(summary["publicTrace"]), set(probe.OPERATIONS))
         self.assertEqual(
             summary["publicTrace"]["prepare_context"]["canonicalSpanId"],

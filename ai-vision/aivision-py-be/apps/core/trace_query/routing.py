@@ -133,6 +133,58 @@ def _first_space_signoz_trace_route(space: Any) -> Any | None:
     )
 
 
+def resolve_space_signoz_datasource(space: Any) -> Any | None:
+    """Select the SigNoz trace route serving product-less space-wide queries."""
+    try:
+        return get_trace_datasource(space, source_system="signoz")
+    except TraceProviderNotConfiguredError:
+        return _first_space_signoz_trace_route(space)
+
+
+def resolve_trace_route(
+    space: Any, *, agent_product: str | None = None
+) -> tuple[str | None, Any | None]:
+    """Return the source system and route selected for a trace query."""
+    if agent_product:
+        datasource = get_trace_datasource(space, agent_product=agent_product)
+        return (
+            datasource.source_system if datasource is not None else None,
+            datasource,
+        )
+
+    try:
+        datasource = get_trace_datasource(space)
+    except TraceProviderNotConfiguredError:
+        datasource = None
+        for source_system in TRACE_SOURCE_SYSTEM_FALLBACK_ORDER:
+            try:
+                datasource = get_trace_datasource(
+                    space,
+                    source_system=source_system,
+                )
+            except TraceProviderNotConfiguredError:
+                # Per-Agent SigNoz routes sharing one backend stay usable
+                # for space-wide queries even without a single default.
+                if source_system == "signoz":
+                    datasource = _first_space_signoz_trace_route(space)
+                    if datasource is not None:
+                        return datasource.source_system, datasource
+                continue
+            if datasource:
+                break
+
+    if datasource:
+        return datasource.source_system, datasource
+
+    if getattr(space, "type", None) == 2:
+        binding = get_space_datasource_binding(space, datasource_type="traces")
+        if binding and getattr(binding, "source_system", None):
+            return binding.source_system, None
+        return "langfuse", None
+
+    return None, None
+
+
 def get_trace_datasource(
     space: Any,
     *,
@@ -216,40 +268,11 @@ def get_personal_trace_datasource(
 def resolve_trace_source_system(
     space: Any, agent_product: str | None = None
 ) -> str | None:
-    if agent_product:
-        datasource = get_trace_datasource(space, agent_product=agent_product)
-        return datasource.source_system if datasource else None
-    else:
-        try:
-            datasource = get_trace_datasource(space)
-        except TraceProviderNotConfiguredError:
-            datasource = None
-            for source_system in TRACE_SOURCE_SYSTEM_FALLBACK_ORDER:
-                try:
-                    datasource = get_trace_datasource(
-                        space,
-                        source_system=source_system,
-                    )
-                except TraceProviderNotConfiguredError:
-                    # Per-Agent SigNoz routes sharing one backend stay usable
-                    # for space-wide queries even without a single default.
-                    if source_system == "signoz" and _first_space_signoz_trace_route(
-                        space
-                    ):
-                        return "signoz"
-                    continue
-                if datasource:
-                    break
-    if datasource:
-        return datasource.source_system
-
-    if getattr(space, "type", None) == 2:
-        binding = get_space_datasource_binding(space, datasource_type="traces")
-        if binding and getattr(binding, "source_system", None):
-            return binding.source_system
-        return "langfuse"
-
-    return None
+    source_system, _datasource = resolve_trace_route(
+        space,
+        agent_product=agent_product,
+    )
+    return source_system
 
 
 def resolve_langfuse_runtime_config(
@@ -269,17 +292,15 @@ def resolve_langfuse_runtime_config(
 
 
 def resolve_signoz_runtime_config(query: BaseTraceQuery) -> dict[str, Any]:
-    try:
+    if query.agent_product:
         datasource = get_trace_datasource(
             query.space,
             agent_product=query.agent_product,
             agent_uuid=query.agent_uuid,
             source_system="signoz",
         )
-    except TraceProviderNotConfiguredError:
-        if query.agent_product:
-            raise
-        datasource = _first_space_signoz_trace_route(query.space)
+    else:
+        datasource = resolve_space_signoz_datasource(query.space)
     if datasource:
         config = dict(datasource.config or {})
         if not query.agent_product:

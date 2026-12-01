@@ -2740,7 +2740,7 @@
     "builtInGroup": "Agent Framework",
     "thirdPartyGroup": "Agent applications",
     "serviceGroup": "Shared services",
-    "serviceGroupHint": "Observability identities for shared services, not Agent runtimes. Select one to open its service view.",
+    "serviceGroupHint": "Observability identities for shared services, not Agent runtimes. Configure shared memory services from Memory observability.",
     "connection": {
       "title": "Connection details",
       "dialogTitle": "{{name}} · Connection details",
@@ -3676,8 +3676,25 @@
       "searchPlaceholder": "Search memory providers",
       "scope": {
         "agent": "Current Agent",
-        "space": "Whole space",
-        "spaceHint": "Aggregates memory calls from every Agent and shared service identity in this space. Each call keeps its original source; ownership is unchanged."
+        "space": "Space default"
+      },
+      "serviceSetup": {
+        "sectionTitle": "Shared memory services",
+        "summary": "Connect this shared memory service once per Space, then verify its first trace arrives here.",
+        "connected": "Connected",
+        "notConnected": "Not connected",
+        "agentUuid": "Agent UUID",
+        "connect": "Connect {{name}}",
+        "viewGuide": "Setup guide",
+        "openServiceView": "Open service view",
+        "checkingFirstTrace": "Checking the service trace status…",
+        "firstTraceReceived": "First trace received · {{count}} traces in the last 30 minutes",
+        "waitingFirstTrace": "Waiting for the first trace from this service identity in the last 30 minutes.",
+        "firstTraceError": "Could not check the service trace status.",
+        "createFailed": "Could not create the memory service identity.",
+        "missingSpace": "Space is not ready.",
+        "guideTitle": "{{name}} setup",
+        "guideDescription": "Use this service identity's Agent UUID and a SpaceKey to export OTLP telemetry to this Space."
       },
       "overview": {
         "servers": "Memory Providers",

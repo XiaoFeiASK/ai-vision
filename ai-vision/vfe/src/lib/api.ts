@@ -74,6 +74,33 @@ function csrfToken(): string {
   )
 }
 
+let csrfBootstrapInFlight: Promise<string> | null = null
+
+export function ensureCsrfToken(): Promise<string> {
+  const current = csrfToken()
+  if (current) return Promise.resolve(current)
+  if (csrfBootstrapInFlight) return csrfBootstrapInFlight
+
+  const pending = fetch(`${API_BASE}/auth/csrf`, {
+    credentials: "include",
+    headers: { Accept: "application/json" },
+  })
+    .then((response) => {
+      if (!response.ok) {
+        throw new Error(`CSRF initialization failed: HTTP ${response.status}`)
+      }
+      const token = csrfToken()
+      if (!token) throw new Error("CSRF initialization did not set a token")
+      return token
+    })
+    .finally(() => {
+      if (csrfBootstrapInFlight === pending) csrfBootstrapInFlight = null
+    })
+
+  csrfBootstrapInFlight = pending
+  return pending
+}
+
 // Single-flight refresh. A page load fires several panel/list requests at
 // once; when the 15-minute access cookie has expired they all 401 together
 // and would each start their own /auth/refresh. Refresh tokens rotate on

@@ -1,5 +1,6 @@
 import json
 import math
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from django.test import SimpleTestCase
@@ -1525,6 +1526,45 @@ class MemoryObservationViewTests(SpaceKeyTestCase):
         self.assertEqual(evidence["from"], self.params["fromTimestamp"])
         self.assertEqual(evidence["source"], "recorded_memory_spans")
         self.assertTrue(evidence["complete"])
+
+    def test_space_scope_evidence_names_the_default_trace_endpoint(self):
+        datasource = SimpleNamespace(
+            source_system="signoz",
+            agent_type=SimpleNamespace(agent_product="powercontext-server"),
+        )
+
+        with patch(
+            "apps.core.views.labs_memory.resolve_trace_route",
+            return_value=("signoz", datasource),
+        ):
+            response = self._get(_MemorySpanService([]))
+
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(
+            response.data["data"]["evidence"]["datasource"],
+            {
+                "sourceSystem": "signoz",
+                "agentProduct": "powercontext-server",
+                "coverage": "space_default_trace_endpoint",
+            },
+        )
+
+    def test_space_scope_evidence_follows_the_selected_langfuse_route(self):
+        with patch(
+            "apps.core.views.labs_memory.resolve_trace_route",
+            return_value=("langfuse", None),
+        ):
+            response = self._get(_MemorySpanService([]))
+
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(
+            response.data["data"]["evidence"]["datasource"],
+            {
+                "sourceSystem": "langfuse",
+                "agentProduct": None,
+                "coverage": "space_default_trace_endpoint",
+            },
+        )
 
     def test_declared_semantics_flow_into_scan(self):
         declared, descriptions = _declared_memory_semantics(self.space)

@@ -2707,7 +2707,7 @@
     "builtInGroup": "エージェント開発フレームワーク",
     "thirdPartyGroup": "Agent アプリの接続",
     "serviceGroup": "共有サービス",
-    "serviceGroupHint": "共有サービス自体を観測するための ID で、Agent ランタイムではありません。選択するとサービスビューを表示します。",
+    "serviceGroupHint": "共有サービスの可観測性 ID です（Agent ランタイムではありません）。共有メモリサービスはメモリ観測で設定します。",
     "connection": {
       "title": "接続情報",
       "dialogTitle": "{{name}} · 接続情報",
@@ -3676,8 +3676,25 @@
       "searchPlaceholder": "メモリプロバイダーを検索",
       "scope": {
         "agent": "現在の Agent",
-        "space": "スペース全体",
-        "spaceHint": "このスペース内のすべての Agent と共有サービス ID のメモリ呼び出しを集計します。呼び出しの帰属は変更されず、元の Agent ごとに表示されます。"
+        "space": "スペース既定データソース"
+      },
+      "serviceSetup": {
+        "sectionTitle": "共有メモリサービス",
+        "summary": "この共有メモリサービスはスペースごとに 1 回接続し、ここで最初の Trace 到着を確認します。",
+        "connected": "接続済み",
+        "notConnected": "未接続",
+        "agentUuid": "Agent UUID",
+        "connect": "{{name}} を接続",
+        "viewGuide": "セットアップガイド",
+        "openServiceView": "サービスビューを開く",
+        "checkingFirstTrace": "サービスの Trace 状態を確認しています…",
+        "firstTraceReceived": "最初の Trace を受信しました · 直近 30 分で {{count}} 件",
+        "waitingFirstTrace": "直近 30 分以内にこのサービス ID の最初の Trace が届くのを待っています。",
+        "firstTraceError": "サービスの Trace 状態を確認できませんでした。",
+        "createFailed": "メモリサービス ID を作成できませんでした。",
+        "missingSpace": "スペースの準備ができていません。",
+        "guideTitle": "{{name}} セットアップ",
+        "guideDescription": "このサービス ID の Agent UUID と SpaceKey を使用して、このスペースに OTLP テレメトリを送信します。"
       },
       "overview": {
         "servers": "メモリプロバイダー",

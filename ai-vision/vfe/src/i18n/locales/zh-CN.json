@@ -2740,7 +2740,7 @@
     "builtInGroup": "Agent 开发框架",
     "thirdPartyGroup": "Agent 应用接入",
     "serviceGroup": "共享服务",
-    "serviceGroupHint": "用于观测共享服务本身，不是 Agent 运行时；选择后查看服务视图。",
+    "serviceGroupHint": "用于观测共享服务本身，不是 Agent 运行时；请在记忆观测中配置共享记忆服务。",
     "connection": {
       "title": "接入信息",
       "dialogTitle": "{{name}} · 接入信息",
@@ -3673,8 +3673,25 @@
       "searchPlaceholder": "搜索记忆引擎",
       "scope": {
         "agent": "当前 Agent",
-        "space": "整个空间",
-        "spaceHint": "汇总该空间内所有 Agent 与共享服务身份的记忆调用；来源仍按 Agent 标注，不改变调用归属。"
+        "space": "空间默认数据源"
+      },
+      "serviceSetup": {
+        "sectionTitle": "共享记忆服务",
+        "summary": "每个空间只需接入一次该共享记忆服务，随后可在此确认第一条轨迹到达。",
+        "connected": "已接入",
+        "notConnected": "未接入",
+        "agentUuid": "Agent UUID",
+        "connect": "接入 {{name}}",
+        "viewGuide": "接入引导",
+        "openServiceView": "查看服务视图",
+        "checkingFirstTrace": "正在检查服务轨迹状态…",
+        "firstTraceReceived": "已收到第一条轨迹 · 最近 30 分钟 {{count}} 条轨迹",
+        "waitingFirstTrace": "正在等待该服务身份在最近 30 分钟内上报第一条轨迹。",
+        "firstTraceError": "无法检查服务轨迹状态。",
+        "createFailed": "无法创建该记忆服务身份。",
+        "missingSpace": "空间尚未就绪。",
+        "guideTitle": "{{name}} 接入",
+        "guideDescription": "使用该服务身份的 Agent UUID 和 SpaceKey 将 OTLP 遥测上报到当前空间。"
       },
       "overview": {
         "servers": "记忆引擎",

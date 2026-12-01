@@ -417,9 +417,16 @@ async function fixture(
   }
   setGlobal("fetch", async (path: string, init?: RequestInit) => {
     calls.push({ url: path, init })
+    const url = new URL(path, dom.window.location.href)
+    if (url.pathname.endsWith("/api/v1/auth/csrf")) {
+      dom.window.document.cookie = "csrftoken=fixture-csrf; path=/"
+      return new Response(JSON.stringify({ code: 0, data: {} }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      })
+    }
     const data = await respond(path, init)
     if (data instanceof Response) return data
-    const url = new URL(path, dom.window.location.href)
     if (
       url.pathname.endsWith("/labs/mcp/configs") &&
       url.searchParams.get("view") === "detail" &&
@@ -3924,6 +3931,333 @@ test("Memory catalogue retains imported builtins with no calls", async () => {
   }
 })
 
+test("Memory space scope labels the default trace data source without a helper line", async () => {
+  const ui = await fixture(
+    "/labs/memory?spaceId=space-a",
+    false,
+    1,
+    "stub",
+    "en-US"
+  )
+  const { MemoryPage } = ui.load<{ MemoryPage: ComponentType }>(
+    "labs/memory/MemoryPage.tsx"
+  )
+  ui.setResponder(async (path) =>
+    path.includes("/observations?")
+      ? {
+          ...observation,
+          evidence: {
+            source: "recorded_memory_spans",
+            complete: true,
+            queriedAt: "2026-12-01T00:00:00Z",
+            from: "2026-12-01T00:00:00Z",
+            to: "2026-12-01T01:00:00Z",
+            agentProduct: "",
+            agentUuid: null,
+            datasource: {
+              sourceSystem: "signoz",
+              agentProduct: "powercontext-server",
+              coverage: "space_default_trace_endpoint",
+            },
+          },
+        }
+      : []
+  )
+  try {
+    await ui.render(createElement(MemoryPage))
+    const space = [...ui.document.querySelectorAll("button")].find(
+      (button) => button.textContent === "Space default"
+    )
+    assert.ok(space)
+    await ui.click(space)
+    assert.doesNotMatch(
+      ui.document.body.textContent ?? "",
+      /Queries only the Space's default Trace data source/
+    )
+  } finally {
+    await ui.cleanup()
+  }
+})
+
+test("Memory observability hosts PowerContext Server setup and first-trace verification", async () => {
+  const ui = await fixture(
+    "/labs/memory?spaceId=space-a",
+    false,
+    1,
+    "stub",
+    "en-US",
+    true
+  )
+  const { MemoryPage } = ui.load<{ MemoryPage: ComponentType }>(
+    "labs/memory/MemoryPage.tsx"
+  )
+  ui.setAgentResponder(async () => ({
+    agents: [
+      {
+        uuid: "powercontext-agent-uuid",
+        agent_product: "powercontext-server",
+        agent_name: "POWERCONTEXT_SERVER",
+        runtime_type: "powercontext-server",
+        category: "CUSTOM",
+        status: 1,
+      },
+    ],
+    agent_types: [
+      {
+        agent_name: "POWERCONTEXT_SERVER",
+        agent_product: "powercontext-server",
+        runtime_type: "powercontext-server",
+        display_name: "PowerContext Server",
+        display_scope: "ALL",
+        category: "CUSTOM",
+        description: "Shared Server identity",
+        icon: null,
+        capabilities: { service_identity: true, memory_provider: true },
+        setup_mode: "OTHER",
+        cli_command: null,
+        config_guide: {
+          schema: "v2",
+          sections: [
+            {
+              type: "prerequisites",
+              title: "PowerContext Server",
+              items: [{ label: "Server version", value: "1.6.0" }],
+            },
+            {
+              type: "verification",
+              title: "Verify the Server stream",
+              steps: ["Run the acceptance probe."],
+            },
+          ],
+        },
+      },
+    ],
+    disabled_agents: [],
+  }))
+  ui.setResponder(async (path) => {
+    if (path.endsWith("/signoz/traces/list"))
+      return new Response(
+        JSON.stringify({
+          code: 0,
+          message: "success",
+          data: { meta: { totalItems: 2 } },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } }
+      )
+    return path.includes("/observations?")
+      ? {
+          ...observation,
+          overview: {
+            ...observation.overview,
+            serverCount: 1,
+            calledToolCount: 2,
+            calls: 2,
+          },
+        }
+      : []
+  })
+  try {
+    await ui.render(createElement(MemoryPage))
+    const card = ui.document.querySelector(
+      '[data-testid="memory-service-setup-powercontext-server"]'
+    )
+    assert.ok(card, "expected the Space-level setup card")
+    assert.match(card.textContent ?? "", /PowerContext Server/)
+    assert.match(card.textContent ?? "", /Connected/)
+    assert.match(card.textContent ?? "", /First trace received/)
+    assert.match(card.textContent ?? "", /2 traces/)
+    const csrfIndex = ui.calls.findIndex((call) =>
+      call.url.endsWith("/api/v1/auth/csrf")
+    )
+    const traceIndex = ui.calls.findIndex((call) =>
+      call.url.endsWith("/signoz/traces/list")
+    )
+    assert.ok(
+      csrfIndex >= 0,
+      "expected the first trace check to initialize CSRF"
+    )
+    assert.ok(
+      csrfIndex < traceIndex,
+      "expected CSRF initialization before the first trace check"
+    )
+
+    await ui.click(button(ui.document, "Setup guide"))
+    assert.match(ui.document.body.textContent ?? "", /Agent UUID/)
+    assert.match(ui.document.body.textContent ?? "", /Server version/)
+  } finally {
+    await ui.cleanup()
+  }
+})
+
+test("Memory observability connects the shared PowerContext Server identity", async () => {
+  const ui = await fixture(
+    "/labs/memory?spaceId=space-a",
+    false,
+    1,
+    "stub",
+    "en-US",
+    true
+  )
+  const { MemoryPage } = ui.load<{ MemoryPage: ComponentType }>(
+    "labs/memory/MemoryPage.tsx"
+  )
+  const agent = {
+    uuid: "powercontext-agent-uuid",
+    agent_product: "powercontext-server",
+    agent_name: "POWERCONTEXT_SERVER",
+    runtime_type: "powercontext-server",
+    category: "CUSTOM",
+    status: 1,
+  }
+  const agentType = {
+    agent_name: "POWERCONTEXT_SERVER",
+    agent_product: "powercontext-server",
+    runtime_type: "powercontext-server",
+    display_name: "PowerContext Server",
+    display_scope: "ALL",
+    category: "CUSTOM",
+    description: "Shared Server identity",
+    icon: null,
+    capabilities: { service_identity: true, memory_provider: true },
+    setup_mode: "OTHER",
+    cli_command: null,
+    config_guide: {
+      schema: "v2",
+      sections: [
+        {
+          type: "verification",
+          title: "Verify the Server stream",
+          steps: ["Run the acceptance probe."],
+        },
+      ],
+    },
+  }
+  let connected = false
+  ui.setAgentResponder(async () => ({
+    agents: connected ? [agent] : [],
+    agent_types: [agentType],
+    disabled_agents: [],
+  }))
+  ui.setResponder(async (path, init) => {
+    if (path.endsWith("/agents/create") && init?.method === "POST") {
+      connected = true
+      return new Response(
+        JSON.stringify({
+          code: 0,
+          message: "success",
+          data: { agent_uuid: agent.uuid },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } }
+      )
+    }
+    if (path.endsWith("/signoz/traces/list"))
+      return new Response(
+        JSON.stringify({
+          code: 0,
+          message: "success",
+          data: { meta: { totalItems: 2 } },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } }
+      )
+    return path.includes("/observations?") ? observation : []
+  })
+  try {
+    await ui.render(createElement(MemoryPage))
+    const card = ui.document.querySelector(
+      '[data-testid="memory-service-setup-powercontext-server"]'
+    )
+    assert.ok(card)
+    assert.match(card.textContent ?? "", /Not connected/)
+
+    await ui.click(button(ui.document, "Connect PowerContext Server"))
+    assert.match(
+      ui.document.querySelector(
+        '[data-testid="memory-service-setup-powercontext-server"]'
+      )?.textContent ?? "",
+      /Connected/
+    )
+    assert.match(
+      ui.document.body.textContent ?? "",
+      /PowerContext Server setup/
+    )
+  } finally {
+    await ui.cleanup()
+  }
+})
+
+test("Memory observability lists every shared memory provider and skips other service identities", async () => {
+  const ui = await fixture(
+    "/labs/memory?spaceId=space-a",
+    false,
+    1,
+    "stub",
+    "en-US",
+    true
+  )
+  const { MemoryPage } = ui.load<{ MemoryPage: ComponentType }>(
+    "labs/memory/MemoryPage.tsx"
+  )
+  const base = {
+    display_scope: "ALL",
+    category: "CUSTOM",
+    description: "",
+    icon: null,
+    setup_mode: "OTHER",
+    cli_command: null,
+    config_guide: null,
+  }
+  ui.setAgentResponder(async () => ({
+    agents: [],
+    agent_types: [
+      {
+        ...base,
+        agent_name: "POWERCONTEXT_SERVER",
+        agent_product: "powercontext-server",
+        display_name: "PowerContext Server",
+        capabilities: { service_identity: true, memory_provider: true },
+      },
+      {
+        ...base,
+        agent_name: "MEMORY_X",
+        agent_product: "memory-x",
+        display_name: "Memory X",
+        capabilities: { service_identity: true, memory_provider: true },
+      },
+      {
+        ...base,
+        agent_name: "LOG_SERVICE",
+        agent_product: "log-service",
+        display_name: "Log Service",
+        capabilities: { service_identity: true },
+      },
+    ],
+    disabled_agents: [],
+  }))
+  ui.setResponder(async (path) =>
+    path.includes("/observations?") ? observation : []
+  )
+  try {
+    await ui.render(createElement(MemoryPage))
+    const cards = [
+      ...ui.document.querySelectorAll('[data-testid^="memory-service-setup-"]'),
+    ]
+    assert.deepEqual(
+      cards.map((card) => card.getAttribute("data-testid")).sort(),
+      [
+        "memory-service-setup-memory-x",
+        "memory-service-setup-powercontext-server",
+      ]
+    )
+    const body = ui.document.body.textContent ?? ""
+    assert.match(body, /Shared memory services/)
+    assert.match(body, /Connect PowerContext Server/)
+    assert.match(body, /Connect Memory X/)
+    assert.doesNotMatch(body, /Log Service/)
+  } finally {
+    await ui.cleanup()
+  }
+})
+
 test("Memory cards forward loading and failed configuration states without an import claim", async () => {
   const ui = await fixture("/labs/memory?spaceId=space-a")
   const { MemoryServerCard } = ui.load<{
@@ -4206,10 +4540,9 @@ test("Expired MCP configuration and memory observation requests share one refres
   const ui = await fixture()
   const { listMcpConfigs } =
     ui.load<typeof import("../src/labs/mcp/mcpApi.ts")>("labs/mcp/mcpApi.ts")
-  const { listMemoryObservations } =
-    ui.load<typeof import("../src/labs/memory/memoryApi.ts")>(
-      "labs/memory/memoryApi.ts"
-    )
+  const { listMemoryObservations } = ui.load<
+    typeof import("../src/labs/memory/memoryApi.ts")
+  >("labs/memory/memoryApi.ts")
   const configPath = "/api/v2/spaces/space-a/labs/mcp/configs"
   const refreshPath = "/api/v1/auth/refresh"
   const attempts = new Map<string, number>()
@@ -4263,10 +4596,10 @@ test("An MCP request canceled during refresh is not replayed", async () => {
     await assert.rejects(listMcpConfigs("space-a", controller.signal), {
       name: "AbortError",
     })
-    assert.deepEqual(ui.calls.map((call) => call.url), [
-      "/api/v2/spaces/space-a/labs/mcp/configs",
-      "/api/v1/auth/refresh",
-    ])
+    assert.deepEqual(
+      ui.calls.map((call) => call.url),
+      ["/api/v2/spaces/space-a/labs/mcp/configs", "/api/v1/auth/refresh"]
+    )
   } finally {
     await ui.cleanup()
   }
@@ -4732,7 +5065,6 @@ test("Memory summary counts a GenAI MCP recall and its native subtree once", asy
   }
 })
 
-
 test("native Memory summary exposes both major SDK operations and preserves their source navigation", async () => {
   const ui = await fixture("/trace?spaceId=space-a", false, 1, "stub", "zh-CN")
   ui.setResponder(async () => [])
@@ -4752,12 +5084,14 @@ test("native Memory summary exposes both major SDK operations and preserves thei
     ...span,
     span_id: id,
     parent_span_id: parent,
-    start_time_unix_nano: operation === "capture_content_source"
-      ? "2026-11-06T13:58:41.261825Z"
-      : "2026-11-06T13:58:41.220604Z",
-    end_time_unix_nano: operation === "capture_content_source"
-      ? "2026-11-06T13:58:41.269488Z"
-      : "2026-11-06T13:58:41.234027Z",
+    start_time_unix_nano:
+      operation === "capture_content_source"
+        ? "2026-11-06T13:58:41.261825Z"
+        : "2026-11-06T13:58:41.220604Z",
+    end_time_unix_nano:
+      operation === "capture_content_source"
+        ? "2026-11-06T13:58:41.269488Z"
+        : "2026-11-06T13:58:41.234027Z",
     attributes: {
       "agentic.tool.duration_ms": 999,
       "aivision.otlp.scope.name":
@@ -4816,20 +5150,28 @@ test("native Memory summary exposes both major SDK operations and preserves thei
 })
 
 test("memory overview drawer localizes native operations without rewriting call identity or measurements", async () => {
-  const ui = await fixture("/labs/memory?spaceId=space-a", false, 1, "stub", "zh-CN")
+  const ui = await fixture(
+    "/labs/memory?spaceId=space-a",
+    false,
+    1,
+    "stub",
+    "zh-CN"
+  )
   const { MemoryServerDrawer } = ui.load<{
     MemoryServerDrawer: ComponentType<Record<string, unknown>>
   }>("labs/memory/MemoryActivity.tsx")
-  const calls = ["prepare_context", "capture_content_source"].map((toolName, index) => ({
-    toolName,
-    transport: "http",
-    status: "ok",
-    traceId: "native-trace",
-    spanId: `sdk-${index}`,
-    durationMs: index === 0 ? 13.423 : 7.663,
-    timestamp: "2026-11-06T14:00:00Z",
-    agentProduct: "langfuse",
-  }))
+  const calls = ["prepare_context", "capture_content_source"].map(
+    (toolName, index) => ({
+      toolName,
+      transport: "http",
+      status: "ok",
+      traceId: "native-trace",
+      spanId: `sdk-${index}`,
+      durationMs: index === 0 ? 13.423 : 7.663,
+      timestamp: "2026-11-06T14:00:00Z",
+      agentProduct: "langfuse",
+    })
+  )
   const server = {
     serverId: "powercontext",
     description: "",
@@ -4861,7 +5203,9 @@ test("memory overview drawer localizes native operations without rewriting call 
     callsLimit: 200,
   }
   try {
-    await ui.render(createElement(MemoryServerDrawer, { ...props, initialTab: "calls" }))
+    await ui.render(
+      createElement(MemoryServerDrawer, { ...props, initialTab: "calls" })
+    )
     const text = ui.document.body.textContent ?? ""
     assert.match(text, /准备上下文/)
     assert.match(text, /采集内容/)
@@ -4869,16 +5213,24 @@ test("memory overview drawer localizes native operations without rewriting call 
       const label = index === 0 ? "准备上下文" : "采集内容"
       const sourceName = ui.document.querySelector(`[title="${call.toolName}"]`)
       assert.equal(sourceName?.textContent?.replace("HTTP", "").trim(), label)
-      assert.ok(ui.document.querySelector(`a[href*="focus_span=${call.spanId}"]`))
+      assert.ok(
+        ui.document.querySelector(`a[href*="focus_span=${call.spanId}"]`)
+      )
     }
-    await ui.render(createElement(MemoryServerDrawer, { ...props, initialTab: "tools" }))
-    const names = [...ui.document.querySelectorAll("table tbody tr td:first-child")]
-      .map((cell) => cell.textContent)
+    await ui.render(
+      createElement(MemoryServerDrawer, { ...props, initialTab: "tools" })
+    )
+    const names = [
+      ...ui.document.querySelectorAll("table tbody tr td:first-child"),
+    ].map((cell) => cell.textContent)
     assert.deepEqual(names, ["准备上下文", "采集内容"])
     const search = ui.document.querySelector("[data-mcp-tool-search]")
     await ui.input(search, "采集内容")
     assert.equal(ui.document.querySelectorAll("table tbody tr").length, 1)
-    assert.match(ui.document.querySelector("table tbody")?.textContent ?? "", /采集内容/)
+    assert.match(
+      ui.document.querySelector("table tbody")?.textContent ?? "",
+      /采集内容/
+    )
     assert.deepEqual(server, original)
   } finally {
     await ui.cleanup()
@@ -4888,36 +5240,126 @@ test("memory overview drawer localizes native operations without rewriting call 
 for (const language of ["zh-CN", "en-US", "ja-JP"] as const) {
   for (const kind of ["native", "mcp", "mixed"] as const) {
     test(`${language} memory ${kind} terminology follows recorded transport and preserves MCP tools`, async () => {
-      const ui = await fixture("/labs/memory?spaceId=space-a", false, 1, "stub", language)
-      const { MemoryServerDrawer } = ui.load<{ MemoryServerDrawer: ComponentType<Record<string, unknown>> }>("labs/memory/MemoryActivity.tsx")
-      const { MemoryServerCard } = ui.load<{ MemoryServerCard: ComponentType<Record<string, unknown>> }>("labs/memory/MemoryServerCard.tsx")
-      const { MemoryOverview } = ui.load<{ MemoryOverview: ComponentType<Record<string, unknown>> }>("labs/memory/MemoryOverview.tsx")
+      const ui = await fixture(
+        "/labs/memory?spaceId=space-a",
+        false,
+        1,
+        "stub",
+        language
+      )
+      const { MemoryServerDrawer } = ui.load<{
+        MemoryServerDrawer: ComponentType<Record<string, unknown>>
+      }>("labs/memory/MemoryActivity.tsx")
+      const { MemoryServerCard } = ui.load<{
+        MemoryServerCard: ComponentType<Record<string, unknown>>
+      }>("labs/memory/MemoryServerCard.tsx")
+      const { MemoryOverview } = ui.load<{
+        MemoryOverview: ComponentType<Record<string, unknown>>
+      }>("labs/memory/MemoryOverview.tsx")
       const titles = {
-        "zh-CN": { native: "已调用操作", mcp: "已调用工具", mixed: "操作与工具", name: "操作", shown: "项操作" },
-        "en-US": { native: "Called operations", mcp: "Called tools", mixed: "Operations and tools", name: "Operation", shown: "operations" },
-        "ja-JP": { native: "呼び出した操作", mcp: "呼び出し済みツール", mixed: "操作・ツール", name: "操作", shown: "操作" },
+        "zh-CN": {
+          native: "已调用操作",
+          mcp: "已调用工具",
+          mixed: "操作与工具",
+          name: "操作",
+          shown: "项操作",
+        },
+        "en-US": {
+          native: "Called operations",
+          mcp: "Called tools",
+          mixed: "Operations and tools",
+          name: "Operation",
+          shown: "operations",
+        },
+        "ja-JP": {
+          native: "呼び出した操作",
+          mcp: "呼び出し済みツール",
+          mixed: "操作・ツール",
+          name: "操作",
+          shown: "操作",
+        },
       }[language]
-      const tools = (kind === "mixed" ? ["http", "mcp"] : [kind === "native" ? "http" : "mcp"]).map((transport, index) => ({
-        toolName: index ? "search_memory" : "prepare_context", transport, calls: 1, errors: 0,
-        errorRate: 0, durationSamples: 1, p50Ms: 13.423, p95Ms: 13.423,
+      const tools = (
+        kind === "mixed"
+          ? ["http", "mcp"]
+          : [kind === "native" ? "http" : "mcp"]
+      ).map((transport, index) => ({
+        toolName: index ? "search_memory" : "prepare_context",
+        transport,
+        calls: 1,
+        errors: 0,
+        errorRate: 0,
+        durationSamples: 1,
+        p50Ms: 13.423,
+        p95Ms: 13.423,
       }))
       const server = {
-        serverId: "powercontext", description: "", sourceAgents: ["fixture"], calls: tools.length,
-        errors: 0, errorRate: 0, durationSamples: tools.length, p50Ms: 13.423, p95Ms: 13.423,
-        searchCalls: 1, searchHitCalls: 1, searchHitRate: 1, tools, recentCalls: [], entries: [],
+        serverId: "powercontext",
+        description: "",
+        sourceAgents: ["fixture"],
+        calls: tools.length,
+        errors: 0,
+        errorRate: 0,
+        durationSamples: tools.length,
+        p50Ms: 13.423,
+        p95Ms: 13.423,
+        searchCalls: 1,
+        searchHitCalls: 1,
+        searchHitRate: 1,
+        tools,
+        recentCalls: [],
+        entries: [],
       }
       const original = structuredClone(server)
-      const overview = { serverCount: 1, calledToolCount: tools.length, calls: tools.length, searchCalls: 1, searchHitCalls: 1, searchHitRate: 1, p50Ms: 13.423, p95Ms: 13.423 }
+      const overview = {
+        serverCount: 1,
+        calledToolCount: tools.length,
+        calls: tools.length,
+        searchCalls: 1,
+        searchHitCalls: 1,
+        searchHitRate: 1,
+        p50Ms: 13.423,
+        p95Ms: 13.423,
+      }
       try {
-        await ui.render(createElement("div", null,
-          createElement(MemoryOverview, { overview, servers: [server] }),
-          createElement(MemoryServerCard, { server, statsAvailable: true, onOpen() {} }),
-          createElement(MemoryServerDrawer, { server, statsAvailable: true, initialTab: "tools", callsLimit: 200, onClose() {}, onImportConfig() {}, onDeleteConfig() {}, onTabChange() {} })
-        ))
-        const tab = [...ui.document.querySelectorAll('[role="tab"]')].find(el => el.getAttribute("data-state") === "active")
+        await ui.render(
+          createElement(
+            "div",
+            null,
+            createElement(MemoryOverview, { overview, servers: [server] }),
+            createElement(MemoryServerCard, {
+              server,
+              statsAvailable: true,
+              onOpen() {},
+            }),
+            createElement(MemoryServerDrawer, {
+              server,
+              statsAvailable: true,
+              initialTab: "tools",
+              callsLimit: 200,
+              onClose() {},
+              onImportConfig() {},
+              onDeleteConfig() {},
+              onTabChange() {},
+            })
+          )
+        )
+        const tab = [...ui.document.querySelectorAll('[role="tab"]')].find(
+          (el) => el.getAttribute("data-state") === "active"
+        )
         assert.equal(tab?.textContent, `${titles[kind]}${tools.length}`)
-        assert.equal(ui.document.querySelector("table thead th")?.textContent,
-          kind === "native" ? titles.name : kind === "mixed" ? titles.mixed : language === "zh-CN" ? "工具" : language === "en-US" ? "Tool" : "ツール")
+        assert.equal(
+          ui.document.querySelector("table thead th")?.textContent,
+          kind === "native"
+            ? titles.name
+            : kind === "mixed"
+              ? titles.mixed
+              : language === "zh-CN"
+                ? "工具"
+                : language === "en-US"
+                  ? "Tool"
+                  : "ツール"
+        )
         const text = ui.document.body.textContent ?? ""
         if (kind === "native") {
           assert.doesNotMatch(text, new RegExp(titles.mcp))
@@ -4927,65 +5369,143 @@ for (const language of ["zh-CN", "en-US", "ja-JP"] as const) {
           assert.doesNotMatch(text, new RegExp(titles.native))
           assert.match(text, /prepare_context/)
         }
-        const labels = [...ui.document.querySelectorAll("dt")].map(el => el.textContent)
-        assert.ok(labels.some(label => label?.toLowerCase().includes((kind === "mixed" ? titles.mixed : titles[kind]).toLowerCase())))
-        await ui.input(ui.document.querySelector("[data-mcp-tool-search]"), "not-a-record")
-        assert.equal(tab?.textContent, `${titles[kind]}${tools.length}`, "filtering cannot change terminology or aggregate count")
+        const labels = [...ui.document.querySelectorAll("dt")].map(
+          (el) => el.textContent
+        )
+        assert.ok(
+          labels.some((label) =>
+            label
+              ?.toLowerCase()
+              .includes(
+                (kind === "mixed" ? titles.mixed : titles[kind]).toLowerCase()
+              )
+          )
+        )
+        await ui.input(
+          ui.document.querySelector("[data-mcp-tool-search]"),
+          "not-a-record"
+        )
+        assert.equal(
+          tab?.textContent,
+          `${titles[kind]}${tools.length}`,
+          "filtering cannot change terminology or aggregate count"
+        )
         assert.deepEqual(server, original)
-      } finally { await ui.cleanup() }
+      } finally {
+        await ui.cleanup()
+      }
     })
   }
 }
 
 test("memory terminology stays conservative for mixed engines, colliding names and missing transport", async () => {
   const ui = await fixture()
-  const { memoryCallEntity } = ui.load<{ memoryCallEntity: (servers: unknown[]) => string | undefined }>("labs/memory/memoryMcpPresentation.ts")
+  const { memoryCallEntity } = ui.load<{
+    memoryCallEntity: (servers: unknown[]) => string | undefined
+  }>("labs/memory/memoryMcpPresentation.ts")
   const server = (transport?: string, serverId = "powercontext") => ({
-    serverId, tools: [{ toolName: "prepare_context", transport, calls: 1 }], recentCalls: [],
+    serverId,
+    tools: [{ toolName: "prepare_context", transport, calls: 1 }],
+    recentCalls: [],
   })
   try {
     assert.equal(memoryCallEntity([server("http")]), "native")
     assert.equal(memoryCallEntity([server("mcp")]), undefined)
     assert.equal(memoryCallEntity([server(undefined)]), undefined)
-    assert.equal(memoryCallEntity([server("http", "another-engine")]), undefined)
-    assert.equal(memoryCallEntity([{ serverId: "powercontext", tools: [], recentCalls: [] }]), undefined)
-    assert.equal(memoryCallEntity([server("http"), server("mcp", "another-engine")]), "mixed")
+    assert.equal(
+      memoryCallEntity([server("http", "another-engine")]),
+      undefined
+    )
+    assert.equal(
+      memoryCallEntity([
+        { serverId: "powercontext", tools: [], recentCalls: [] },
+      ]),
+      undefined
+    )
+    assert.equal(
+      memoryCallEntity([server("http"), server("mcp", "another-engine")]),
+      "mixed"
+    )
     assert.equal(memoryCallEntity([server("http"), server(undefined)]), "mixed")
-    assert.equal(memoryCallEntity([{ ...server("http"), recentCalls: [{ toolName: "prepare_context", transport: "mcp" }] }]), "mixed")
-  } finally { await ui.cleanup() }
+    assert.equal(
+      memoryCallEntity([
+        {
+          ...server("http"),
+          recentCalls: [{ toolName: "prepare_context", transport: "mcp" }],
+        },
+      ]),
+      "mixed"
+    )
+  } finally {
+    await ui.cleanup()
+  }
 })
 
 test("whole-window memory kinds survive API adaptation when recent calls hide the native record", async () => {
   const ui = await fixture()
-  const { listMemoryObservations } = ui.load<{ listMemoryObservations: (p: Record<string, unknown>) => Promise<{ servers: unknown[] }> }>("labs/memory/memoryApi.ts")
-  const { memoryMcpDetail } = ui.load<{ memoryMcpDetail: (s: unknown, available: boolean) => { callEntity?: string; stats: { calls: number } } }>("labs/memory/memoryMcpPresentation.ts")
+  const { listMemoryObservations } = ui.load<{
+    listMemoryObservations: (
+      p: Record<string, unknown>
+    ) => Promise<{ servers: unknown[] }>
+  }>("labs/memory/memoryApi.ts")
+  const { memoryMcpDetail } = ui.load<{
+    memoryMcpDetail: (
+      s: unknown,
+      available: boolean
+    ) => { callEntity?: string; stats: { calls: number } }
+  }>("labs/memory/memoryMcpPresentation.ts")
   ui.setResponder(async () => ({
-    overview: { calls: 202 }, entries: [],
-    servers: [{
-      serverId: "powercontext", sourceAgents: [], callKinds: ["native", "mcp"],
-      stats: { calls: 202, errors: 0, durationSamples: 202, errorRate: 0 }, memoryStats: {},
-      tools: [{ toolName: "prepare_context", transport: "mcp", stats: { calls: 202 } }],
-      recentCalls: [{ toolName: "prepare_context", transport: "mcp", timestamp: "2026-11-06T14:00:00Z" }],
-    }],
+    overview: { calls: 202 },
+    entries: [],
+    servers: [
+      {
+        serverId: "powercontext",
+        sourceAgents: [],
+        callKinds: ["native", "mcp"],
+        stats: { calls: 202, errors: 0, durationSamples: 202, errorRate: 0 },
+        memoryStats: {},
+        tools: [
+          {
+            toolName: "prepare_context",
+            transport: "mcp",
+            stats: { calls: 202 },
+          },
+        ],
+        recentCalls: [
+          {
+            toolName: "prepare_context",
+            transport: "mcp",
+            timestamp: "2026-11-06T14:00:00Z",
+          },
+        ],
+      },
+    ],
   }))
   try {
-    const result = await listMemoryObservations({ spaceId: "space-a", agentProduct: "fixture", timeRange: "1h" })
+    const result = await listMemoryObservations({
+      spaceId: "space-a",
+      agentProduct: "fixture",
+      timeRange: "1h",
+    })
     const detail = memoryMcpDetail(result.servers[0], true)
     assert.equal(detail.callEntity, "mixed")
     assert.equal(detail.stats.calls, 202)
-  } finally { await ui.cleanup() }
+  } finally {
+    await ui.cleanup()
+  }
 })
 
 test("MCP batch writes submit only explicit overwrite versions", async () => {
   const ui = await fixture()
-  const { saveMcpConfigBatch } = ui.load<typeof import("../src/labs/mcp/mcpApi.ts")>(
-    "labs/mcp/mcpApi.ts"
-  )
+  const { saveMcpConfigBatch } =
+    ui.load<typeof import("../src/labs/mcp/mcpApi.ts")>("labs/mcp/mcpApi.ts")
   ui.setResponder(async () => [])
   try {
-    await saveMcpConfigBatch("space-a", [{ ...config("github"), transport: "http" }], [
-      { name: "github", version: "2026-11-06T14:00:00+00:00" },
-    ])
+    await saveMcpConfigBatch(
+      "space-a",
+      [{ ...config("github"), transport: "http" }],
+      [{ name: "github", version: "2026-11-06T14:00:00+00:00" }]
+    )
     const request = ui.calls.find(({ init }) => init?.method === "PUT")
     assert.ok(request)
     assert.deepEqual(JSON.parse(String(request.init?.body)).overwrites, [
@@ -4998,9 +5518,8 @@ test("MCP batch writes submit only explicit overwrite versions", async () => {
 
 test("MCP removal carries the complete service name as a query value", async () => {
   const ui = await fixture()
-  const { deleteMcpConfig } = ui.load<typeof import("../src/labs/mcp/mcpApi.ts")>(
-    "labs/mcp/mcpApi.ts"
-  )
+  const { deleteMcpConfig } =
+    ui.load<typeof import("../src/labs/mcp/mcpApi.ts")>("labs/mcp/mcpApi.ts")
   ui.setResponder(async () => null)
   try {
     await deleteMcpConfig("space-a", "Team/Docs")

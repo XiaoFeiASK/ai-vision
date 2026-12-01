@@ -532,7 +532,6 @@ function AgentMarketContent({
     integrations,
     builtInAgents,
     pluginAgents: customAgents,
-    serviceAgents,
   } = getAgentMarketGroups(agentTypes)
   const builtInThemes = getCardThemes(
     builtInAgents.map((agentType) => agentType.agent_product)
@@ -789,27 +788,6 @@ function AgentMarketContent({
 
   return (
     <div data-product-guide="agent-market" className="space-y-8">
-      {serviceAgents.length > 0 && (
-        <div className="space-y-3">
-          <div>
-            <h3 className="text-sm font-medium text-foreground">
-              {t("agentAccess.serviceGroup")}
-            </h3>
-            <p className="text-xs text-muted-foreground">
-              {t("agentAccess.serviceGroupHint")}
-            </p>
-          </div>
-          <div className={CARD_GRID}>
-            {serviceAgents.map((agentType, index) =>
-              renderMarketCard(agentType, {
-                background: getMarketTheme(agentType.agent_product, index)
-                  .gradientCss,
-              })
-            )}
-          </div>
-        </div>
-      )}
-
       {integrations.length > 0 && (
         <div className="space-y-3">
           <h3 className="text-sm font-medium text-foreground">
@@ -1120,7 +1098,8 @@ function OnboardingDialog({
                   spaceId={spaceId}
                   agentUuid={modalAgent.agentUuid}
                 />
-                {isConfigGuideV2(configGuide) && (
+                {isConfigGuideV2(configGuide) &&
+                  !isServiceIdentity(modalAgent.capabilities) && (
                   <OnboardingGuideSections
                     guide={configGuide}
                     hasInstallationCommand={false}

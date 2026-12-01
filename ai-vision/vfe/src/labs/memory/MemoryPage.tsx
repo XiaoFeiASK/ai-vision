@@ -33,6 +33,7 @@ import { MemoryIntroBanner } from "./MemoryIntroBanner"
 import { MemoryServerDrawer } from "./MemoryActivity"
 import { MemoryOverview } from "./MemoryOverview"
 import { MemoryServerCard } from "./MemoryServerCard"
+import { MemoryServiceSetup } from "./MemoryServiceSetup"
 import { listMemoryObservations } from "./memoryApi"
 import { declaredMemorySemantics } from "./memoryDisplay"
 import type { MemoryServer } from "./types"
@@ -44,7 +45,10 @@ export function MemoryPage() {
   const queryClient = useQueryClient()
   const { currentSpace } = useSpace()
   const canManage = currentSpace?.role === 1
-  const { currentAgent } = useAgent()
+  const canManageServices =
+    currentSpace?.permissions?.includes("agent.manage") ??
+    currentSpace?.role === 1
+  const { currentAgent, agents = [], agentTypes = [] } = useAgent()
   const { fromTimestamp, isCustom, timeRange, toTimestamp, refreshTick } =
     useTimeFilter()
   const [keyword, setKeyword] = useState("")
@@ -74,6 +78,24 @@ export function MemoryPage() {
   }
 
   const spaceId = currentSpace?.id ?? ""
+  const memoryServiceSetups = useMemo(() => {
+    return agentTypes
+      .filter(
+        (agentType) =>
+          agentType.capabilities?.service_identity === true &&
+          agentType.capabilities?.memory_provider === true
+      )
+      .map((agentType) => ({
+        agentType,
+        agent: agents.find(
+          (candidate) =>
+            candidate.status !== 0 &&
+            (candidate.agent_product === agentType.agent_product ||
+              candidate.agent_name === agentType.agent_name)
+        ),
+      }))
+      .filter(({ agent }) => canManageServices || !!agent)
+  }, [agents, agentTypes, canManageServices])
   const agentProduct =
     scope === "space" ? "" : (currentAgent?.agent_product ?? "")
   const agentUuid = scope === "space" ? undefined : currentAgent?.uuid
@@ -97,7 +119,8 @@ export function MemoryPage() {
     ]
   )
 
-  const canQueryStats = !!spaceId && (scope === "space" || !!params.agentProduct)
+  const canQueryStats =
+    !!spaceId && (scope === "space" || !!params.agentProduct)
   const statsQuery = useQuery({
     queryKey: ["labs", "memory", "observations", params],
     queryFn: ({ signal }) => listMemoryObservations(params, signal),
@@ -276,11 +299,6 @@ export function MemoryPage() {
         </div>
 
         {scope === "agent" ? <LabsAgentQueryNotice /> : null}
-        {scope === "space" ? (
-          <p className="text-sm text-muted-foreground">
-            {t("labs.memory.scope.spaceHint")}
-          </p>
-        ) : null}
         {canQueryStats ? (
           <LabsCatalogueOverview loading={statsQuery.isLoading}>
             {data ? (
@@ -290,6 +308,25 @@ export function MemoryPage() {
               />
             ) : null}
           </LabsCatalogueOverview>
+        ) : null}
+        {memoryServiceSetups.length > 0 ? (
+          <section
+            data-testid="memory-service-setups"
+            className="flex flex-col gap-2"
+          >
+            <h2 className="text-sm font-medium text-foreground">
+              {t("labs.memory.serviceSetup.sectionTitle")}
+            </h2>
+            <div className="flex flex-col gap-2">
+              {memoryServiceSetups.map(({ agentType, agent }) => (
+                <MemoryServiceSetup
+                  key={agentType.agent_product}
+                  agentType={agentType}
+                  agent={agent}
+                />
+              ))}
+            </div>
+          </section>
         ) : null}
         <section className="flex flex-col gap-3">
           <LabsServerCatalogueToolbar

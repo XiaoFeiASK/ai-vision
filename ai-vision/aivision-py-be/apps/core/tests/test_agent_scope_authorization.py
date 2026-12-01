@@ -27,7 +27,13 @@ from apps.core.services.agent_routing import (
     resolve_routable_space_agent,
     resolve_space_agent_for_query,
 )
-from apps.core.trace_query.routing import _select_route_record, get_trace_datasource
+from apps.core.trace_query.routing import (
+    _select_route_record,
+    get_trace_datasource,
+    resolve_space_signoz_datasource,
+    resolve_trace_route,
+    resolve_trace_source_system,
+)
 from apps.core.trace_query.types import TraceProviderNotConfiguredError
 from apps.core.views.v2_query import _load_space_agent_query_route
 
@@ -364,6 +370,49 @@ class AgentScopeAuthorizationTests(TestCase):
             self.space,
             agent_product="DeletedDatasourceProduct",
         )
+
+    def test_space_signoz_datasource_uses_the_first_route_when_no_unique_default(self):
+        first_type = self._create_agent_type(
+            agent_name="space-route-first",
+            agent_product="SpaceRouteFirst",
+        )
+        second_type = self._create_agent_type(
+            agent_name="space-route-second",
+            agent_product="SpaceRouteSecond",
+        )
+        self._bind_agent(agent_type=first_type)
+        self._bind_agent(agent_type=second_type)
+        first = self._create_datasource(agent_type=first_type)
+        self._create_datasource(agent_type=second_type)
+
+        self.assertEqual(resolve_space_signoz_datasource(self.space), first)
+
+    def test_space_trace_route_returns_the_provider_actually_selected(self):
+        langfuse_type = self._create_agent_type(
+            agent_name="space-langfuse-route",
+            agent_product="SpaceLangfuseRoute",
+        )
+        self._bind_agent(agent_type=langfuse_type)
+        langfuse = self._create_datasource(
+            agent_type=langfuse_type,
+            source_system="langfuse",
+        )
+
+        signoz_type = self._create_agent_type(
+            agent_name="space-signoz-route",
+            agent_product="SpaceSignozRoute",
+        )
+        self._bind_agent(agent_type=signoz_type)
+        signoz = self._create_datasource(agent_type=signoz_type)
+        signoz.is_default = 0
+        signoz.save(update_fields=["is_default"])
+
+        self.assertEqual(
+            resolve_trace_route(self.space),
+            ("langfuse", langfuse),
+        )
+        self.assertEqual(resolve_trace_source_system(self.space), "langfuse")
+        self.assertEqual(resolve_space_signoz_datasource(self.space), signoz)
 
     def test_trace_datasource_selector_rejects_same_source_ambiguity(self):
         records = [

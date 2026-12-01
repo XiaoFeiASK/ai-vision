@@ -560,33 +560,37 @@ class PowerContextServerAcceptance:
                 f"Memory call spanId is not the canonical {operation} span"
             )
 
+        dependency = self._matching(spans, operation, "dependency")
         transport = self._matching(spans, operation, "transport")
         application = self._matching(spans, operation, "application")
         stage_name = "memory.search" if operation == "prepare_context" else "memory.capture"
         stage = self._matching(spans, stage_name, "stage")
-        if len(transport) != 1 or len(application) != 1 or len(stage) != 1:
+        if (
+            len(dependency) > 1
+            or len(transport) > 1
+            or len(application) != 1
+            or len(stage) != 1
+        ):
             raise AcceptanceError(
                 f"Trace detail for {operation} does not contain one "
-                "transport -> application -> stage chain"
+                "application -> stage chain with at most one dependency "
+                "and transport"
             )
-        transport, application, stage = transport[0], application[0], stage[0]
-        if (
-            _span_id(transport) != _span_id(canonical)
-            and _parent_id(transport) != _span_id(canonical)
-        ):
+        chain = [*dependency, *transport, *application, *stage]
+        if _span_id(chain[0]) != _span_id(canonical):
             raise AcceptanceError(
-                f"Trace detail for {operation} has a broken canonical parent chain"
+                f"Trace detail for {operation} has an inconsistent canonical span"
             )
-        if _parent_id(application) != _span_id(transport):
-            raise AcceptanceError(f"Trace detail for {operation} has a broken parent chain")
-        if _parent_id(stage) != _span_id(application):
-            raise AcceptanceError(f"Trace detail for {operation} has a broken stage parent")
+        for parent, child in zip(chain, chain[1:]):
+            if _parent_id(child) != _span_id(parent):
+                raise AcceptanceError(
+                    f"Trace detail for {operation} has a broken parent chain"
+                )
 
-        for span, unit in (
-            (transport, "transport"),
-            (application, "application"),
-            (stage, "stage"),
-        ):
+        for span in chain:
+            unit = _unit(span)
+            if unit == "dependency":
+                continue
             if _scope_name(span) != "powercontext.server":
                 raise AcceptanceError(f"Trace detail for {operation} lost its scope")
             if _operation(span) != (operation if unit != "stage" else stage_name):
@@ -595,7 +599,7 @@ class PowerContextServerAcceptance:
                 raise AcceptanceError(f"Trace detail for {operation} has a wrong unit")
             if _outcome(span) != "success":
                 raise AcceptanceError(f"Trace detail for {operation} did not report success")
-        for span in (application, stage):
+        for span in (*application, *stage):
             reported_scope = _scope_id(span)
             if reported_scope and reported_scope != scope_id:
                 raise AcceptanceError(f"Trace detail for {operation} has another Scope")
@@ -605,18 +609,18 @@ class PowerContextServerAcceptance:
                 )
 
         if operation == "prepare_context":
-            if _attribute_int(stage, "powercontext.memory.search.result_count") != 1:
+            if _attribute_int(stage[0], "powercontext.memory.search.result_count") != 1:
                 raise AcceptanceError("prepare trace did not report one search result")
-        elif _attribute_int(stage, "powercontext.memory.capture.source_count") != 1:
+        elif _attribute_int(stage[0], "powercontext.memory.capture.source_count") != 1:
             raise AcceptanceError("capture trace did not report one source")
 
         return {
             "traceId": trace_id,
             "spans": spans,
             "canonical": canonical,
-            "transport": transport,
-            "application": application,
-            "stage": stage,
+            "chain": chain,
+            "application": application[0],
+            "stage": stage[0],
         }
 
     def verify_public_trace(self, call, operation, trace):
@@ -658,10 +662,7 @@ class PowerContextServerAcceptance:
         stage = by_id.get(stage_id)
         if stage is None or stage_name not in str(stage.get("name") or ""):
             raise AcceptanceError(f"public Trace read lacks the {operation} stage")
-        expected_ids = [call["spanId"]]
-        if _unit(trace["canonical"]) == "dependency":
-            expected_ids.append(_span_id(trace["transport"]))
-        expected_ids.extend((application_id, stage_id))
+        expected_ids = [_span_id(span) for span in trace["chain"]]
 
         path = []
         seen = set()
@@ -744,11 +745,11 @@ class PowerContextServerAcceptance:
             "traces": {
                 "prepare_context": {
                     "traceId": prepare_trace["traceId"],
-                    "spanId": _span_id(prepare_trace["transport"]),
+                    "spanId": _span_id(prepare_trace["canonical"]),
                 },
                 "capture_content_source": {
                     "traceId": capture_trace["traceId"],
-                    "spanId": _span_id(capture_trace["transport"]),
+                    "spanId": _span_id(capture_trace["canonical"]),
                 },
             },
             "publicTraceChecked": not self.skip_public_trace,

@@ -148,5 +148,10 @@ export interface MemoryObservationResult {
     to: string
     agentProduct: string
     agentUuid: string | null
+    datasource?: {
+      sourceSystem: string
+      agentProduct: string | null
+      coverage: "agent_trace_endpoint" | "space_default_trace_endpoint"
+    } | null
   } | null
 }

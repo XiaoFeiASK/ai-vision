@@ -65,6 +65,7 @@ def _identity_values() -> dict:
         "description": DESCRIPTION,
         "capabilities": {
             "service_identity": True,
+            "memory_provider": True,
             "supports_dashboard": True,
             "supports_trace": True,
         },
