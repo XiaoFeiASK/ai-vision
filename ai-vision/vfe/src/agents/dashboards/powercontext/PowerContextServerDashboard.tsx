@@ -50,6 +50,7 @@ export function PowerContextServerDashboard({
       agentUuid ?? "",
       window.from,
       window.to,
+      refreshTick,
     ],
     queryFn: ({ signal }) =>
       listMemoryObservations(
