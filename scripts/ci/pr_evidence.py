@@ -78,6 +78,16 @@ def validate_event_naming(pr):
     return validate_naming(branch, pr.get('title'), base=base['ref'], same_repo=same_repo), None
 
 
+def refactor_triage_note(pr):
+    refactor_branch = pr['head']['ref'].startswith('refactor/')
+    labelled = any(label['name'].casefold() == 'refactor' for label in pr.get('labels', []))
+    if refactor_branch and not labelled:
+        return 'Triage: add the `refactor` label to this PR after verifying that it preserves observable behavior.'
+    if labelled and not refactor_branch:
+        return 'Triage: review the `refactor` label. The branch and title describe a different type of change.'
+    return None
+
+
 def has_content(lines):
     for line in lines:
         value = re.sub(r'^\s*(?:[-*+]\s*|\d+[.)]\s*)?(?:\[[ xX]\]\s*)?', '', line).strip()
@@ -145,6 +155,7 @@ def main():
     if names_requested and (args.body_file is None or args.title is None or args.branch is None):
         parser.error('--title and --branch must be supplied together with --body-file')
     naming_errors, naming_note = [], None
+    triage_note = None
     try:
         if args.body_file is not None:
             body = args.body_file.read_text(encoding='utf-8')
@@ -155,6 +166,8 @@ def main():
             pr = event['pull_request']
             body = pr.get('body')
             naming_errors, naming_note = validate_event_naming(pr)
+            if not naming_errors and not naming_note:
+                triage_note = refactor_triage_note(pr)
     except (OSError, ValueError, KeyError, AttributeError, TypeError):
         errors = ['Cannot read the PR input. Check the input file and rerun.']
     else:
@@ -165,6 +178,8 @@ def main():
     lines += ['Information required:', '', *('- ' + error for error in errors)] if errors else ['All four required sections contain content.']
     if not errors and not naming_note and (args.event is not None or names_requested):
         lines.append('Branch name and PR title pass the naming check.')
+    if triage_note:
+        lines += ['', triage_note]
     lines += ['', 'The material check does not authenticate tests, screenshots, tested SHAs, or business results; maintainers must still perform manual review.',
               'This result applies to the triggering input snapshot; it does not provide an atomic gate between metadata edits and merging.', '']
     summary = '\n'.join(lines)

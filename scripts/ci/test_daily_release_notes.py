@@ -21,6 +21,8 @@ class DailyReleaseNotesTests(unittest.TestCase):
         groups = yaml.safe_load(config.read_text())["changelog"]["categories"]
         self.assertEqual([group["title"] for group in groups], list(CATEGORIES.values()))
         self.assertEqual(groups[-1]["labels"], ["*"])
+        refactor_group = next(group for group in groups if "refactor" in group["labels"])
+        self.assertEqual(refactor_group["title"], CATEGORIES["engineering"])
 
     def test_daily_falls_back_to_title_after_github_labels_and_preserves_unknown_entries(self):
         labelled_fix = entry(1, "feat(cli): More detailed status")
@@ -28,12 +30,13 @@ class DailyReleaseNotesTests(unittest.TestCase):
         docs = entry(3, "docs: Explain upgrades")
         ci = entry(4, "ci: Qualify both databases")
         other = entry(5, "Improve the parser")
+        refactor = entry(6, "refactor(trace): Share the span reader")
         generated = "\n".join(["## What's Changed", "### " + CATEGORIES["fixes"], labelled_fix,
-                               "### " + CATEGORIES["other"], feature, docs, ci, other])
+                               "### " + CATEGORIES["other"], feature, docs, ci, other, refactor])
         expected = "\n".join(["## What's Changed", "### " + CATEGORIES["features"], feature,
                               "### " + CATEGORIES["fixes"], labelled_fix,
                               "### " + CATEGORIES["documentation"], docs,
-                              "### " + CATEGORIES["engineering"], ci, "### " + CATEGORIES["other"], other])
+                              "### " + CATEGORIES["engineering"], ci, refactor, "### " + CATEGORIES["other"], other])
         with patch("release_publish.api", return_value={"body": generated}) as github:
             for channel, result in (("daily", expected), ("dev", generated)):
                 plan = {"channel": channel, "source_sha": "a" * 40, "release_tag": "v0.1.0-test"}

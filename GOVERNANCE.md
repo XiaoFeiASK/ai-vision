@@ -36,7 +36,7 @@ Record confirmations only after the people involved consent to the responsibilit
 
 ## Contributions and decisions
 
-- Submit focused PRs for routine fixes, tests, and documentation. Follow the [contribution guide](CONTRIBUTING.md#branches-and-prs) for the current PR target.
+- Submit focused PRs for routine fixes, refactors, tests, and documentation. When triaging a refactor, identify the behavior callers rely on. During review, check that the change preserves it. Follow the [contribution guide](CONTRIBUTING.md#branches-and-prs) for the current PR target, classification, and naming.
 - Before merging, obtain review from at least one relevant maintainer other than the author, using [REVIEW.md](REVIEW.md). For changes spanning components, ask the relevant maintainers to confirm interfaces and impact. One person may review multiple components they understand. Existing maintainers arrange suitable reviewers.
 - Authors provide validation, results, and unverified scope that correspond to the change. Visible UI changes need real screenshots; interaction changes need behavioral assertions or a recording. The contribution guide defines when each applies.
 - Align on cross-component protocols, public compatibility commitments, major architecture changes, or governance changes through an issue or RFC before implementation. Record the decision maker, rationale, scope, and effective conditions in the PR or discussion. Routine changes do not require an RFC.

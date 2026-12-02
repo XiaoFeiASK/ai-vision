@@ -1,0 +1,23 @@
+name: Refactor
+description: Propose an internal code change that preserves observable behavior.
+title: "refactor: "
+labels: ["refactor"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        English and Chinese are welcome. Name the component and the code you want to reorganize.
+  - type: textarea
+    id: motivation
+    attributes:
+      label: Motivation and scope
+      description: Identify the code involved and explain what makes it hard to maintain.
+    validations:
+      required: true
+  - type: textarea
+    id: behavior
+    attributes:
+      label: Behavior to preserve
+      description: Give an example of what users or callers can do today and how reviewers can check it after the refactor.
+    validations:
+      required: true

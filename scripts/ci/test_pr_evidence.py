@@ -88,6 +88,32 @@ class EvidenceTests(unittest.TestCase):
                 })
                 self.assertEqual(result.returncode, expected, result.stdout)
 
+    def test_refactor_label_reminder_preserves_fork_naming_and_evidence_checks(self):
+        for kind, labels, reminder in (
+            ('refactor', [], 'add the `refactor` label'),
+            ('refactor', ['area: traces', 'Refactor'], None),
+            ('fix', ['refactor'], 'review the `refactor` label'),
+            ('fix', [], None),
+        ):
+            with self.subTest(kind=kind, labels=labels):
+                metadata = {
+                    'head': {'ref': f'{kind}/skill-display', 'repo': {'id': 2}},
+                    'title': f'{kind}(skill): Share recognition logic',
+                    'labels': [{'name': label} for label in labels],
+                }
+                result, summary = self.check(BODY, metadata=metadata)
+                self.assertEqual(result.returncode, 0, summary)
+                if reminder:
+                    self.assertIn(reminder, summary)
+                else:
+                    self.assertNotIn('Triage:', summary)
+        result, summary = self.check(BODY, metadata={
+            'head': {'ref': 'refactor/skill-display'}, 'title': 'fix(skill): Share recognition logic',
+            'labels': [{'name': 'refactor'}],
+        })
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('match the branch prefix', summary)
+
     def test_dependabot_exception_preserves_body_check(self):
         metadata = {'title': 'Bump example from 1 to 2', 'head': {'ref': 'dependabot/go_modules/example'},
                     'user': {'login': 'dependabot[bot]', 'type': 'Bot'}}

@@ -14,6 +14,7 @@ changelog:
     - title: Engineering / 工程与构建
       labels:
         - engineering
+        - refactor
         - dependencies
     - title: Other Changes / 其他更新
       labels:
