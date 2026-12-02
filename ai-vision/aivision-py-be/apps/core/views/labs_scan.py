@@ -51,6 +51,7 @@ def collect_span_window(
     limit_code: int,
     allow_legacy_single_page: bool = False,
     max_workers: int = MAX_SCAN_WORKERS,
+    unsupported_reason: str | None = None,
 ) -> dict:
     """Refuse partial, duplicated or changing storage windows."""
     spans: list[dict] = []
@@ -82,6 +83,7 @@ def collect_span_window(
                 raise TraceQueryServiceError(
                     f"{label[0].upper() + label[1:]} span queries are not supported by this trace data source",
                     3011,
+                    reason=unsupported_reason,
                 )
             items = scan.get("spans") if isinstance(scan, dict) else None
             meta = scan.get("spanMeta") if isinstance(scan, dict) else None

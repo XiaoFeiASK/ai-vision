@@ -5,6 +5,7 @@ import json
 import os
 import unittest
 from contextlib import redirect_stdout
+from datetime import datetime, timedelta, timezone
 from unittest import mock
 from urllib.parse import urlsplit
 
@@ -142,6 +143,13 @@ def _memory_payload(*, calls=None, overview=None, evidence=None, servers=None):
             "servers": servers,
         }
     }
+
+
+def _timestamp_calls(payload, at):
+    stamp = at.isoformat().replace("+00:00", "Z")
+    for call in payload["data"]["servers"][0]["recentCalls"]:
+        call["timestamp"] = stamp
+    return payload
 
 
 class FakeServer:
@@ -358,6 +366,25 @@ class PowerContextServerAcceptanceTests(unittest.TestCase):
         self.assertEqual(paths.count("/v1/sources/content"), 1)
         self.assertNotIn("/v1/memory/flush", paths)
 
+    def test_contradictory_overview_totals_are_rejected(self):
+        payload = _memory_payload(
+            overview={
+                "calls": 0,
+                "searchCalls": 0,
+                "totalHits": 0,
+                "errors": 0,
+                "unknownStatusCalls": 0,
+                "reportedStatusCalls": 0,
+            }
+        )
+        fake = FakeServer(memory_payload=payload)
+
+        with self.assertRaisesRegex(
+            probe.AcceptanceError,
+            "overview.calls=0 does not match the 2 calls",
+        ):
+            _run(fake).run()
+
     def test_dependency_layer_is_accepted_as_the_canonical_span(self):
         payload = _memory_payload()
         for call in payload["data"]["servers"][0]["recentCalls"]:
@@ -527,8 +554,12 @@ class PowerContextServerAcceptanceTests(unittest.TestCase):
             _run(fake).run()
 
     def test_1_5_trace_without_scope_id_is_accepted(self):
+        now = datetime.now(timezone.utc)
         fake = FakeServer(
             version="1.5.0",
+            memory_payload=_timestamp_calls(
+                _memory_payload(), now - timedelta(seconds=1)
+            ),
             spans={
                 "trace-prepare": _spans(
                     "trace-prepare",
@@ -547,9 +578,50 @@ class PowerContextServerAcceptanceTests(unittest.TestCase):
             },
         )
 
-        summary = _run(fake, expected_version="1.5.0").run()
+        summary = _run(
+            fake,
+            expected_version="1.5.0",
+            now=lambda: now,
+        ).run()
 
         self.assertEqual(summary["packageVersion"], "1.5.0")
+
+    def test_1_5_delayed_previous_calls_do_not_satisfy_a_run(self):
+        now = datetime.now(timezone.utc)
+        previous = _timestamp_calls(
+            _memory_payload(),
+            now - timedelta(seconds=20),
+        )
+        fake = FakeServer(
+            version="1.5.0",
+            memory_payload=previous,
+            spans={
+                "trace-prepare": _spans(
+                    "trace-prepare",
+                    "prepare_context",
+                    "memory.search",
+                    include_scope=False,
+                    **{"powercontext.memory.search.result_count": 1},
+                ),
+                "trace-capture": _spans(
+                    "trace-capture",
+                    "capture_content_source",
+                    "memory.capture",
+                    include_scope=False,
+                    **{"powercontext.memory.capture.source_count": 1},
+                ),
+            },
+        )
+
+        with self.assertRaisesRegex(
+            probe.AcceptanceError,
+            "no new memory calls.*previous calls.*do not count",
+        ):
+            _run(
+                fake,
+                expected_version="1.5.0",
+                now=lambda: now,
+            ).run()
 
     def test_1_6_trace_without_scope_id_is_rejected(self):
         fake = FakeServer(
@@ -807,7 +879,8 @@ class PowerContextServerAcceptanceTests(unittest.TestCase):
 
         summary = _run(fake).run()
 
-        self.assertEqual(summary["memory"]["calls"], 2)
+        self.assertEqual(summary["memory"]["calls"], 4)
+        self.assertEqual(summary["memory"]["freshCalls"], 2)
         self.assertEqual(summary["memory"]["baselineCallCount"], 2)
 
     def test_memory_span_must_match_the_canonical_trace_span(self):

@@ -38,7 +38,7 @@ Idempotent. Creates/restores `POWERCONTEXT_SERVER` (`agent_product=powercontext-
 - UI: **Memory observability → Shared memory services → Connect PowerContext Server**. The card reports recent trace activity from the selected service identity in the last 30 minutes and starts rapid verification only while its setup guide is open.
 - API: `POST /api/v1/spaces/<space-id>/agents/create` with `{"agent_product":"powercontext-server"}`.
 
-Record the **Agent UUID** and **SpaceKey**. The identity is the global type; the Agent is the concrete instance in that Space.
+Record the **Agent UUID** and **SpaceKey** (Space settings → API Keys, write key). The identity is the global type; the Agent is the concrete instance in that Space.
 
 ### 3. Configure the Server
 
@@ -83,13 +83,13 @@ python3 powercontext_server_acceptance.py \
   --agent-uuid '<agent-uuid>'
 ```
 
-**Pass criteria**: PowerContext 1.6.0; exactly 2 new memory calls for this invocation; 1 search with 1 hit; both calls `ok` with duration; Trace has `canonical -> optional transport -> application -> stage` with the same span IDs; public Trace has the same chain. The probe snapshots existing trace IDs before sending its calls, so an overlapping lookback window cannot satisfy the run with a previous invocation's traces. A SpaceKey (`--space-key` or `AIVISION_SPACE_KEY`) is required for the public check; `--skip-public-trace` records `publicTraceChecked: false` and must not be reported as a full pass. The summary records the AI Vision build, SigNoz version and PowerContext version.
+**Pass criteria**: PowerContext 1.6.0; exactly 2 new memory calls for this invocation; 1 search with 1 hit; both calls `ok` with duration; Trace has `canonical -> optional transport -> application -> stage` with the same span IDs; public Trace has the same chain. The Memory overview totals must match the calls returned in the same window. The probe snapshots existing trace IDs before sending its calls and, on 1.5.x, also requires new call timestamps at or after this invocation (allow 2 seconds of clock skew), so an overlapping lookback window cannot satisfy the run with a previous invocation's traces. A SpaceKey (`--space-key` or `AIVISION_SPACE_KEY`) is required for the public check; `--skip-public-trace` records `publicTraceChecked: false` and must not be reported as a full pass. The summary records the AI Vision build, SigNoz version and PowerContext version, the observed overview, and the fresh-call delta.
 
 **Notes**
 
 - Run on a quiet dedicated identity; concurrent traffic breaks the "exactly 2 calls" assertion.
 - The Server must use FTS/hybrid recall or synchronously index explicit atomic-memory writes. The probe waits `--memory-index-wait` (default 2s); a vector-only Server that does not embed explicit writes fails the marker assertion.
-- PowerContext 1.5.x does not emit `powercontext.scope.id`. For the regression baseline, pass `--expected-version 1.5.0`; the probe uses the pre-run trace-ID baseline, isolated marker, call counts, durations and parent chain, and only requires the Scope attribute on 1.6.x.
+- PowerContext 1.5.x does not emit `powercontext.scope.id`. For the regression baseline, pass `--expected-version 1.5.0`; the probe uses the pre-run trace-ID baseline, required call timestamps, isolated marker, call counts, durations and parent chain, and only requires the Scope attribute on 1.6.x.
 - The Agent fleet lists this entry under **Shared services**; setup and first-trace verification live on **Memory observability**, because several Agents can share one memory service. The page renders one setup card per service identity with `capabilities.memory_provider=true`, so additional memory products do not need a PowerContext-specific UI branch. The selector keeps it selectable but separate from Agent runtimes. **Open service view** selects the Server identity on the Memory observability page, and the data dashboard uses the standard Agent dashboard. Detailed calls and content remain on the Memory and Trace pages.
 
 ## Trace and Run enhanced views

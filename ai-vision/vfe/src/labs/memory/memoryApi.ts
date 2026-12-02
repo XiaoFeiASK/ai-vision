@@ -109,7 +109,8 @@ export function isNativeMemoryUnsupported(error: unknown): boolean {
   return (
     error instanceof MemoryApiError &&
     (error.reason === "native_memory_unsupported" ||
-      (error.code === 3011 && /native memory support/i.test(error.message)))
+      (error.code === 3011 &&
+        /(?:native )?memory .*queries are not supported/i.test(error.message)))
   )
 }
 

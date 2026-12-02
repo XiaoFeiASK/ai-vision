@@ -1366,6 +1366,28 @@ class MemorySpanCollectionTests(SimpleTestCase):
             )
         self.assertEqual(ctx.exception.code, 3035)
 
+    def test_unsupported_provider_carries_the_memory_capability_reason(self):
+        class UnsupportedProvider:
+            @staticmethod
+            def list_memory_spans(**kwargs):
+                return {
+                    "supported": False,
+                    "reason": (
+                        "Native memory span queries are not supported by this "
+                        "trace data source"
+                    ),
+                    "spans": [],
+                    "spanMeta": {"totalItems": 0, "totalPages": 0},
+                }
+
+        with self.assertRaises(TraceQueryServiceError) as ctx:
+            _collect_memory_spans(
+                UnsupportedProvider(), space="space", user="user", query_params={}
+            )
+
+        self.assertEqual(ctx.exception.code, 3011)
+        self.assertEqual(ctx.exception.reason, "native_memory_unsupported")
+
     def test_rejects_duplicate_span_ids_across_pages(self):
         spans = [_memory_span(trace_id="trace-1", span_id="span-1")] * 3
         service = _MemorySpanService(spans, page_size=2)

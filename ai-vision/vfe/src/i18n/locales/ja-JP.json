@@ -2692,6 +2692,19 @@
         "sourceMode": "ソースからインストール",
         "hermesEnvironment": "<repo> をリポジトリのパスに置き換え、Hermes README に従ってホストの Python 環境を設定してください",
         "hermesEndpoints": "同じディレクトリの README に従い、observ-hermes.json に 3 種類のシグナルの OTLP エンドポイントを設定してください。現在のスペースの SpaceKey を使って有効期間の短い ingest token を取得し、データ送信の認可には Bearer token のみを設定してください。SpaceKey を gateway token として使用しないでください。"
+      },
+      "powerContext": {
+        "serverVersion": "Server バージョン",
+        "serverSpaceLabel": "Server スペース",
+        "serverSpace": "Server 全体のトラフィックを表すスペースを 1 つ選択してください。",
+        "spaceCredential": "認証情報",
+        "spaceCredentialValue": "この Agent を作成した後、その Agent UUID と現在のスペースの SpaceKey を OTLP Basic 認証に使用します。",
+        "verifyTitle": "Server トラフィックを確認",
+        "stepSpaceKey": "スペース設定 → API Keys で現在のスペースの SpaceKey（Write key）を作成またはコピーします。",
+        "stepTracing": "POWERCONTEXT_SERVER_TRACING_ENABLED=true を設定します。",
+        "stepEndpoint": "OTEL_EXPORTER_OTLP_ENDPOINT に、上に表示される OTLP エンドポイント（https://<ai-vision>/api/public/otel）を設定します。",
+        "stepHeaders": "OTEL_EXPORTER_OTLP_HEADERS=Authorization=Basic%20<1 行の base64(agent-uuid:space-key)> を設定します。",
+        "stepProbe": "この Agent UUID を使って deploy/tests/powercontext_server_acceptance.py を実行します。"
       }
     },
     "pluginDescription": "エージェントが動作するマシンに収集プラグインをインストールすると、タスクのデータが現在の AI Vision スペースに送信されます",
@@ -2704,6 +2717,7 @@
       "agentUuid": "Agent UUID",
       "spaceUuid": "Space UUID",
       "baseUrl": "AI Vision URL",
+      "otlpEndpoint": "OTLP エンドポイント",
       "copyField": "{{field}} をコピー",
       "notAvailable": "取得できません",
       "installHint": "別のマシンにインストールするには、Agent マーケットでこのアプリの接続ガイドを開いてください。"
@@ -3648,7 +3662,7 @@
       },
       "adminOnly": "メモリプロバイダーの設定管理はスペース管理者のみが行えます。メンバーは観測データを閲覧できます。",
       "scanFailed": "メモリ呼び出しの取得に失敗しました。インポート済みのメモリプロバイダーは表示されます。",
-      "scanUnsupported": "選択中の Trace データソースはネイティブメモリ操作を照会できません。SigNoz のコンパニオンデータプレーンを更新するか、ネイティブメモリに対応した Trace データソースの Agent を選択してください。",
+      "scanUnsupported": "選択した Trace データソースはネイティブメモリ操作を照会できません。互換性のある Agent またはデータソースを選択するか、SigNoz のコンパニオンデータプレーンを更新してください。",
       "intro": {
         "title": "メモリ観測とは",
         "summary": "選択中の Agent と期間に記録されたメモリ呼び出しから、検索、書き込み、所要時間、過去のメモリ内容を集計します。返された内容や一覧スナップショットは、プロバイダーの現在の在庫を示すものではありません。",
@@ -3694,6 +3708,8 @@
         "summary": "この共有メモリサービスはスペースごとに 1 回接続し、ここで最初の Trace 到着を確認します。",
         "connected": "接続済み",
         "notConnected": "未接続",
+        "identityCreated": "サービス ID を作成済み",
+        "awaitingFirstTrace": "このサービス ID の最初の Trace を待機しています。",
         "agentUuid": "Agent UUID",
         "connect": "{{name}} を接続",
         "viewGuide": "セットアップガイド",

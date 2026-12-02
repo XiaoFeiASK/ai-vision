@@ -16,6 +16,8 @@ const BUILTIN_PLUGIN_KEYS = new Set([
   "dsh",
 ])
 
+const POWERCONTEXT_SERVER = "powercontext-server"
+
 function installPlatforms(guide: ConfigGuideV2, section: SetupStepsSection) {
   const platforms = Object.entries(section.platforms)
   if (!BUILTIN_PLUGIN_KEYS.has(guide.plugin_key ?? "")) return platforms
@@ -109,6 +111,38 @@ const PUBLISHED_SOURCE_ALIASES = [
     "按同目录 README 设置 observ-hermes.json 的 OTLP 三信号端点。使用当前空间的 SpaceKey 申请短期 ingest token，仅将 Bearer token 配置为上报授权；不要把 SpaceKey 当作 gateway token。",
     "agentAccess.guide.setup.hermesEndpoints",
   ],
+  ["Server 版本", "agentAccess.guide.powerContext.serverVersion"],
+  ["Server 空间", "agentAccess.guide.powerContext.serverSpaceLabel"],
+  [
+    "请选择一个可代表整个 Server 流量上报的空间。",
+    "agentAccess.guide.powerContext.serverSpace",
+  ],
+  ["凭据", "agentAccess.guide.powerContext.spaceCredential"],
+  [
+    "创建该 Agent 后，使用它的 Agent UUID 和当前空间的 SpaceKey 进行 OTLP Basic 认证。",
+    "agentAccess.guide.powerContext.spaceCredentialValue",
+  ],
+  ["验证 Server 流量", "agentAccess.guide.powerContext.verifyTitle"],
+  [
+    "在 Space 设置 → API Keys 中创建或复制当前空间的 SpaceKey（Write key）。",
+    "agentAccess.guide.powerContext.stepSpaceKey",
+  ],
+  [
+    "设置 POWERCONTEXT_SERVER_TRACING_ENABLED=true。",
+    "agentAccess.guide.powerContext.stepTracing",
+  ],
+  [
+    "将 OTEL_EXPORTER_OTLP_ENDPOINT 设为上方复制的 OTLP Endpoint（https://<ai-vision>/api/public/otel）。",
+    "agentAccess.guide.powerContext.stepEndpoint",
+  ],
+  [
+    "设置 OTEL_EXPORTER_OTLP_HEADERS=Authorization=Basic%20<单行 base64(agent-uuid:space-key)>。",
+    "agentAccess.guide.powerContext.stepHeaders",
+  ],
+  [
+    "使用该 Agent UUID 运行 deploy/tests/powercontext_server_acceptance.py。",
+    "agentAccess.guide.powerContext.stepProbe",
+  ],
 ] as const
 
 export function localizeGuideSections(
@@ -118,7 +152,10 @@ export function localizeGuideSections(
   agentProduct?: string
 ): GuideSection[] {
   const builtinPlugin = BUILTIN_PLUGIN_KEYS.has(guide.plugin_key ?? "")
-  if (!builtinPlugin && !(!guide.plugin_key && agentProduct === "Hermes")) {
+  const localizableService =
+    !guide.plugin_key &&
+    (agentProduct === "Hermes" || agentProduct === POWERCONTEXT_SERVER)
+  if (!builtinPlugin && !localizableService) {
     return guide.sections
   }
 

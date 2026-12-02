@@ -35,7 +35,7 @@ CONFIG_GUIDE = {
                 },
                 {
                     "label": "凭据",
-                    "value": "创建该 Agent 后，使用它的 Agent UUID 和 SpaceKey 进行 OTLP Basic 认证。",
+                    "value": "创建该 Agent 后，使用它的 Agent UUID 和当前空间的 SpaceKey 进行 OTLP Basic 认证。",
                 },
             ],
         },
@@ -43,8 +43,11 @@ CONFIG_GUIDE = {
             "type": "verification",
             "title": "验证 Server 流量",
             "steps": [
-                "设置 POWERCONTEXT_SERVER_TRACING_ENABLED=true 和 AI Vision 的 OTLP 端点。",
-                "设置 OTEL_EXPORTER_OTLP_HEADERS 为 "
+                "在 Space 设置 → API Keys 中创建或复制当前空间的 SpaceKey（Write key）。",
+                "设置 POWERCONTEXT_SERVER_TRACING_ENABLED=true。",
+                "将 OTEL_EXPORTER_OTLP_ENDPOINT 设为上方复制的 OTLP Endpoint"
+                "（https://<ai-vision>/api/public/otel）。",
+                "设置 OTEL_EXPORTER_OTLP_HEADERS="
                 "Authorization=Basic%20<单行 base64(agent-uuid:space-key)>。",
                 "使用该 Agent UUID 运行 deploy/tests/powercontext_server_acceptance.py。",
             ],

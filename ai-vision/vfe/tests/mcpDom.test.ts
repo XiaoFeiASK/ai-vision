@@ -4209,6 +4209,312 @@ test("Memory observability connects the shared PowerContext Server identity", as
   }
 })
 
+test("a fresh service identity awaits its first trace before Connected", async () => {
+  const ui = await fixture(
+    "/labs/memory?spaceId=space-a",
+    false,
+    1,
+    "stub",
+    "en-US",
+    true
+  )
+  const { MemoryPage } = ui.load<{ MemoryPage: ComponentType }>(
+    "labs/memory/MemoryPage.tsx"
+  )
+  const agentType = {
+    agent_name: "POWERCONTEXT_SERVER",
+    agent_product: "powercontext-server",
+    runtime_type: "powercontext-server",
+    display_name: "PowerContext Server",
+    display_scope: "ALL",
+    category: "CUSTOM",
+    description: "Shared Server identity",
+    icon: null,
+    capabilities: { service_identity: true, memory_provider: true },
+    setup_mode: "OTHER",
+    cli_command: null,
+    config_guide: {
+      schema: "v2",
+      sections: [
+        {
+          type: "verification",
+          title: "Verify Server traffic",
+          steps: ["Run the acceptance probe."],
+        },
+      ],
+    },
+  }
+  ui.setAgentResponder(async () => ({
+    agents: [],
+    agent_types: [agentType],
+    disabled_agents: [],
+  }))
+  ui.setResponder(async (path, init) => {
+    if (path.endsWith("/agents/create") && init?.method === "POST") {
+      return new Response(
+        JSON.stringify({
+          code: 0,
+          message: "success",
+          data: { agent_uuid: "fresh-service-uuid", status: 2 },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } }
+      )
+    }
+    if (path.endsWith("/signoz/traces/list")) {
+      return new Response(
+        JSON.stringify({
+          code: 0,
+          message: "success",
+          data: { meta: { totalItems: 0 } },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } }
+      )
+    }
+    if (path.includes("/api/public/onboarding/catalog.json"))
+      return { cdn_base: "https://vision.example" }
+    return path.includes("/observations?") ? observation : []
+  })
+  try {
+    await ui.render(createElement(MemoryPage))
+    await ui.click(button(ui.document, "Connect PowerContext Server"))
+    await ui.flush()
+
+    const close = button(ui.document, "Close")
+    assert.ok(close, "expected the auto-opened guide to close")
+    await ui.click(close)
+
+    const card = ui.document.querySelector(
+      '[data-testid="memory-service-setup-powercontext-server"]'
+    )
+    assert.ok(card)
+    assert.match(card.textContent ?? "", /Identity created/)
+    assert.match(card.textContent ?? "", /Awaiting the first trace/)
+    assert.doesNotMatch(card.textContent ?? "", /Connected/)
+    assert.equal(button(ui.document, "Connect PowerContext Server"), null)
+
+    const guide = button(ui.document, "Setup guide")
+    assert.ok(guide, "expected the existing identity to reopen its guide")
+    await ui.click(guide)
+    await ui.flush()
+    assert.match(ui.document.body.textContent ?? "", /fresh-service-uuid/)
+  } finally {
+    await ui.cleanup()
+  }
+})
+
+test("an established service stays Connected when the recent window is quiet", async () => {
+  const ui = await fixture(
+    "/labs/memory?spaceId=space-a",
+    false,
+    1,
+    "stub",
+    "en-US",
+    true
+  )
+  const { MemoryPage } = ui.load<{ MemoryPage: ComponentType }>(
+    "labs/memory/MemoryPage.tsx"
+  )
+  ui.setAgentResponder(async () => ({
+    agents: [
+      {
+        uuid: "powercontext-agent-uuid",
+        agent_product: "powercontext-server",
+        agent_name: "POWERCONTEXT_SERVER",
+        runtime_type: "powercontext-server",
+        category: "CUSTOM",
+        status: 1,
+      },
+    ],
+    agent_types: [
+      {
+        agent_name: "POWERCONTEXT_SERVER",
+        agent_product: "powercontext-server",
+        runtime_type: "powercontext-server",
+        display_name: "PowerContext Server",
+        display_scope: "ALL",
+        category: "CUSTOM",
+        description: "Shared Server identity",
+        icon: null,
+        capabilities: { service_identity: true, memory_provider: true },
+        setup_mode: "OTHER",
+        cli_command: null,
+        config_guide: null,
+      },
+    ],
+    disabled_agents: [],
+  }))
+  ui.setResponder(async (path) => {
+    if (path.endsWith("/signoz/traces/list")) {
+      return new Response(
+        JSON.stringify({
+          code: 0,
+          message: "success",
+          data: { meta: { totalItems: 0 } },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } }
+      )
+    }
+    return path.includes("/observations?") ? observation : []
+  })
+  try {
+    await ui.render(createElement(MemoryPage))
+    const card = ui.document.querySelector(
+      '[data-testid="memory-service-setup-powercontext-server"]'
+    )
+    assert.ok(card)
+    assert.match(card.textContent ?? "", /Connected/)
+    assert.match(card.textContent ?? "", /No trace from this service identity/)
+    assert.doesNotMatch(card.textContent ?? "", /Identity created/)
+  } finally {
+    await ui.cleanup()
+  }
+})
+
+test("a Langfuse 3011 without a reason still shows the unsupported data-plane guidance", async () => {
+  const ui = await fixture(
+    "/labs/memory?spaceId=space-a",
+    false,
+    1,
+    "stub",
+    "en-US"
+  )
+  const { MemoryPage } = ui.load<{ MemoryPage: ComponentType }>(
+    "labs/memory/MemoryPage.tsx"
+  )
+  ui.setResponder(async (path) => {
+    if (path.includes("/observations?")) {
+      return new Response(
+        JSON.stringify({
+          code: 3011,
+          message:
+            "Memory span queries are not supported by this trace data source",
+          data: null,
+        }),
+        {
+          status: 400,
+          headers: { "content-type": "application/json" },
+        }
+      )
+    }
+    return []
+  })
+  try {
+    await ui.render(createElement(MemoryPage))
+    assert.match(
+      ui.document.body.textContent ?? "",
+      /cannot query native memory operations/
+    )
+    assert.equal(button(ui.document, "Retry"), null)
+  } finally {
+    await ui.cleanup()
+  }
+})
+
+test("PowerContext setup localizes seeded instructions and exposes the OTLP endpoint", async () => {
+  const ui = await fixture(
+    "/labs/memory?spaceId=space-a",
+    false,
+    1,
+    "stub",
+    "en-US",
+    true
+  )
+  const { MemoryPage } = ui.load<{ MemoryPage: ComponentType }>(
+    "labs/memory/MemoryPage.tsx"
+  )
+  ui.setAgentResponder(async () => ({
+    agents: [
+      {
+        uuid: "powercontext-agent-uuid",
+        agent_product: "powercontext-server",
+        agent_name: "POWERCONTEXT_SERVER",
+        runtime_type: "powercontext-server",
+        category: "CUSTOM",
+        status: 1,
+      },
+    ],
+    agent_types: [
+      {
+        agent_name: "POWERCONTEXT_SERVER",
+        agent_product: "powercontext-server",
+        runtime_type: "powercontext-server",
+        display_name: "PowerContext Server",
+        display_scope: "ALL",
+        category: "CUSTOM",
+        description: "Shared Server identity",
+        icon: null,
+        capabilities: { service_identity: true, memory_provider: true },
+        setup_mode: "OTHER",
+        cli_command: null,
+        config_guide: {
+          schema: "v2",
+          sections: [
+            {
+              type: "prerequisites",
+              title: "PowerContext Server",
+              items: [
+                { label: "Server 版本", value: "1.6.0" },
+                {
+                  label: "Server 空间",
+                  value: "请选择一个可代表整个 Server 流量上报的空间。",
+                },
+                {
+                  label: "凭据",
+                  value:
+                    "创建该 Agent 后，使用它的 Agent UUID 和当前空间的 SpaceKey 进行 OTLP Basic 认证。",
+                },
+              ],
+            },
+            {
+              type: "verification",
+              title: "验证 Server 流量",
+              steps: [
+                "在 Space 设置 → API Keys 中创建或复制当前空间的 SpaceKey（Write key）。",
+                "设置 POWERCONTEXT_SERVER_TRACING_ENABLED=true。",
+                "将 OTEL_EXPORTER_OTLP_ENDPOINT 设为上方复制的 OTLP Endpoint（https://<ai-vision>/api/public/otel）。",
+              ],
+            },
+          ],
+        },
+      },
+    ],
+    disabled_agents: [],
+  }))
+  ui.setResponder(async (path) => {
+    if (path.endsWith("/signoz/traces/list")) {
+      return new Response(
+        JSON.stringify({
+          code: 0,
+          message: "success",
+          data: { meta: { totalItems: 1 } },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } }
+      )
+    }
+    if (path.includes("/api/public/onboarding/catalog.json"))
+      return { cdn_base: "https://vision.example" }
+    return path.includes("/observations?") ? observation : []
+  })
+  try {
+    await ui.render(createElement(MemoryPage))
+    await ui.click(button(ui.document, "Setup guide"))
+    await ui.flush()
+
+    const body = ui.document.body.textContent ?? ""
+    assert.match(body, /Server version/)
+    assert.match(body, /Server Space/)
+    assert.match(body, /Credentials/)
+    assert.match(body, /Verify Server traffic/)
+    assert.match(body, /Space settings → API Keys/)
+    assert.match(body, /OTLP endpoint/)
+    assert.match(body, /https:\/\/vision\.example\/api\/public\/otel/)
+    assert.doesNotMatch(body, /Server 版本/)
+    assert.doesNotMatch(body, /Server 空间/)
+  } finally {
+    await ui.cleanup()
+  }
+})
+
 test("Memory observability offers one setup entry with import and shared-service options", async () => {
   const ui = await fixture(
     "/labs/memory?spaceId=space-a",

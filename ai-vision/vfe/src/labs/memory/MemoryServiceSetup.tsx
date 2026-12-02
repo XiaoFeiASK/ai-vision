@@ -84,6 +84,7 @@ export function MemoryServiceSetup({
   const [createdIdentity, setCreatedIdentity] = useState<{
     spaceId: string
     uuid: string
+    status?: number
   } | null>(null)
   const canManage =
     currentSpace?.role === 1 ||
@@ -104,6 +105,8 @@ export function MemoryServiceSetup({
   )
   const createdAgentUuid =
     createdIdentity?.spaceId === spaceId ? createdIdentity.uuid : ""
+  const createdAgentStatus =
+    createdIdentity?.spaceId === spaceId ? createdIdentity.status : undefined
   const connectedUuid = agent?.uuid ?? (agentUuidFallback || createdAgentUuid)
 
   const traceQuery = useQuery({
@@ -146,6 +149,9 @@ export function MemoryServiceSetup({
         : false,
   })
   const traceCount = traceQuery.data?.data?.meta?.totalItems ?? 0
+  const identityVerified =
+    !!connectedUuid &&
+    (agent?.status === 1 || createdAgentStatus === 1 || traceCount > 0)
   const refreshedTraceIdentity = useRef("")
   useEffect(() => {
     if (!connectedUuid || traceCount <= 0) return
@@ -195,6 +201,7 @@ export function MemoryServiceSetup({
       setCreatedIdentity({
         spaceId: targetSpaceId,
         uuid: created.data.agent_uuid,
+        status: created.data.status,
       })
       if (targetSpaceId === spaceId) setGuideOpen(true)
       void Promise.allSettled([
@@ -238,14 +245,16 @@ export function MemoryServiceSetup({
               </h3>
               <span
                 className={
-                  connectedUuid
+                  identityVerified
                     ? "text-xs font-medium text-[var(--color-success)]"
                     : "text-xs font-medium text-muted-foreground"
                 }
               >
-                {connectedUuid
-                  ? t("labs.memory.serviceSetup.connected")
-                  : t("labs.memory.serviceSetup.notConnected")}
+                {!connectedUuid
+                  ? t("labs.memory.serviceSetup.notConnected")
+                  : identityVerified
+                    ? t("labs.memory.serviceSetup.connected")
+                    : t("labs.memory.serviceSetup.identityCreated")}
               </span>
             </div>
             {connectedUuid ? (
@@ -295,7 +304,9 @@ export function MemoryServiceSetup({
                       aria-hidden="true"
                     />
                     <span className="text-muted-foreground">
-                      {t("labs.memory.serviceSetup.noRecentTrace")}
+                      {identityVerified
+                        ? t("labs.memory.serviceSetup.noRecentTrace")
+                        : t("labs.memory.serviceSetup.awaitingFirstTrace")}
                     </span>
                   </>
                 )}
@@ -314,7 +325,7 @@ export function MemoryServiceSetup({
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          {agent ? (
+          {connectedUuid ? (
             <>
               <Button
                 variant="outline"
@@ -359,7 +370,10 @@ export function MemoryServiceSetup({
       </section>
 
       <Dialog open={guideOpen} onOpenChange={setGuideOpen}>
-        <DialogContent size="detail" className="max-h-[80vh] overflow-y-auto">
+        <DialogContent
+          size="detail"
+          className="max-h-[80vh] overflow-x-hidden overflow-y-auto [&>*]:min-w-0"
+        >
           <DialogHeader>
             <DialogTitle>
               {t("labs.memory.serviceSetup.guideTitle", { name: displayName })}
@@ -372,6 +386,7 @@ export function MemoryServiceSetup({
             <ApplicationConnectionDetails
               spaceId={spaceId}
               agentUuid={connectedUuid}
+              includeOtlpEndpoint
             />
           ) : null}
           {guide ? (

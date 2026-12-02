@@ -152,6 +152,18 @@ def _iso(moment):
     )
 
 
+def _parse_timestamp(value):
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)  # noqa: UP017
+    return parsed
+
+
 def _call_error(payload):
     code = payload.get("code") if isinstance(payload, dict) else None
     return f", API {code}" if type(code) is int else ""
@@ -399,13 +411,28 @@ class PowerContextServerAcceptance:
             calls.extend(server.get("recentCalls") or [])
         return calls
 
-    @staticmethod
-    def _fresh_memory_calls(data, baseline_trace_ids):
-        return [
-            call
-            for call in PowerContextServerAcceptance._memory_calls(data)
-            if str(call.get("traceId") or "") not in baseline_trace_ids
-        ]
+    def _fresh_memory_calls(self, data, baseline_trace_ids, not_before):
+        """Select calls that provably belong to this invocation.
+
+        1.5.x has no Scope ID, so a delayed export of an older call can appear
+        after the baseline read. Require its recorded timestamp to be at or
+        after this invocation; allow a small tolerance for clock skew.
+        """
+        require_timestamp = self.expected_version.startswith("1.5")
+        fresh = []
+        for call in self._memory_calls(data):
+            if str(call.get("traceId") or "") in baseline_trace_ids:
+                continue
+            recorded_at = _parse_timestamp(call.get("timestamp"))
+            if recorded_at is None:
+                if require_timestamp:
+                    continue
+                fresh.append(call)
+                continue
+            if not_before is not None and recorded_at < not_before:
+                continue
+            fresh.append(call)
+        return fresh
 
     def _read_memory_data(self, from_time, to_time, *, label):
         payload = self._call(
@@ -432,7 +459,7 @@ class PowerContextServerAcceptance:
             if call.get("traceId")
         }
 
-    def read_memory(self, from_time, to_time, baseline_trace_ids):
+    def read_memory(self, from_time, to_time, baseline_trace_ids, not_before):
         deadline = self.monotonic() + self.timeout
         while True:
             data = self._read_memory_data(
@@ -440,7 +467,7 @@ class PowerContextServerAcceptance:
                 to_time,
                 label="AI Vision Memory observation read",
             )
-            fresh = self._fresh_memory_calls(data, baseline_trace_ids)
+            fresh = self._fresh_memory_calls(data, baseline_trace_ids, not_before)
             if len(fresh) > 2:
                 raise AcceptanceError(
                     "more than two new memory calls were recorded for this "
@@ -492,9 +519,9 @@ class PowerContextServerAcceptance:
         if servers[0].get("stats", {}).get("durationSamples", 0) < 2:
             raise AcceptanceError("Memory API did not report both call durations")
 
-        calls = {call["toolName"]: call for call in fresh}
-        prepare = calls["prepare_context"]
-        capture = calls["capture_content_source"]
+        by_operation = {call["toolName"]: call for call in fresh}
+        prepare = by_operation["prepare_context"]
+        capture = by_operation["capture_content_source"]
         for call in (prepare, capture):
             duration = call.get("durationMs")
             if (
@@ -514,26 +541,69 @@ class PowerContextServerAcceptance:
         if prepare.get("traceId") == capture.get("traceId"):
             raise AcceptanceError("prepare and capture shared one trace")
 
+        limits = data.get("limits") or {}
+        recent_limit = limits.get("recentCalls")
+        rows_are_complete = not (
+            type(recent_limit) is int
+            and recent_limit > 0
+            and len(all_calls) >= recent_limit
+        )
+        expected_overview = {
+            "calls": len(all_calls),
+            "searchCalls": sum(
+                call.get("category") == "search" for call in all_calls
+            ),
+            "totalHits": sum(
+                call.get("hits") or 0
+                for call in all_calls
+                if type(call.get("hits")) is int
+            ),
+            "errors": sum(call.get("status") == "error" for call in all_calls),
+            "unknownStatusCalls": sum(
+                call.get("status") not in {"ok", "error"} for call in all_calls
+            ),
+        }
+        for field, expected_value in expected_overview.items():
+            reported = overview.get(field)
+            if type(reported) is not int or reported < 0:
+                raise AcceptanceError(
+                    f"Memory API overview.{field} is missing or invalid"
+                )
+            if rows_are_complete and reported != expected_value:
+                raise AcceptanceError(
+                    f"Memory API overview.{field}={reported} does not match the "
+                    f"{expected_value} calls returned in the same window"
+                )
+            if not rows_are_complete and reported < expected_value:
+                raise AcceptanceError(
+                    f"Memory API overview.{field}={reported} is smaller than the "
+                    f"{expected_value} calls returned in the same window"
+                )
+
         fresh_overview = {
             **overview,
-            "calls": len(fresh),
-            "searchCalls": sum(call.get("category") == "search" for call in fresh),
-            "totalHits": sum(
+            "baselineCallCount": len(all_calls) - len(fresh),
+            "freshCalls": len(fresh),
+            "freshSearchCalls": sum(
+                call.get("category") == "search" for call in fresh
+            ),
+            "freshTotalHits": sum(
                 call.get("hits") or 0
                 for call in fresh
                 if type(call.get("hits")) is int
             ),
-            "errors": sum(call.get("status") == "error" for call in fresh),
-            "unknownStatusCalls": sum(
+            "freshErrors": sum(
+                call.get("status") == "error" for call in fresh
+            ),
+            "freshUnknownStatusCalls": sum(
                 call.get("status") not in {"ok", "error"} for call in fresh
             ),
-            "baselineCallCount": len(all_calls) - len(fresh),
         }
         fresh_overview["reportedDurationMs"] = {
             "prepare_context": prepare["durationMs"],
             "capture_content_source": capture["durationMs"],
         }
-        return {"overview": fresh_overview, "calls": calls}
+        return {"overview": fresh_overview, "calls": by_operation}
 
     def _trace_url(self, trace_id, from_time, to_time):
         query = urlencode(
@@ -735,11 +805,17 @@ class PowerContextServerAcceptance:
         if self.memory_index_wait > 0:
             self.sleep(self.memory_index_wait)
 
+        request_started_at = self.now()
         self.prepare_context(scope_id, marker)
         self.capture_content(scope_id, marker)
         to_time = self.now() + timedelta(seconds=30)
 
-        memory = self.read_memory(from_time, to_time, baseline_trace_ids)
+        memory = self.read_memory(
+            from_time,
+            to_time,
+            baseline_trace_ids,
+            request_started_at - timedelta(seconds=2),
+        )
         prepare_trace = self.read_trace(
             memory["calls"]["prepare_context"], scope_id, from_time, to_time
         )
@@ -905,10 +981,15 @@ def main(argv=None):
         print(f"  signoz: {summary['signozVersion']}")
         print(f"  version: {summary['packageVersion']}")
         print(f"  scope: {summary['scopeId']}")
-        print(f"  memory calls: {memory['calls']}")
+        print(
+            f"  memory calls: {memory['calls']} "
+            f"(fresh {memory.get('freshCalls')})"
+        )
         print(
             f"  search: calls={memory['searchCalls']} "
-            f"hits={memory['totalHits']} errors={memory['errors']}"
+            f"hits={memory['totalHits']} errors={memory['errors']} "
+            f"(fresh calls={memory.get('freshSearchCalls')} "
+            f"hits={memory.get('freshTotalHits')})"
         )
         print(
             "  public trace: "

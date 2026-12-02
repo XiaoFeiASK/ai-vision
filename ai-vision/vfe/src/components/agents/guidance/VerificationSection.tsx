@@ -14,9 +14,11 @@ export function VerificationSection({ section }: Props) {
         <CheckCircle2 className="size-4 text-emerald-500" />
         {section.title || t("agentAccess.guide.verificationFallbackTitle")}
       </h4>
-      <ol className="list-decimal space-y-1 pl-5 text-sm text-muted-foreground">
+      <ol className="list-decimal space-y-1 pl-5 text-sm break-words text-muted-foreground">
         {section.steps.map((step, index) => (
-          <li key={index}>{step}</li>
+          <li key={index} className="min-w-0 [overflow-wrap:anywhere]">
+            {step}
+          </li>
         ))}
       </ol>
     </div>

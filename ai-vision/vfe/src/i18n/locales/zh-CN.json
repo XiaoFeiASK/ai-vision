@@ -1105,9 +1105,7 @@
           }
         },
         "stuck_loop": {
-          "logic": [
-            "三次相邻等价调用且无结果变化为重复线索。"
-          ],
+          "logic": ["三次相邻等价调用且无结果变化为重复线索。"],
           "scoringText": "三次相邻等价调用且无结果变化为重复线索。",
           "materials": {
             "steps": "工具调用序列，包含工具名称、参数和执行状态。"
@@ -1131,9 +1129,7 @@
           }
         },
         "high_risk_command": {
-          "logic": [
-            "已确认执行的风险操作记为异常线索（bad）；授权状态未知。"
-          ],
+          "logic": ["已确认执行的风险操作记为异常线索（bad）；授权状态未知。"],
           "scoringText": "已确认执行的风险操作记为异常线索（bad）；授权状态未知。",
           "materials": {
             "steps": "Shell 工具调用及其参数和执行状态。"
@@ -1143,9 +1139,7 @@
           }
         },
         "total_latency": {
-          "logic": [
-            "缺少有效耗时时跳过（SKIP）；仅比较明确设置的有限预算。"
-          ],
+          "logic": ["缺少有效耗时时跳过（SKIP）；仅比较明确设置的有限预算。"],
           "scoringText": "缺少有效耗时时跳过（SKIP）；仅比较明确设置的有限预算。",
           "materials": {
             "outcome.total_latency_ms": "Agent 从接收请求到给出最终输出的耗时，单位为毫秒。"
@@ -1179,9 +1173,7 @@
           }
         },
         "rewrite_overlap": {
-          "logic": [
-            "三个重叠配对记为异常线索（bad）；不判断是否取得进展。"
-          ],
+          "logic": ["三个重叠配对记为异常线索（bad）；不判断是否取得进展。"],
           "scoringText": "三个重叠配对记为异常线索（bad）；不判断是否取得进展。",
           "materials": {
             "steps": "编辑操作，包含文件路径以及修改前后的内容。"
@@ -2709,6 +2701,19 @@
         "sourceMode": "源码安装",
         "hermesEnvironment": "将 <repo> 替换为仓库路径，按 Hermes README 配置宿主 Python 环境",
         "hermesEndpoints": "按同目录 README 设置 observ-hermes.json 的 OTLP 三信号端点。使用当前空间的 SpaceKey 申请短期上报令牌，仅将 Bearer 令牌配置为上报授权；不要把 SpaceKey 当作网关令牌。"
+      },
+      "powerContext": {
+        "serverVersion": "Server 版本",
+        "serverSpaceLabel": "Server 空间",
+        "serverSpace": "请选择一个可代表整个 Server 流量上报的空间。",
+        "spaceCredential": "凭据",
+        "spaceCredentialValue": "创建该 Agent 后，使用它的 Agent UUID 和当前空间的 SpaceKey 进行 OTLP Basic 认证。",
+        "verifyTitle": "验证 Server 流量",
+        "stepSpaceKey": "在 Space 设置 → API Keys 中创建或复制当前空间的 SpaceKey（Write key）。",
+        "stepTracing": "设置 POWERCONTEXT_SERVER_TRACING_ENABLED=true。",
+        "stepEndpoint": "将 OTEL_EXPORTER_OTLP_ENDPOINT 设为上方复制的 OTLP Endpoint（https://<ai-vision>/api/public/otel）。",
+        "stepHeaders": "设置 OTEL_EXPORTER_OTLP_HEADERS=Authorization=Basic%20<单行 base64(agent-uuid:space-key)>。",
+        "stepProbe": "使用该 Agent UUID 运行 deploy/tests/powercontext_server_acceptance.py。"
       }
     },
     "cliInstall": {
@@ -2737,6 +2742,7 @@
       "agentUuid": "Agent UUID",
       "spaceUuid": "Space UUID",
       "baseUrl": "AI Vision 地址",
+      "otlpEndpoint": "OTLP 端点",
       "copyField": "复制 {{field}}",
       "notAvailable": "暂无",
       "installHint": "如需在另一台机器安装，请在 Agent 市场打开该应用的接入向导。"
@@ -3645,7 +3651,7 @@
       },
       "adminOnly": "记忆引擎的配置管理仅限空间管理员，成员可查看观测数据。",
       "scanFailed": "记忆调用扫描失败；已导入的记忆引擎仍然显示。",
-      "scanUnsupported": "当前 Trace 数据源不支持查询原生记忆操作。请升级 SigNoz 配套数据面，或选择 Trace 数据源支持原生记忆的 Agent。",
+      "scanUnsupported": "所选 Trace 数据源不支持查询原生记忆操作。请选择兼容的 Agent 或数据源，或升级 SigNoz 配套数据面。",
       "intro": {
         "title": "记忆观测是什么",
         "summary": "本页从已采集的记忆调用中汇总检索、写入、耗时和历史记忆内容，统计跟随当前 Agent 与时间范围。历史返回内容和清单快照不代表服务端当前库存。",
@@ -3691,6 +3697,8 @@
         "summary": "每个空间只需接入一次该共享记忆服务，随后可在此确认第一条轨迹到达。",
         "connected": "已接入",
         "notConnected": "未接入",
+        "identityCreated": "服务身份已创建",
+        "awaitingFirstTrace": "等待该服务身份的首条轨迹。",
         "agentUuid": "Agent UUID",
         "connect": "接入 {{name}}",
         "viewGuide": "接入引导",

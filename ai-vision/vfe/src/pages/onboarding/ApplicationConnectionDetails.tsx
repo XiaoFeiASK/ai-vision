@@ -9,9 +9,11 @@ import { writeClipboardText } from "@/lib/clipboard"
 export function ApplicationConnectionDetails({
   spaceId,
   agentUuid,
+  includeOtlpEndpoint = false,
 }: {
   spaceId: string
   agentUuid?: string
+  includeOtlpEndpoint?: boolean
 }) {
   const { t } = useTranslation()
   const deploymentUrl = useQuery({
@@ -39,6 +41,17 @@ export function ApplicationConnectionDetails({
       value: deploymentUrl.data,
       empty: deploymentUrl.isPending ? t("common.loading") : undefined,
     },
+    ...(includeOtlpEndpoint
+      ? [
+          {
+            label: t("agentAccess.connection.otlpEndpoint"),
+            value: deploymentUrl.data
+              ? `${deploymentUrl.data.replace(/\/$/, "")}/api/public/otel`
+              : undefined,
+            empty: deploymentUrl.isPending ? t("common.loading") : undefined,
+          },
+        ]
+      : []),
   ]
 
   async function copy(value: string) {

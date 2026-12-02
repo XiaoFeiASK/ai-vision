@@ -2709,6 +2709,19 @@
         "sourceMode": "Install from source",
         "hermesEnvironment": "Replace <repo> with the repository path and configure the host Python environment according to the Hermes README",
         "hermesEndpoints": "Configure the OTLP endpoints for all three signal types in observ-hermes.json as described in the README in the same directory. Use the current space's SpaceKey to request a short-lived ingest token, and configure only the Bearer token for reporting authorization; do not use SpaceKey as a gateway token."
+      },
+      "powerContext": {
+        "serverVersion": "Server version",
+        "serverSpaceLabel": "Server Space",
+        "serverSpace": "Choose one Space to represent the whole Server stream.",
+        "spaceCredential": "Credentials",
+        "spaceCredentialValue": "After creating this Agent, use its Agent UUID and the current Space's SpaceKey for OTLP Basic authentication.",
+        "verifyTitle": "Verify Server traffic",
+        "stepSpaceKey": "Create or copy the current Space's SpaceKey (write key) in Space settings → API Keys.",
+        "stepTracing": "Set POWERCONTEXT_SERVER_TRACING_ENABLED=true.",
+        "stepEndpoint": "Set OTEL_EXPORTER_OTLP_ENDPOINT to the OTLP endpoint shown above (https://<ai-vision>/api/public/otel).",
+        "stepHeaders": "Set OTEL_EXPORTER_OTLP_HEADERS=Authorization=Basic%20<single-line base64(agent-uuid:space-key)>.",
+        "stepProbe": "Run deploy/tests/powercontext_server_acceptance.py with this Agent UUID."
       }
     },
     "cliInstall": {
@@ -2737,6 +2750,7 @@
       "agentUuid": "Agent UUID",
       "spaceUuid": "Space UUID",
       "baseUrl": "AI Vision URL",
+      "otlpEndpoint": "OTLP endpoint",
       "copyField": "Copy {{field}}",
       "notAvailable": "Unavailable",
       "installHint": "To install on another machine, open this application's setup guide in the Agent market."
@@ -3648,7 +3662,7 @@
       },
       "adminOnly": "Memory provider config management is limited to space admins; members can view observation data.",
       "scanFailed": "Memory call scan failed; imported memory providers are still shown.",
-      "scanUnsupported": "The selected Trace data source cannot query native memory operations. Upgrade the SigNoz companion data plane or choose an Agent whose Trace source supports native memory.",
+      "scanUnsupported": "The selected Trace data source cannot query native memory operations. Choose a compatible Agent or data source, or upgrade the SigNoz companion data plane.",
       "intro": {
         "title": "What is memory observability",
         "summary": "This page summarizes searches, writes, durations and historical memory content from recorded memory calls for the selected Agent and time window. Returned content and list snapshots do not establish current provider inventory.",
@@ -3694,6 +3708,8 @@
         "summary": "Connect this shared memory service once per Space, then verify its first trace arrives here.",
         "connected": "Connected",
         "notConnected": "Not connected",
+        "identityCreated": "Identity created",
+        "awaitingFirstTrace": "Awaiting the first trace from this service identity.",
         "agentUuid": "Agent UUID",
         "connect": "Connect {{name}}",
         "viewGuide": "Setup guide",

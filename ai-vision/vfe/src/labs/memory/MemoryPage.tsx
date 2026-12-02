@@ -83,8 +83,8 @@ export function MemoryPage() {
     spaceId: string
     product: string
   } | null>(null)
-  const [createdUuids, setCreatedUuids] = useState<
-    Record<string, Record<string, string>>
+  const [createdIdentities, setCreatedIdentities] = useState<
+    Record<string, Record<string, { uuid: string; status?: number }>>
   >({})
   const [connectError, setConnectError] = useState<{
     spaceId: string
@@ -151,11 +151,11 @@ export function MemoryPage() {
     }) => createMemoryServiceIdentity(targetSpaceId, product),
     onSuccess: (created, { spaceId: targetSpaceId, product, token }) => {
       const agentUuid = created.data.agent_uuid
-      setCreatedUuids((current) => ({
+      setCreatedIdentities((current) => ({
         ...current,
         [targetSpaceId]: {
           ...current[targetSpaceId],
-          [product]: agentUuid,
+          [product]: { uuid: agentUuid, status: created.data.status },
         },
       }))
       const activeFlow = connectFlow.current
@@ -442,7 +442,7 @@ export function MemoryPage() {
                   agentType={agentType}
                   agent={agent}
                   agentUuidFallback={
-                    createdUuids[spaceId]?.[agentType.agent_product]
+                    createdIdentities[spaceId]?.[agentType.agent_product]?.uuid
                   }
                   guideOpen={
                     guideTarget?.spaceId === spaceId &&
@@ -665,9 +665,10 @@ export function MemoryPage() {
                             agentType.display_name ||
                             agentType.agent_name ||
                             product
-                          const connected = !!(
-                            agent?.uuid ?? createdUuids[spaceId]?.[product]
-                          )
+                          const identity = createdIdentities[spaceId]?.[product]
+                          const hasIdentity = !!(agent?.uuid ?? identity?.uuid)
+                          const identityVerified =
+                            agent?.status === 1 || identity?.status === 1
                           return (
                             <div
                               key={product}
@@ -680,19 +681,21 @@ export function MemoryPage() {
                                 </span>
                                 <span
                                   className={
-                                    connected
+                                    identityVerified
                                       ? "text-[var(--color-success)]"
                                       : "text-muted-foreground"
                                   }
                                 >
-                                  {connected
-                                    ? t("labs.memory.serviceSetup.connected")
-                                    : t(
-                                        "labs.memory.serviceSetup.notConnected"
-                                      )}
+                                  {!hasIdentity
+                                    ? t("labs.memory.serviceSetup.notConnected")
+                                    : identityVerified
+                                      ? t("labs.memory.serviceSetup.connected")
+                                      : t(
+                                          "labs.memory.serviceSetup.identityCreated"
+                                        )}
                                 </span>
                               </span>
-                              {connected ? (
+                              {hasIdentity ? (
                                 <Button
                                   variant="outline"
                                   size="sm"

@@ -3,7 +3,7 @@ import { api, ensureCsrfToken, throwOnApiError } from "@/lib/api"
 export interface CreatedMemoryServiceIdentity {
   code: number
   message?: string
-  data: { agent_uuid: string }
+  data: { agent_uuid: string; status?: number }
 }
 
 export async function createMemoryServiceIdentity(

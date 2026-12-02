@@ -16,11 +16,16 @@ export function PrerequisitesSection({ section }: Props) {
       </h4>
       <ul className="space-y-1.5 pl-6">
         {section.items.map((item) => (
-          <li key={item.label} className="flex items-baseline gap-2 text-sm">
+          <li
+            key={item.label}
+            className="flex min-w-0 flex-wrap items-baseline gap-2 text-sm"
+          >
             <span className="shrink-0 font-normal text-foreground">
               {item.label}
             </span>
-            <span className="text-muted-foreground">{item.value}</span>
+            <span className="min-w-0 break-words text-muted-foreground">
+              {item.value}
+            </span>
           </li>
         ))}
       </ul>

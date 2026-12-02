@@ -901,6 +901,7 @@ def _collect_memory_spans(service, *, space, user, query_params: dict) -> dict:
         page_size=MAX_MCP_SPAN_PAGE_SIZE,
         max_spans=MAX_MEMORY_SCAN_SPANS,
         limit_code=3202,
+        unsupported_reason="native_memory_unsupported",
     )
 
 

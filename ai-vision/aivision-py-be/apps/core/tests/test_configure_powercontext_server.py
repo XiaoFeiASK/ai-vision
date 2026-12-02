@@ -45,6 +45,15 @@ class ConfigurePowerContextServerTests(TestCase):
         self.assertEqual(identity.config_guide["schema"], "v2")
         self.assertNotIn("plugin_key", identity.config_guide)
         self.assertTrue(identity.config_guide["sections"])
+        verification = identity.config_guide["sections"][1]
+        self.assertEqual(verification["type"], "verification")
+        steps = verification["steps"]
+        self.assertTrue(any("API Keys" in step for step in steps))
+        self.assertTrue(any("OTEL_EXPORTER_OTLP_ENDPOINT" in step for step in steps))
+        self.assertTrue(any("/api/public/otel" in step for step in steps))
+        self.assertTrue(
+            any("OTEL_EXPORTER_OTLP_HEADERS" in step for step in steps)
+        )
         self.assertEqual(identity.status, 1)
         self.assertIsNone(identity.gmt_deleted)
 
