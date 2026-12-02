@@ -459,18 +459,6 @@
     "sectionNavigation": "ダッシュボードのセクション"
   },
   "metrics": {
-    "powerContextServer": {
-      "title": "PowerContext Server サービスビュー",
-      "description": "この ID は単一の Agent ターンではなく、PowerContext Server 全体を表します。Server が報告したメモリ呼び出しを集計します。詳細な呼び出しチェーンと内容はメモリ観測とトレースで確認してください。",
-      "openMemory": "メモリ観測を開く",
-      "openTrace": "トレースを開く",
-      "error": "メモリ呼び出しを読み込めませんでした。データプレーンを確認して再試行してください。",
-      "retry": "再試行",
-      "empty": "この期間に PowerContext Server の呼び出しは記録されていません。",
-      "emptyHelp": "呼び出し記録がないことを示すだけで、トレースが無効とは限りません。Server の tracing 設定、エクスポート期間、サンプリングを確認してください。",
-      "servers": "Server 一覧",
-      "serverCalls": "{{calls}} 回 · 失敗 {{errors}} 回"
-    },
     "dashboardCost": {
       "label": "モデル費用",
       "empty": "この期間に記録されたモデル呼び出しはありません",

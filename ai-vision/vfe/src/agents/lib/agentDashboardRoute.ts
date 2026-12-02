@@ -117,9 +117,13 @@ export function buildAgentScopedUrl(
   pathname: string,
   agentProduct: string,
   search = "",
-  agentUuid?: string | null
+  agentUuid?: string | null,
+  spaceId?: string | null
 ) {
-  const query = buildAgentSearchParams(search, agentProduct, { agentUuid })
+  const query = buildAgentSearchParams(search, agentProduct, {
+    spaceId,
+    agentUuid,
+  })
   return query ? `${pathname}?${query}` : pathname
 }
 

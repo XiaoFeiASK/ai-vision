@@ -476,18 +476,6 @@
     "sectionNavigation": "Dashboard sections"
   },
   "metrics": {
-    "powerContextServer": {
-      "title": "PowerContext Server service view",
-      "description": "This identity represents the whole PowerContext Server, not a single Agent turn. It summarizes memory calls reported by the Server; open Memory observability and Traces for the detailed chain and content.",
-      "openMemory": "Open Memory observability",
-      "openTrace": "Open Traces",
-      "error": "Couldn’t load memory calls. Check the data plane and retry.",
-      "retry": "Retry",
-      "empty": "No PowerContext Server calls recorded in this time range.",
-      "emptyHelp": "This means no calls were recorded; it does not prove tracing is off. Check the Server tracing configuration, export window, and sampling.",
-      "servers": "Servers",
-      "serverCalls": "{{calls}} calls · {{errors}} failed"
-    },
     "dashboardCost": {
       "label": "Model costs",
       "empty": "No model calls recorded in this time range",

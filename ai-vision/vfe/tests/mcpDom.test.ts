@@ -4289,7 +4289,7 @@ test("Memory observability offers one setup entry with import and shared-service
   }
 })
 
-test("Memory service dashboard link keeps the Team Space", async () => {
+test("Memory service view link keeps the Team Space", async () => {
   const ui = await fixture(
     "/labs/memory?spaceId=space-a",
     false,
@@ -4302,17 +4302,6 @@ test("Memory service dashboard link keeps the Team Space", async () => {
   const { MemoryPage } = ui.load<{ MemoryPage: ComponentType }>(
     "labs/memory/MemoryPage.tsx"
   )
-  const { getAgentDashboardRoute, isPersonalAgentDashboardPath } = ui.load<{
-    getAgentDashboardRoute: (
-      pathname: string,
-      search?: string
-    ) => {
-      spaceId: string | null
-      agentProduct: string
-      agentUuid: string | null
-    } | null
-    isPersonalAgentDashboardPath: (pathname: string, search?: string) => boolean
-  }>("agents/lib/agentDashboardRoute.ts")
   ui.setAgentResponder(async () => ({
     agents: [
       {
@@ -4353,20 +4342,12 @@ test("Memory service dashboard link keeps the Team Space", async () => {
     )
     assert.ok(link, "expected the service dashboard link")
     const target = new URL(link.getAttribute("href")!, "https://fixture.test")
-    assert.equal(target.pathname, "/dashboard")
+    assert.equal(target.pathname, "/labs/memory")
+    assert.equal(target.searchParams.get("agent"), "powercontext-server")
     assert.equal(target.searchParams.get("spaceId"), "space-a")
     assert.equal(
       target.searchParams.get("agent_uuid"),
       "powercontext-agent-uuid"
-    )
-    assert.deepEqual(getAgentDashboardRoute(target.pathname, target.search), {
-      spaceId: "space-a",
-      agentProduct: "powercontext-server",
-      agentUuid: "powercontext-agent-uuid",
-    })
-    assert.equal(
-      isPersonalAgentDashboardPath(target.pathname, target.search),
-      false
     )
   } finally {
     await ui.cleanup()

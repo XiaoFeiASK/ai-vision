@@ -12,7 +12,7 @@ import {
 import { useTranslation } from "react-i18next"
 import { Link } from "react-router-dom"
 
-import { buildAgentDashboardPath } from "@/agents/lib/agentDashboardRoute"
+import { buildAgentScopedUrl } from "@/agents/lib/agentDashboardRoute"
 import { OnboardingGuideSections } from "@/components/agents/guidance/OnboardingGuideSections"
 import {
   detectPlatform,
@@ -33,6 +33,7 @@ import { useAgent, type Agent, type AgentType } from "@/contexts/AgentContext"
 import { useSpace } from "@/contexts/SpaceContext"
 import { ApplicationConnectionDetails } from "@/pages/onboarding/ApplicationConnectionDetails"
 import { ensureCsrfToken, throwOnApiError } from "@/lib/api"
+import { SpaceType } from "@/lib/schemas/space"
 
 import { createMemoryServiceIdentity } from "./memoryServiceApi"
 
@@ -170,8 +171,14 @@ export function MemoryServiceSetup({
 
   if (!agent && !canManage) return null
 
-  const dashboardHref = connectedUuid
-    ? buildAgentDashboardPath(agentProduct, currentSpace, "", connectedUuid)
+  const serviceViewHref = connectedUuid
+    ? buildAgentScopedUrl(
+        "/labs/memory",
+        agentProduct,
+        "",
+        connectedUuid,
+        currentSpace?.type === SpaceType.Business ? currentSpace.id : null
+      )
     : ""
 
   return (
@@ -279,9 +286,9 @@ export function MemoryServiceSetup({
               >
                 {t("labs.memory.serviceSetup.viewGuide")}
               </Button>
-              {supportsDashboard && dashboardHref ? (
+              {supportsDashboard && serviceViewHref ? (
                 <Button asChild size="sm">
-                  <Link to={dashboardHref}>
+                  <Link to={serviceViewHref}>
                     {t("labs.memory.serviceSetup.openServiceView")}
                     <ArrowRight
                       className="ml-1.5 size-3.5"

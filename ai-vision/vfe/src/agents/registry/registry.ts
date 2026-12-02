@@ -49,12 +49,6 @@ const FrameworkDashboard = lazy(() =>
     default: m.FrameworkDashboard,
   }))
 )
-const PowerContextServerDashboard = lazy(() =>
-  import("../dashboards/powercontext").then((m) => ({
-    default: m.PowerContextServerDashboard,
-  }))
-)
-
 // ---------------------------------------------------------------------------
 // Types
 // ---------------------------------------------------------------------------
@@ -92,7 +86,7 @@ export const RUNTIME_REGISTRY: Record<string, RuntimeRegistryEntry> = {
     dashboard: FrameworkDashboard,
     dashboardSessionSemantics: "canonical-trace-v1",
   },
-  "powercontext-server": { dashboard: PowerContextServerDashboard },
+  "powercontext-server": { dashboard: CommonDashboard },
   kimicli: { dashboard: KimiCliDashboard },
   Antigravity: { dashboard: AntigravityDashboard },
 }

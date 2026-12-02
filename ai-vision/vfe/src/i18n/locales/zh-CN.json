@@ -477,18 +477,6 @@
     "sectionNavigation": "看板章节导航"
   },
   "metrics": {
-    "powerContextServer": {
-      "title": "PowerContext Server 服务视图",
-      "description": "该身份代表整个 PowerContext Server，而不是单个 Agent 轮次。这里汇总 Server 上报的记忆调用；详细调用链和内容请查看记忆观测与轨迹。",
-      "openMemory": "查看记忆观测",
-      "openTrace": "查看轨迹",
-      "error": "记忆调用读取失败，请检查数据平面后重试。",
-      "retry": "重试",
-      "empty": "当前时间范围内没有记录到 PowerContext Server 调用。",
-      "emptyHelp": "这表示没有调用记录，不等同于追踪已关闭；请检查 Server 的 tracing 配置、上报窗口和采样设置。",
-      "servers": "Server 列表",
-      "serverCalls": "{{calls}} 次调用 · {{errors}} 次失败"
-    },
     "dashboardCost": {
       "label": "模型费用",
       "empty": "所选时段内没有模型调用记录",
