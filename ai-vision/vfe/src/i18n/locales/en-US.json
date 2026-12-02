@@ -3686,6 +3686,20 @@
         "space": "Space default",
         "spaceDatasource": "Space default data source: {{source}}{{agent}}. Other Trace endpoints are not included."
       },
+      "setup": {
+        "open": "Connect to Memory Observability",
+        "title": "Connect to Memory Observability",
+        "description": "Choose how this Space reports memory data.",
+        "importTitle": "Import MCP config",
+        "importDescription": "Associate configuration with calls Agents already reported. Importing does not enable telemetry.",
+        "importAction": "Import MCP config",
+        "serviceTitle": "Connect a shared memory service",
+        "serviceDescription": "Create or reuse the dedicated service identity, follow the OTLP guide, and confirm the first trace arrives.",
+        "serviceEmpty": "No shared memory service is available in this Space.",
+        "guide": "Setup guide",
+        "connect": "Connect {{name}}",
+        "failed": "Could not create the service identity."
+      },
       "serviceSetup": {
         "sectionTitle": "Shared memory services",
         "summary": "Connect this shared memory service once per Space, then verify its first trace arrives here.",

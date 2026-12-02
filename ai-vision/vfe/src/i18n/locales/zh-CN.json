@@ -3683,6 +3683,20 @@
         "space": "空间默认数据源",
         "spaceDatasource": "空间默认数据源：{{source}}{{agent}}。其他 Trace 端点不包含在内。"
       },
+      "setup": {
+        "open": "接入记忆观测",
+        "title": "接入记忆观测",
+        "description": "选择该空间上报记忆数据的方式。",
+        "importTitle": "导入 MCP 配置",
+        "importDescription": "将配置关联到 Agent 已上报的调用；导入不会启用遥测。",
+        "importAction": "导入 MCP 配置",
+        "serviceTitle": "接入共享记忆服务",
+        "serviceDescription": "创建或复用专用服务身份，按 OTLP 引导完成上报，并确认第一条轨迹到达。",
+        "serviceEmpty": "该空间暂无可用的共享记忆服务。",
+        "guide": "接入引导",
+        "connect": "接入 {{name}}",
+        "failed": "无法创建该记忆服务身份。"
+      },
       "serviceSetup": {
         "sectionTitle": "共享记忆服务",
         "summary": "每个空间只需接入一次该共享记忆服务，随后可在此确认第一条轨迹到达。",

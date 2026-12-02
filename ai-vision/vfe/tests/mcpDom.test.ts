@@ -4189,6 +4189,97 @@ test("Memory observability connects the shared PowerContext Server identity", as
   }
 })
 
+test("Memory observability offers one setup entry with import and shared-service options", async () => {
+  const ui = await fixture(
+    "/labs/memory?spaceId=space-a",
+    false,
+    1,
+    "stub",
+    "en-US",
+    true
+  )
+  const { MemoryPage } = ui.load<{ MemoryPage: ComponentType }>(
+    "labs/memory/MemoryPage.tsx"
+  )
+  const agent = {
+    uuid: "powercontext-agent-uuid",
+    agent_product: "powercontext-server",
+    agent_name: "POWERCONTEXT_SERVER",
+    runtime_type: "powercontext-server",
+    category: "CUSTOM",
+    status: 1,
+  }
+  ui.setAgentResponder(async () => ({
+    agents: [agent],
+    agent_types: [
+      {
+        agent_name: "POWERCONTEXT_SERVER",
+        agent_product: "powercontext-server",
+        runtime_type: "powercontext-server",
+        display_name: "PowerContext Server",
+        display_scope: "ALL",
+        category: "CUSTOM",
+        description: "Shared Server identity",
+        icon: null,
+        capabilities: { service_identity: true, memory_provider: true },
+        setup_mode: "OTHER",
+        cli_command: null,
+        config_guide: {
+          schema: "v2",
+          sections: [
+            {
+              type: "verification",
+              title: "Verify the Server stream",
+              steps: ["Run the acceptance probe."],
+            },
+          ],
+        },
+      },
+    ],
+    disabled_agents: [],
+  }))
+  ui.setResponder(async (path) => {
+    if (path.endsWith("/signoz/traces/list"))
+      return new Response(
+        JSON.stringify({
+          code: 0,
+          message: "success",
+          data: { meta: { totalItems: 1 } },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } }
+      )
+    return path.includes("/observations?") ? observation : []
+  })
+  try {
+    await ui.render(createElement(MemoryPage))
+    const entry = button(ui.document, "Connect to Memory Observability")
+    assert.ok(entry, "expected a single setup entry point")
+    await ui.click(entry)
+
+    const body = ui.document.body.textContent ?? ""
+    assert.match(body, /Import MCP config/)
+    assert.match(body, /Importing does not enable telemetry/)
+    assert.match(body, /Connect a shared memory service/)
+    assert.match(body, /PowerContext Server/)
+
+    const serviceOption = ui.document.querySelector(
+      '[data-testid="memory-setup-service-option"]'
+    )
+    const guideButton = [
+      ...(serviceOption?.querySelectorAll("button") ?? []),
+    ].find((candidate) => candidate.textContent === "Setup guide")
+    assert.ok(guideButton, "expected the service option to open its guide")
+    await ui.click(guideButton)
+    assert.match(
+      ui.document.body.textContent ?? "",
+      /PowerContext Server setup/
+    )
+    assert.match(ui.document.body.textContent ?? "", /Agent UUID/)
+  } finally {
+    await ui.cleanup()
+  }
+})
+
 test("Memory observability lists every shared memory provider and skips other service identities", async () => {
   const ui = await fixture(
     "/labs/memory?spaceId=space-a",

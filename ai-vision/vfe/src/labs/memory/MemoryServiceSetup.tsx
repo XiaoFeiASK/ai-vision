@@ -32,7 +32,9 @@ import { nativeApi } from "@/components/traces-otel/api"
 import { useAgent, type Agent, type AgentType } from "@/contexts/AgentContext"
 import { useSpace } from "@/contexts/SpaceContext"
 import { ApplicationConnectionDetails } from "@/pages/onboarding/ApplicationConnectionDetails"
-import { api, ensureCsrfToken, throwOnApiError } from "@/lib/api"
+import { ensureCsrfToken, throwOnApiError } from "@/lib/api"
+
+import { createMemoryServiceIdentity } from "./memoryServiceApi"
 
 const FIRST_TRACE_WINDOW_MS = 30 * 60 * 1000
 
@@ -43,6 +45,10 @@ function firstTraceWindowStart(): string {
 interface MemoryServiceSetupProps {
   agentType: AgentType
   agent?: Agent
+  /** UUID returned by a parent-owned create call before Agents refresh. */
+  agentUuidFallback?: string
+  guideOpen?: boolean
+  onGuideOpenChange?: (open: boolean) => void
 }
 
 /**
@@ -55,12 +61,17 @@ interface MemoryServiceSetupProps {
 export function MemoryServiceSetup({
   agentType,
   agent,
+  agentUuidFallback = "",
+  guideOpen: controlledGuideOpen,
+  onGuideOpenChange,
 }: MemoryServiceSetupProps) {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
   const { currentSpace } = useSpace()
   const { refreshAgents } = useAgent()
-  const [guideOpen, setGuideOpen] = useState(false)
+  const [internalGuideOpen, setInternalGuideOpen] = useState(false)
+  const guideOpen = controlledGuideOpen ?? internalGuideOpen
+  const setGuideOpen = onGuideOpenChange ?? setInternalGuideOpen
   const [createdAgentUuid, setCreatedAgentUuid] = useState("")
   const spaceId = currentSpace?.id ?? ""
   const canManage =
@@ -80,7 +91,7 @@ export function MemoryServiceSetup({
       ) ?? []
     )
   )
-  const connectedUuid = agent?.uuid ?? createdAgentUuid
+  const connectedUuid = agent?.uuid ?? (agentUuidFallback || createdAgentUuid)
 
   const traceQuery = useQuery({
     queryKey: [
@@ -124,16 +135,7 @@ export function MemoryServiceSetup({
   const createIdentity = useMutation({
     mutationFn: async () => {
       if (!spaceId) throw new Error(t("labs.memory.serviceSetup.missingSpace"))
-      await ensureCsrfToken()
-      return throwOnApiError(
-        await api.post<{
-          code: number
-          message?: string
-          data: { agent_uuid: string }
-        }>(`/spaces/${spaceId}/agents/create`, {
-          agent_product: agentProduct,
-        })
-      )
+      return createMemoryServiceIdentity(spaceId, agentProduct)
     },
     onSuccess: (created) => {
       setCreatedAgentUuid(created.data.agent_uuid)

@@ -3686,6 +3686,20 @@
         "space": "スペース既定データソース",
         "spaceDatasource": "スペース既定データソース：{{source}}{{agent}}。他のトレースエンドポイントは含まれません。"
       },
+      "setup": {
+        "open": "メモリ観測に接続",
+        "title": "メモリ観測に接続",
+        "description": "このスペースがメモリデータを報告する方法を選択します。",
+        "importTitle": "MCP 設定をインポート",
+        "importDescription": "Agent が報告済みの呼び出しに設定を関連付けます。インポートしてもテレメトリは有効になりません。",
+        "importAction": "MCP 設定をインポート",
+        "serviceTitle": "共有メモリサービスに接続",
+        "serviceDescription": "専用のサービス ID を作成または再利用し、OTLP ガイドに従って最初のトレース到達を確認します。",
+        "serviceEmpty": "このスペースで利用できる共有メモリサービスはありません。",
+        "guide": "接続ガイド",
+        "connect": "{{name}} に接続",
+        "failed": "サービス ID を作成できませんでした。"
+      },
       "serviceSetup": {
         "sectionTitle": "共有メモリサービス",
         "summary": "この共有メモリサービスはスペースごとに 1 回接続し、ここで最初の Trace 到着を確認します。",

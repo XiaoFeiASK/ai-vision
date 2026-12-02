@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react"
 
-import { useQuery, useQueryClient } from "@tanstack/react-query"
-import { AlertTriangle, Database, FileJson } from "lucide-react"
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { AlertTriangle, Database, FileJson, Loader2, Plug } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import { useSearchParams } from "react-router-dom"
 
@@ -19,6 +19,13 @@ import {
 } from "@/components/labs/shared/LabsServerCatalogueToolbar"
 import { PageBreadcrumb } from "@/components/layout/PageBreadcrumb"
 import { Button } from "@/components/ui/button"
+import {
+  Dialog,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog"
+import { DialogContent } from "@/components/dialogs/DialogContent"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import { deleteMcpConfig, listMcpConfigs } from "@/labs/mcp/mcpApi"
 import { parseMcpDrawerTab } from "@/labs/mcp/mcpDisplay"
@@ -34,6 +41,7 @@ import { MemoryServerDrawer } from "./MemoryActivity"
 import { MemoryOverview } from "./MemoryOverview"
 import { MemoryServerCard } from "./MemoryServerCard"
 import { MemoryServiceSetup } from "./MemoryServiceSetup"
+import { createMemoryServiceIdentity } from "./memoryServiceApi"
 import { listMemoryObservations } from "./memoryApi"
 import { declaredMemorySemantics } from "./memoryDisplay"
 import type { MemoryServer } from "./types"
@@ -48,7 +56,12 @@ export function MemoryPage() {
   const canManageServices =
     currentSpace?.permissions?.includes("agent.manage") ??
     currentSpace?.role === 1
-  const { currentAgent, agents = [], agentTypes = [] } = useAgent()
+  const {
+    currentAgent,
+    agents = [],
+    agentTypes = [],
+    refreshAgents,
+  } = useAgent()
   const { fromTimestamp, isCustom, timeRange, toTimestamp, refreshTick } =
     useTimeFilter()
   const [keyword, setKeyword] = useState("")
@@ -60,6 +73,9 @@ export function MemoryPage() {
     spaceId: string
     serverId?: string
   } | null>(null)
+  const [setupOpen, setSetupOpen] = useState(false)
+  const [guideTarget, setGuideTarget] = useState<string | null>(null)
+  const [createdUuids, setCreatedUuids] = useState<Record<string, string>>({})
   const [searchParams, setSearchParams] = useSearchParams()
   const openServerId = searchParams.get("server")
   const requestedTab = searchParams.get("tab")
@@ -99,6 +115,21 @@ export function MemoryPage() {
   const agentProduct =
     scope === "space" ? "" : (currentAgent?.agent_product ?? "")
   const agentUuid = scope === "space" ? undefined : currentAgent?.uuid
+  const connectService = useMutation({
+    mutationFn: (product: string) =>
+      createMemoryServiceIdentity(spaceId, product),
+    onSuccess: (created, product) => {
+      const agentUuid = created.data.agent_uuid
+      setCreatedUuids((current) => ({ ...current, [product]: agentUuid }))
+      setSetupOpen(false)
+      setGuideTarget(product)
+      void Promise.allSettled([
+        refreshAgents({ silent: true }),
+        queryClient.invalidateQueries({ queryKey: ["agents", spaceId] }),
+        queryClient.invalidateQueries({ queryKey: ["agentTypes"] }),
+      ])
+    },
+  })
   const params = useMemo(
     () => ({
       spaceId,
@@ -289,10 +320,10 @@ export function MemoryPage() {
                 variant="outline"
                 size="sm"
                 className="border-[var(--color-border-labs)] text-[var(--color-labs)] hover:bg-[var(--color-bg-labs-tag)] hover:text-[var(--color-labs)] dark:hover:bg-[var(--color-bg-labs-tag)]"
-                onClick={() => setImportTarget({ spaceId })}
+                onClick={() => setSetupOpen(true)}
               >
-                <FileJson className="size-4" />
-                {t("labs.mcp.import.open")}
+                <Plug className="size-4" />
+                {t("labs.memory.setup.open")}
               </Button>
             ) : null}
           </div>
@@ -341,6 +372,11 @@ export function MemoryPage() {
                   key={agentType.agent_product}
                   agentType={agentType}
                   agent={agent}
+                  agentUuidFallback={createdUuids[agentType.agent_product]}
+                  guideOpen={guideTarget === agentType.agent_product}
+                  onGuideOpenChange={(open) =>
+                    setGuideTarget(open ? agentType.agent_product : null)
+                  }
                 />
               ))}
             </div>
@@ -473,6 +509,142 @@ export function MemoryPage() {
           observedServerIds={[...observedIds]}
           targetServerId={importTarget?.serverId}
         />
+        <Dialog open={canManage && setupOpen} onOpenChange={setSetupOpen}>
+          <DialogContent className="max-w-2xl">
+            <DialogHeader>
+              <DialogTitle>{t("labs.memory.setup.title")}</DialogTitle>
+              <DialogDescription>
+                {t("labs.memory.setup.description")}
+              </DialogDescription>
+            </DialogHeader>
+            <div className="flex flex-col gap-3">
+              <div
+                data-testid="memory-setup-import-option"
+                className="flex items-start gap-3 rounded-xl border border-[var(--color-border-labs)] bg-background p-4"
+              >
+                <FileJson
+                  className="mt-0.5 size-4 shrink-0 text-[var(--color-labs)]"
+                  aria-hidden="true"
+                />
+                <div className="min-w-0 flex-1">
+                  <h3 className="text-sm font-medium text-foreground">
+                    {t("labs.memory.setup.importTitle")}
+                  </h3>
+                  <p className="mt-1 text-xs leading-5 text-muted-foreground">
+                    {t("labs.memory.setup.importDescription")}
+                  </p>
+                </div>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    setSetupOpen(false)
+                    setImportTarget({ spaceId })
+                  }}
+                >
+                  {t("labs.memory.setup.importAction")}
+                </Button>
+              </div>
+              <div
+                data-testid="memory-setup-service-option"
+                className="flex items-start gap-3 rounded-xl border border-[var(--color-border-labs)] bg-background p-4"
+              >
+                <Plug
+                  className="mt-0.5 size-4 shrink-0 text-[var(--color-labs)]"
+                  aria-hidden="true"
+                />
+                <div className="min-w-0 flex-1">
+                  <h3 className="text-sm font-medium text-foreground">
+                    {t("labs.memory.setup.serviceTitle")}
+                  </h3>
+                  <p className="mt-1 text-xs leading-5 text-muted-foreground">
+                    {t("labs.memory.setup.serviceDescription")}
+                  </p>
+                  {memoryServiceSetups.length ? (
+                    <div className="mt-3 flex flex-col gap-2">
+                      {memoryServiceSetups.map(({ agentType, agent }) => {
+                        const product = agentType.agent_product
+                        const name =
+                          agentType.display_name ||
+                          agentType.agent_name ||
+                          product
+                        const connected = !!(
+                          agent?.uuid ?? createdUuids[product]
+                        )
+                        return (
+                          <div
+                            key={product}
+                            data-testid={`memory-setup-service-${product}`}
+                            className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-[var(--color-bg-labs-tag)] px-3 py-2"
+                          >
+                            <span className="flex flex-wrap items-center gap-2 text-xs">
+                              <span className="font-medium text-foreground">
+                                {name}
+                              </span>
+                              <span
+                                className={
+                                  connected
+                                    ? "text-[var(--color-success)]"
+                                    : "text-muted-foreground"
+                                }
+                              >
+                                {connected
+                                  ? t("labs.memory.serviceSetup.connected")
+                                  : t("labs.memory.serviceSetup.notConnected")}
+                              </span>
+                            </span>
+                            {connected ? (
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                onClick={() => {
+                                  setSetupOpen(false)
+                                  setGuideTarget(product)
+                                }}
+                              >
+                                {t("labs.memory.setup.guide")}
+                              </Button>
+                            ) : (
+                              <Button
+                                size="sm"
+                                disabled={
+                                  connectService.isPending &&
+                                  connectService.variables === product
+                                }
+                                onClick={() => connectService.mutate(product)}
+                              >
+                                {connectService.isPending &&
+                                connectService.variables === product ? (
+                                  <Loader2
+                                    className="mr-1.5 size-3.5 animate-spin"
+                                    aria-hidden="true"
+                                  />
+                                ) : null}
+                                {t("labs.memory.setup.connect", { name })}
+                              </Button>
+                            )}
+                          </div>
+                        )
+                      })}
+                    </div>
+                  ) : (
+                    <p className="mt-3 text-xs leading-5 text-muted-foreground">
+                      {t("labs.memory.setup.serviceEmpty")}
+                    </p>
+                  )}
+                  {connectService.isError ? (
+                    <p
+                      role="alert"
+                      className="mt-2 text-xs text-[var(--color-error)]"
+                    >
+                      {t("labs.memory.setup.failed")}
+                    </p>
+                  ) : null}
+                </div>
+              </div>
+            </div>
+          </DialogContent>
+        </Dialog>
       </div>
     </SpaceAgentGuard>
   )
