@@ -1513,6 +1513,27 @@ class MemoryObservationViewTests(SpaceKeyTestCase):
         self.assertEqual(response.data["code"], 3011)
         self.assertNotIn("overview", response.data.get("data") or {})
 
+    def test_unsupported_native_memory_capability_keeps_a_machine_readable_reason(
+        self,
+    ):
+        service = _MemorySpanService(
+            [],
+            error=TraceQueryServiceError(
+                "Memory operation queries require a data plane with native memory support",
+                3011,
+                reason="native_memory_unsupported",
+            ),
+        )
+
+        response = self._get(service)
+
+        self.assertEqual(response.status_code, 400, response.data)
+        self.assertEqual(response.data["code"], 3011)
+        self.assertEqual(
+            response.data["data"],
+            {"reason": "native_memory_unsupported"},
+        )
+
     def test_selected_agent_uuid_and_time_boundaries_reach_the_provider(self):
         self.params.update(agent_product="Codex", agent_uuid="selected-agent")
         service = _MemorySpanService([])

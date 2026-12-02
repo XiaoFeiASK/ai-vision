@@ -14,10 +14,11 @@ class TraceQueryServiceError(Exception):
     Chain unexpected internal exceptions as causes for server diagnostics.
     """
 
-    def __init__(self, message: str, code: int) -> None:
+    def __init__(self, message: str, code: int, *, reason: str | None = None) -> None:
         super().__init__(message)
         self.message = message
         self.code = code
+        self.reason = reason
 
 
 class TraceProviderNotConfiguredError(TraceQueryServiceError):

@@ -3648,6 +3648,7 @@
       },
       "adminOnly": "メモリプロバイダーの設定管理はスペース管理者のみが行えます。メンバーは観測データを閲覧できます。",
       "scanFailed": "メモリ呼び出しの取得に失敗しました。インポート済みのメモリプロバイダーは表示されます。",
+      "scanUnsupported": "選択中の Trace データソースはネイティブメモリ操作を照会できません。SigNoz のコンパニオンデータプレーンを更新するか、ネイティブメモリに対応した Trace データソースの Agent を選択してください。",
       "intro": {
         "title": "メモリ観測とは",
         "summary": "選択中の Agent と期間に記録されたメモリ呼び出しから、検索、書き込み、所要時間、過去のメモリ内容を集計します。返された内容や一覧スナップショットは、プロバイダーの現在の在庫を示すものではありません。",
@@ -3698,8 +3699,8 @@
         "viewGuide": "セットアップガイド",
         "openServiceView": "サービスビューを開く",
         "checkingFirstTrace": "サービスの Trace 状態を確認しています…",
-        "firstTraceReceived": "最初の Trace を受信しました · 直近 30 分で {{count}} 件",
-        "waitingFirstTrace": "直近 30 分以内にこのサービス ID の最初の Trace が届くのを待っています。",
+        "recentTraceActivity": "最近の Trace アクティビティ · 直近 30 分で {{count}} 件",
+        "noRecentTrace": "このサービス ID の Trace は直近 30 分以内にありません。",
         "firstTraceError": "サービスの Trace 状態を確認できませんでした。",
         "createFailed": "メモリサービス ID を作成できませんでした。",
         "missingSpace": "スペースの準備ができていません。",

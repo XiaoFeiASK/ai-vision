@@ -3648,6 +3648,7 @@
       },
       "adminOnly": "Memory provider config management is limited to space admins; members can view observation data.",
       "scanFailed": "Memory call scan failed; imported memory providers are still shown.",
+      "scanUnsupported": "The selected Trace data source cannot query native memory operations. Upgrade the SigNoz companion data plane or choose an Agent whose Trace source supports native memory.",
       "intro": {
         "title": "What is memory observability",
         "summary": "This page summarizes searches, writes, durations and historical memory content from recorded memory calls for the selected Agent and time window. Returned content and list snapshots do not establish current provider inventory.",
@@ -3698,8 +3699,8 @@
         "viewGuide": "Setup guide",
         "openServiceView": "Open service view",
         "checkingFirstTrace": "Checking the service trace status…",
-        "firstTraceReceived": "First trace received · {{count}} traces in the last 30 minutes",
-        "waitingFirstTrace": "Waiting for the first trace from this service identity in the last 30 minutes.",
+        "recentTraceActivity": "Recent trace activity · {{count}} traces in the last 30 minutes",
+        "noRecentTrace": "No trace from this service identity in the last 30 minutes.",
         "firstTraceError": "Could not check the service trace status.",
         "createFailed": "Could not create the memory service identity.",
         "missingSpace": "Space is not ready.",

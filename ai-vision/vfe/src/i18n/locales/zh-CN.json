@@ -3645,6 +3645,7 @@
       },
       "adminOnly": "记忆引擎的配置管理仅限空间管理员，成员可查看观测数据。",
       "scanFailed": "记忆调用扫描失败；已导入的记忆引擎仍然显示。",
+      "scanUnsupported": "当前 Trace 数据源不支持查询原生记忆操作。请升级 SigNoz 配套数据面，或选择 Trace 数据源支持原生记忆的 Agent。",
       "intro": {
         "title": "记忆观测是什么",
         "summary": "本页从已采集的记忆调用中汇总检索、写入、耗时和历史记忆内容，统计跟随当前 Agent 与时间范围。历史返回内容和清单快照不代表服务端当前库存。",
@@ -3695,8 +3696,8 @@
         "viewGuide": "接入引导",
         "openServiceView": "查看服务视图",
         "checkingFirstTrace": "正在检查服务轨迹状态…",
-        "firstTraceReceived": "已收到第一条轨迹 · 最近 30 分钟 {{count}} 条轨迹",
-        "waitingFirstTrace": "正在等待该服务身份在最近 30 分钟内上报第一条轨迹。",
+        "recentTraceActivity": "最近轨迹活动 · 最近 30 分钟 {{count}} 条轨迹",
+        "noRecentTrace": "该服务身份在最近 30 分钟内没有轨迹。",
         "firstTraceError": "无法检查服务轨迹状态。",
         "createFailed": "无法创建该记忆服务身份。",
         "missingSpace": "空间尚未就绪。",

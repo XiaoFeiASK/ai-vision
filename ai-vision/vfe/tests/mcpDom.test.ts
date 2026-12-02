@@ -4004,51 +4004,57 @@ test("Memory observability hosts PowerContext Server setup and first-trace verif
   const { MemoryPage } = ui.load<{ MemoryPage: ComponentType }>(
     "labs/memory/MemoryPage.tsx"
   )
-  ui.setAgentResponder(async () => ({
-    agents: [
-      {
-        uuid: "powercontext-agent-uuid",
-        agent_product: "powercontext-server",
-        agent_name: "POWERCONTEXT_SERVER",
-        runtime_type: "powercontext-server",
-        category: "CUSTOM",
-        status: 1,
-      },
-    ],
-    agent_types: [
-      {
-        agent_name: "POWERCONTEXT_SERVER",
-        agent_product: "powercontext-server",
-        runtime_type: "powercontext-server",
-        display_name: "PowerContext Server",
-        display_scope: "ALL",
-        category: "CUSTOM",
-        description: "Shared Server identity",
-        icon: null,
-        capabilities: { service_identity: true, memory_provider: true },
-        setup_mode: "OTHER",
-        cli_command: null,
-        config_guide: {
-          schema: "v2",
-          sections: [
-            {
-              type: "prerequisites",
-              title: "PowerContext Server",
-              items: [{ label: "Server version", value: "1.6.0" }],
-            },
-            {
-              type: "verification",
-              title: "Verify the Server stream",
-              steps: ["Run the acceptance probe."],
-            },
-          ],
+  let traceSeen = false
+  let agentReads = 0
+  ui.setAgentResponder(async () => {
+    agentReads += 1
+    return {
+      agents: [
+        {
+          uuid: "powercontext-agent-uuid",
+          agent_product: "powercontext-server",
+          agent_name: "POWERCONTEXT_SERVER",
+          runtime_type: "powercontext-server",
+          category: "CUSTOM",
+          status: traceSeen ? 1 : 2,
         },
-      },
-    ],
-    disabled_agents: [],
-  }))
+      ],
+      agent_types: [
+        {
+          agent_name: "POWERCONTEXT_SERVER",
+          agent_product: "powercontext-server",
+          runtime_type: "powercontext-server",
+          display_name: "PowerContext Server",
+          display_scope: "ALL",
+          category: "CUSTOM",
+          description: "Shared Server identity",
+          icon: null,
+          capabilities: { service_identity: true, memory_provider: true },
+          setup_mode: "OTHER",
+          cli_command: null,
+          config_guide: {
+            schema: "v2",
+            sections: [
+              {
+                type: "prerequisites",
+                title: "PowerContext Server",
+                items: [{ label: "Server version", value: "1.6.0" }],
+              },
+              {
+                type: "verification",
+                title: "Verify the Server stream",
+                steps: ["Run the acceptance probe."],
+              },
+            ],
+          },
+        },
+      ],
+      disabled_agents: [],
+    }
+  })
   ui.setResponder(async (path) => {
-    if (path.endsWith("/signoz/traces/list"))
+    if (path.endsWith("/signoz/traces/list")) {
+      traceSeen = true
       return new Response(
         JSON.stringify({
           code: 0,
@@ -4057,6 +4063,7 @@ test("Memory observability hosts PowerContext Server setup and first-trace verif
         }),
         { status: 200, headers: { "content-type": "application/json" } }
       )
+    }
     return path.includes("/observations?")
       ? {
           ...observation,
@@ -4077,7 +4084,7 @@ test("Memory observability hosts PowerContext Server setup and first-trace verif
     assert.ok(card, "expected the Space-level setup card")
     assert.match(card.textContent ?? "", /PowerContext Server/)
     assert.match(card.textContent ?? "", /Connected/)
-    assert.match(card.textContent ?? "", /First trace received/)
+    assert.match(card.textContent ?? "", /Recent trace activity/)
     assert.match(card.textContent ?? "", /2 traces/)
     const csrfIndex = ui.calls.findIndex((call) =>
       call.url.endsWith("/api/v1/auth/csrf")
@@ -4092,6 +4099,10 @@ test("Memory observability hosts PowerContext Server setup and first-trace verif
     assert.ok(
       csrfIndex < traceIndex,
       "expected CSRF initialization before the first trace check"
+    )
+    assert.ok(
+      agentReads >= 2,
+      "expected a successful first-trace check to refresh Agent status"
     )
 
     await ui.click(button(ui.document, "Setup guide"))
@@ -4349,6 +4360,36 @@ test("Memory service view link keeps the Team Space", async () => {
       target.searchParams.get("agent_uuid"),
       "powercontext-agent-uuid"
     )
+
+    await ui.click(button(ui.document, "Space default"))
+    assert.ok(
+      ui.calls.some((call) => {
+        if (!call.url.includes("/observations?")) return false
+        return (
+          new URL(call.url, "https://fixture.test").searchParams.get(
+            "agent_product"
+          ) === ""
+        )
+      }),
+      "expected Space default to issue a product-less Memory request"
+    )
+
+    await ui.click(link)
+    const latestMemoryCall = [...ui.calls]
+      .reverse()
+      .find((call) => call.url.includes("/observations?"))
+    const latestMemoryUrl = new URL(
+      latestMemoryCall?.url ?? "",
+      "https://fixture.test"
+    )
+    assert.equal(
+      latestMemoryUrl.searchParams.get("agent_product"),
+      "powercontext-server"
+    )
+    assert.equal(
+      latestMemoryUrl.searchParams.get("agent_uuid"),
+      "powercontext-agent-uuid"
+    )
   } finally {
     await ui.cleanup()
   }
@@ -4476,6 +4517,232 @@ test("memory service identity state stays scoped to the current Space", async ()
       ).length,
       0
     )
+  } finally {
+    await ui.cleanup()
+  }
+})
+
+test("a pending Space A service create cannot close Space B's setup dialog", async () => {
+  const ui = await fixture(
+    "/labs/memory?spaceId=space-a",
+    false,
+    1,
+    "stub",
+    "en-US",
+    true
+  )
+  const { MemoryPage } = ui.load<{ MemoryPage: ComponentType }>(
+    "labs/memory/MemoryPage.tsx"
+  )
+  ui.setAgentResponder(async () => ({
+    agents: [],
+    agent_types: [
+      {
+        agent_name: "POWERCONTEXT_SERVER",
+        agent_product: "powercontext-server",
+        runtime_type: "powercontext-server",
+        display_name: "PowerContext Server",
+        display_scope: "ALL",
+        category: "CUSTOM",
+        description: "Shared Server identity",
+        icon: null,
+        capabilities: { service_identity: true, memory_provider: true },
+        setup_mode: "OTHER",
+        cli_command: null,
+        config_guide: null,
+      },
+    ],
+    disabled_agents: [],
+  }))
+  let resolveCreate!: (response: Response) => void
+  const pendingCreate = new Promise<Response>((resolve) => {
+    resolveCreate = resolve
+  })
+  ui.setResponder(async (path) => {
+    if (path.endsWith("/agents/create")) return pendingCreate
+    if (path.endsWith("/signoz/traces/list")) return { meta: { totalItems: 0 } }
+    return path.includes("/observations?") ? observation : []
+  })
+  try {
+    await ui.render(createElement(MemoryPage))
+    await ui.click(button(ui.document, "Connect to Memory Observability"))
+    const serviceOption = ui.document.querySelector(
+      '[data-testid="memory-setup-service-powercontext-server"]'
+    )
+    assert.ok(serviceOption)
+    await ui.click(
+      [...serviceOption.querySelectorAll("button")].find((candidate) =>
+        candidate.textContent?.includes("Connect PowerContext Server")
+      ) ?? null
+    )
+    const close = button(ui.document, "Close")
+    assert.ok(close, "expected the setup dialog to be closable")
+    await ui.click(close)
+
+    ui.setSpace("space-b")
+    await ui.render(createElement(MemoryPage))
+    await ui.click(button(ui.document, "Connect to Memory Observability"))
+    assert.match(
+      ui.document.body.textContent ?? "",
+      /Connect a shared memory service/
+    )
+
+    resolveCreate(
+      new Response(
+        JSON.stringify({
+          code: 0,
+          message: "success",
+          data: { agent_uuid: "space-a-service-uuid" },
+        }),
+        {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }
+      )
+    )
+    await ui.flush()
+
+    assert.match(
+      ui.document.body.textContent ?? "",
+      /Connect a shared memory service/,
+      "Space B's setup dialog must remain open"
+    )
+    assert.doesNotMatch(
+      ui.document.body.textContent ?? "",
+      /PowerContext Server setup/
+    )
+
+    ui.setSpace("space-a")
+    await ui.render(createElement(MemoryPage))
+    assert.match(ui.document.body.textContent ?? "", /space-a-service-uuid/)
+  } finally {
+    await ui.cleanup()
+  }
+})
+
+test("a failed Space A service create does not render in Space B", async () => {
+  const ui = await fixture(
+    "/labs/memory?spaceId=space-a",
+    false,
+    1,
+    "stub",
+    "en-US",
+    true
+  )
+  const { MemoryPage } = ui.load<{ MemoryPage: ComponentType }>(
+    "labs/memory/MemoryPage.tsx"
+  )
+  ui.setAgentResponder(async () => ({
+    agents: [],
+    agent_types: [
+      {
+        agent_name: "POWERCONTEXT_SERVER",
+        agent_product: "powercontext-server",
+        runtime_type: "powercontext-server",
+        display_name: "PowerContext Server",
+        display_scope: "ALL",
+        category: "CUSTOM",
+        description: "Shared Server identity",
+        icon: null,
+        capabilities: { service_identity: true, memory_provider: true },
+        setup_mode: "OTHER",
+        cli_command: null,
+        config_guide: null,
+      },
+    ],
+    disabled_agents: [],
+  }))
+  let resolveCreate!: (response: Response) => void
+  const pendingCreate = new Promise<Response>((resolve) => {
+    resolveCreate = resolve
+  })
+  ui.setResponder(async (path) => {
+    if (path.endsWith("/agents/create")) return pendingCreate
+    return path.includes("/observations?") ? observation : []
+  })
+  try {
+    await ui.render(createElement(MemoryPage))
+    await ui.click(button(ui.document, "Connect to Memory Observability"))
+    const serviceOption = ui.document.querySelector(
+      '[data-testid="memory-setup-service-powercontext-server"]'
+    )
+    assert.ok(serviceOption)
+    await ui.click(
+      [...serviceOption.querySelectorAll("button")].find((candidate) =>
+        candidate.textContent?.includes("Connect PowerContext Server")
+      ) ?? null
+    )
+    const close = button(ui.document, "Close")
+    assert.ok(close)
+    await ui.click(close)
+
+    ui.setSpace("space-b")
+    await ui.render(createElement(MemoryPage))
+    await ui.click(button(ui.document, "Connect to Memory Observability"))
+
+    resolveCreate(
+      new Response(
+        JSON.stringify({
+          code: 1001,
+          message: "Space A create failed",
+          data: null,
+        }),
+        {
+          status: 500,
+          headers: { "content-type": "application/json" },
+        }
+      )
+    )
+    await ui.flush()
+
+    assert.doesNotMatch(
+      ui.document.body.textContent ?? "",
+      /Space A create failed/
+    )
+    assert.match(
+      ui.document.body.textContent ?? "",
+      /Connect a shared memory service/
+    )
+  } finally {
+    await ui.cleanup()
+  }
+})
+
+test("Memory capability errors explain the upgrade path without a retry action", async () => {
+  const ui = await fixture(
+    "/labs/memory?spaceId=space-a",
+    false,
+    1,
+    "stub",
+    "en-US"
+  )
+  const { MemoryPage } = ui.load<{ MemoryPage: ComponentType }>(
+    "labs/memory/MemoryPage.tsx"
+  )
+  ui.setResponder(async (path) => {
+    if (path.includes("/observations?")) {
+      return new Response(
+        JSON.stringify({
+          code: 3011,
+          message:
+            "Memory operation queries require a data plane with native memory support",
+          data: { reason: "native_memory_unsupported" },
+        }),
+        {
+          status: 400,
+          headers: { "content-type": "application/json" },
+        }
+      )
+    }
+    return []
+  })
+  try {
+    await ui.render(createElement(MemoryPage))
+    assert.match(
+      ui.document.body.textContent ?? "",
+      /cannot query native memory operations/
+    )
+    assert.equal(button(ui.document, "Retry"), null)
   } finally {
     await ui.cleanup()
   }

@@ -1,4 +1,4 @@
-import { useState } from "react"
+import { useEffect, useRef, useState } from "react"
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import {
@@ -50,6 +50,7 @@ interface MemoryServiceSetupProps {
   agentUuidFallback?: string
   guideOpen?: boolean
   onGuideOpenChange?: (open: boolean) => void
+  onOpenServiceView?: () => void
 }
 
 /**
@@ -65,6 +66,7 @@ export function MemoryServiceSetup({
   agentUuidFallback = "",
   guideOpen: controlledGuideOpen,
   onGuideOpenChange,
+  onOpenServiceView,
 }: MemoryServiceSetupProps) {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
@@ -137,11 +139,45 @@ export function MemoryServiceSetup({
     enabled: !!spaceId && !!connectedUuid && supportsTrace,
     retry: false,
     refetchInterval: (query) =>
-      query.state.status === "error" || query.state.data?.data?.meta?.totalItems
-        ? false
-        : 5000,
+      guideOpen &&
+      query.state.status !== "error" &&
+      !query.state.data?.data?.meta?.totalItems
+        ? 5000
+        : false,
   })
   const traceCount = traceQuery.data?.data?.meta?.totalItems ?? 0
+  const refreshedTraceIdentity = useRef("")
+  useEffect(() => {
+    if (!connectedUuid || traceCount <= 0) return
+    const identity = `${spaceId}:${agentProduct}:${connectedUuid}`
+    if (refreshedTraceIdentity.current === identity) return
+    refreshedTraceIdentity.current = identity
+    void Promise.allSettled([
+      refreshAgents({ silent: true }),
+      queryClient.invalidateQueries({ queryKey: ["agents", spaceId] }),
+    ])
+  }, [
+    agentProduct,
+    connectedUuid,
+    queryClient,
+    refreshAgents,
+    spaceId,
+    traceCount,
+  ])
+  const previouslyGuideOpen = useRef(guideOpen)
+  useEffect(() => {
+    if (
+      guideOpen &&
+      !previouslyGuideOpen.current &&
+      connectedUuid &&
+      supportsTrace &&
+      traceCount === 0 &&
+      !traceQuery.isFetching
+    ) {
+      void traceQuery.refetch()
+    }
+    previouslyGuideOpen.current = guideOpen
+  }, [connectedUuid, guideOpen, supportsTrace, traceCount, traceQuery])
 
   const createIdentity = useMutation({
     mutationFn: async ({
@@ -247,7 +283,7 @@ export function MemoryServiceSetup({
                       aria-hidden="true"
                     />
                     <span className="text-[var(--color-success)]">
-                      {t("labs.memory.serviceSetup.firstTraceReceived", {
+                      {t("labs.memory.serviceSetup.recentTraceActivity", {
                         count: traceCount,
                       })}
                     </span>
@@ -259,13 +295,14 @@ export function MemoryServiceSetup({
                       aria-hidden="true"
                     />
                     <span className="text-muted-foreground">
-                      {t("labs.memory.serviceSetup.waitingFirstTrace")}
+                      {t("labs.memory.serviceSetup.noRecentTrace")}
                     </span>
                   </>
                 )}
               </div>
             ) : null}
-            {createIdentity.isError ? (
+            {createIdentity.isError &&
+            createIdentity.variables?.spaceId === spaceId ? (
               <p
                 role="alert"
                 className="mt-1 text-xs text-[var(--color-error)]"
@@ -288,7 +325,10 @@ export function MemoryServiceSetup({
               </Button>
               {supportsDashboard && serviceViewHref ? (
                 <Button asChild size="sm">
-                  <Link to={serviceViewHref}>
+                  <Link
+                    to={serviceViewHref}
+                    onClick={() => onOpenServiceView?.()}
+                  >
                     {t("labs.memory.serviceSetup.openServiceView")}
                     <ArrowRight
                       className="ml-1.5 size-3.5"

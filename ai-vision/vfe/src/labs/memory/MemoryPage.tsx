@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react"
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { AlertTriangle, Database, FileJson, Loader2, Plug } from "lucide-react"
@@ -42,11 +42,16 @@ import { MemoryOverview } from "./MemoryOverview"
 import { MemoryServerCard } from "./MemoryServerCard"
 import { MemoryServiceSetup } from "./MemoryServiceSetup"
 import { createMemoryServiceIdentity } from "./memoryServiceApi"
-import { listMemoryObservations } from "./memoryApi"
+import { isNativeMemoryUnsupported, listMemoryObservations } from "./memoryApi"
 import { declaredMemorySemantics } from "./memoryDisplay"
 import type { MemoryServer } from "./types"
 
 type MemoryScope = "agent" | "space"
+type ConnectFlow = {
+  spaceId: string
+  product: string
+  token: number
+}
 
 export function MemoryPage() {
   const { t } = useTranslation()
@@ -73,7 +78,7 @@ export function MemoryPage() {
     spaceId: string
     serverId?: string
   } | null>(null)
-  const [setupOpen, setSetupOpen] = useState(false)
+  const [setupSpaceId, setSetupSpaceId] = useState<string | null>(null)
   const [guideTarget, setGuideTarget] = useState<{
     spaceId: string
     product: string
@@ -81,6 +86,13 @@ export function MemoryPage() {
   const [createdUuids, setCreatedUuids] = useState<
     Record<string, Record<string, string>>
   >({})
+  const [connectError, setConnectError] = useState<{
+    spaceId: string
+    product: string
+    message: string
+  } | null>(null)
+  const connectFlow = useRef<ConnectFlow | null>(null)
+  const nextConnectFlow = useRef(0)
   const [searchParams, setSearchParams] = useSearchParams()
   const openServerId = searchParams.get("server")
   const requestedTab = searchParams.get("tab")
@@ -99,6 +111,12 @@ export function MemoryPage() {
   }
 
   const spaceId = currentSpace?.id ?? ""
+  const setupOpen = setupSpaceId === spaceId
+  const spaceIdRef = useRef(spaceId)
+  useLayoutEffect(() => {
+    spaceIdRef.current = spaceId
+    connectFlow.current = null
+  }, [spaceId])
   const memoryServiceSetups = useMemo(() => {
     return agentTypes
       .filter(
@@ -129,8 +147,9 @@ export function MemoryPage() {
     }: {
       spaceId: string
       product: string
+      token: number
     }) => createMemoryServiceIdentity(targetSpaceId, product),
-    onSuccess: (created, { spaceId: targetSpaceId, product }) => {
+    onSuccess: (created, { spaceId: targetSpaceId, product, token }) => {
       const agentUuid = created.data.agent_uuid
       setCreatedUuids((current) => ({
         ...current,
@@ -139,13 +158,39 @@ export function MemoryPage() {
           [product]: agentUuid,
         },
       }))
-      setSetupOpen(false)
-      setGuideTarget({ spaceId: targetSpaceId, product })
+      const activeFlow = connectFlow.current
+      if (
+        activeFlow?.token === token &&
+        activeFlow.spaceId === targetSpaceId &&
+        spaceIdRef.current === targetSpaceId
+      ) {
+        connectFlow.current = null
+        setConnectError(null)
+        setSetupSpaceId(null)
+        setGuideTarget({ spaceId: targetSpaceId, product })
+      }
       void Promise.allSettled([
         refreshAgents({ silent: true }),
-        queryClient.invalidateQueries({ queryKey: ["agents", spaceId] }),
+        queryClient.invalidateQueries({
+          queryKey: ["agents", targetSpaceId],
+        }),
         queryClient.invalidateQueries({ queryKey: ["agentTypes"] }),
       ])
+    },
+    onError: (error, { spaceId: targetSpaceId, product, token }) => {
+      const activeFlow = connectFlow.current
+      if (
+        activeFlow?.token !== token ||
+        activeFlow.spaceId !== targetSpaceId ||
+        spaceIdRef.current !== targetSpaceId
+      ) {
+        return
+      }
+      setConnectError({
+        spaceId: targetSpaceId,
+        product,
+        message: error instanceof Error ? error.message : "",
+      })
     },
   })
   const params = useMemo(
@@ -177,6 +222,9 @@ export function MemoryPage() {
     enabled: canQueryStats,
   })
   const { data, refetch } = statsQuery
+  const memoryCapabilityUnsupported = isNativeMemoryUnsupported(
+    statsQuery.error
+  )
   const configsQueryKey = ["labs", "mcp", "configs", spaceId]
   const configsQuery = useQuery({
     queryKey: configsQueryKey,
@@ -338,7 +386,10 @@ export function MemoryPage() {
                 variant="outline"
                 size="sm"
                 className="border-[var(--color-border-labs)] text-[var(--color-labs)] hover:bg-[var(--color-bg-labs-tag)] hover:text-[var(--color-labs)] dark:hover:bg-[var(--color-bg-labs-tag)]"
-                onClick={() => setSetupOpen(true)}
+                onClick={() => {
+                  setConnectError(null)
+                  setSetupSpaceId(spaceId)
+                }}
               >
                 <Plug className="size-4" />
                 {t("labs.memory.setup.open")}
@@ -397,6 +448,7 @@ export function MemoryPage() {
                     guideTarget?.spaceId === spaceId &&
                     guideTarget.product === agentType.agent_product
                   }
+                  onOpenServiceView={() => setScope("agent")}
                   onGuideOpenChange={(open) =>
                     setGuideTarget(
                       open
@@ -439,7 +491,13 @@ export function MemoryPage() {
           <LabsCatalogueResults
             observations={
               canQueryStats
-                ? { query: statsQuery, failure: t("labs.memory.scanFailed") }
+                ? {
+                    query: statsQuery,
+                    failure: memoryCapabilityUnsupported
+                      ? t("labs.memory.scanUnsupported")
+                      : t("labs.memory.scanFailed"),
+                    retryable: !memoryCapabilityUnsupported,
+                  }
                 : undefined
             }
             configs={{
@@ -536,7 +594,16 @@ export function MemoryPage() {
           observedServerIds={[...observedIds]}
           targetServerId={importTarget?.serverId}
         />
-        <Dialog open={canOpenSetup && setupOpen} onOpenChange={setSetupOpen}>
+        <Dialog
+          open={canOpenSetup && setupOpen}
+          onOpenChange={(open) => {
+            setSetupSpaceId(open ? spaceId : null)
+            if (!open) {
+              connectFlow.current = null
+              setConnectError(null)
+            }
+          }}
+        >
           <DialogContent className="max-w-2xl">
             <DialogHeader>
               <DialogTitle>{t("labs.memory.setup.title")}</DialogTitle>
@@ -566,7 +633,7 @@ export function MemoryPage() {
                     variant="outline"
                     size="sm"
                     onClick={() => {
-                      setSetupOpen(false)
+                      setSetupSpaceId(null)
                       setImportTarget({ spaceId })
                     }}
                   >
@@ -630,7 +697,7 @@ export function MemoryPage() {
                                   variant="outline"
                                   size="sm"
                                   onClick={() => {
-                                    setSetupOpen(false)
+                                    setSetupSpaceId(null)
                                     setGuideTarget({ spaceId, product })
                                   }}
                                 >
@@ -645,9 +712,20 @@ export function MemoryPage() {
                                       spaceId &&
                                     connectService.variables.product === product
                                   }
-                                  onClick={() =>
-                                    connectService.mutate({ spaceId, product })
-                                  }
+                                  onClick={() => {
+                                    const token = ++nextConnectFlow.current
+                                    connectFlow.current = {
+                                      spaceId,
+                                      product,
+                                      token,
+                                    }
+                                    setConnectError(null)
+                                    connectService.mutate({
+                                      spaceId,
+                                      product,
+                                      token,
+                                    })
+                                  }}
                                 >
                                   {connectService.isPending &&
                                   connectService.variables?.spaceId ===
@@ -662,6 +740,16 @@ export function MemoryPage() {
                                   {t("labs.memory.setup.connect", { name })}
                                 </Button>
                               )}
+                              {connectError?.spaceId === spaceId &&
+                              connectError.product === product ? (
+                                <p
+                                  role="alert"
+                                  className="basis-full text-xs text-[var(--color-error)]"
+                                >
+                                  {connectError.message ||
+                                    t("labs.memory.setup.failed")}
+                                </p>
+                              ) : null}
                             </div>
                           )
                         })}
@@ -671,14 +759,6 @@ export function MemoryPage() {
                         {t("labs.memory.setup.serviceEmpty")}
                       </p>
                     )}
-                    {connectService.isError ? (
-                      <p
-                        role="alert"
-                        className="mt-2 text-xs text-[var(--color-error)]"
-                      >
-                        {t("labs.memory.setup.failed")}
-                      </p>
-                    ) : null}
                   </div>
                 </div>
               ) : null}

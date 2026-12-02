@@ -400,66 +400,83 @@ class PowerContextServerAcceptance:
         return calls
 
     @staticmethod
-    def _complete_memory(data):
-        overview = data.get("overview") or {}
-        calls = PowerContextServerAcceptance._memory_calls(data)
-        if overview.get("calls", 0) > 2 or len(calls) > 2:
-            raise AcceptanceError(
-                "more than two memory calls were recorded in this window; "
-                "run the probe on an isolated Server or quiet window"
-            )
-        if (
-            overview.get("calls") != 2
-            or overview.get("searchCalls") != 1
-            or overview.get("totalHits") != 1
-            or overview.get("errors") != 0
-            or overview.get("unknownStatusCalls") != 0
-            or len(calls) != 2
-        ):
-            return False
-        return {call.get("toolName") for call in calls} == set(OPERATIONS)
+    def _fresh_memory_calls(data, baseline_trace_ids):
+        return [
+            call
+            for call in PowerContextServerAcceptance._memory_calls(data)
+            if str(call.get("traceId") or "") not in baseline_trace_ids
+        ]
 
-    def read_memory(self, from_time, to_time):
+    def _read_memory_data(self, from_time, to_time, *, label):
+        payload = self._call(
+            "GET",
+            self._memory_url(from_time, to_time),
+            headers=self._ai_vision_headers(),
+            expected={200},
+            label=label,
+            unsupported_message=(
+                "native memory observation is unavailable on this data plane"
+            ),
+        )
+        return payload.get("data") or {}
+
+    def read_memory_baseline(self, from_time, to_time):
+        data = self._read_memory_data(
+            from_time,
+            to_time,
+            label="AI Vision Memory baseline",
+        )
+        return {
+            str(call.get("traceId"))
+            for call in self._memory_calls(data)
+            if call.get("traceId")
+        }
+
+    def read_memory(self, from_time, to_time, baseline_trace_ids):
         deadline = self.monotonic() + self.timeout
-        url = self._memory_url(from_time, to_time)
         while True:
-            payload = self._call(
-                "GET",
-                url,
-                headers=self._ai_vision_headers(),
-                expected={200},
+            data = self._read_memory_data(
+                from_time,
+                to_time,
                 label="AI Vision Memory observation read",
-                unsupported_message=(
-                    "native memory observation is unavailable on this data plane"
-                ),
             )
-            data = payload.get("data") or {}
-            if self._complete_memory(data):
-                break
+            fresh = self._fresh_memory_calls(data, baseline_trace_ids)
+            if len(fresh) > 2:
+                raise AcceptanceError(
+                    "more than two new memory calls were recorded for this "
+                    "invocation; run the probe on an isolated Server or quiet window"
+                )
+            if len(fresh) == 2:
+                by_operation = {call.get("toolName"): call for call in fresh}
+                prepare = by_operation.get("prepare_context") or {}
+                if (
+                    set(by_operation) == set(OPERATIONS)
+                    and prepare.get("category") == "search"
+                    and prepare.get("hits") == 1
+                ):
+                    break
             if self.monotonic() >= deadline:
-                overview = data.get("overview") or {}
-                calls = self._memory_calls(data)
-                seen = overview.get("calls")
-                seen = seen if type(seen) is int else 0
-                if seen == 2 and len(calls) == 2:
+                if len(fresh) == 2:
                     raise AcceptanceError(
-                        "two memory calls arrived but search evidence is incomplete; "
-                        "check the Server memory.search stage attributes"
+                        "two new memory calls arrived but search evidence is "
+                        "incomplete; check the Server memory.search stage attributes"
                     )
-                if seen == 0:
+                if not fresh:
                     raise AcceptanceError(
-                        "no memory calls were recorded in this window; check that "
-                        "Server tracing is enabled, spans are exported, and the probe "
-                        "used the dedicated Agent credential"
+                        "no new memory calls were recorded for this invocation; "
+                        "previous calls in the overlapping window do not count. "
+                        "Check that Server tracing is enabled, spans are exported, "
+                        "and the probe used the dedicated Agent credential"
                     )
                 raise AcceptanceError(
-                    f"only {seen} of 2 memory calls were recorded; check sampling, "
+                    f"only {len(fresh)} of 2 new memory calls were recorded; check sampling, "
                     "export and concurrent traffic on this Agent"
                 )
             self.sleep(self.poll_interval)
 
         evidence = data.get("evidence") or {}
         overview = data.get("overview") or {}
+        all_calls = self._memory_calls(data)
         servers = data.get("servers") or []
         if (
             evidence.get("source") != "recorded_memory_spans"
@@ -472,10 +489,10 @@ class PowerContextServerAcceptance:
             raise AcceptanceError(
                 "Memory API window contains another memory server; use an isolated identity"
             )
-        if servers[0].get("stats", {}).get("durationSamples") != 2:
+        if servers[0].get("stats", {}).get("durationSamples", 0) < 2:
             raise AcceptanceError("Memory API did not report both call durations")
 
-        calls = {call["toolName"]: call for call in self._memory_calls(data)}
+        calls = {call["toolName"]: call for call in fresh}
         prepare = calls["prepare_context"]
         capture = calls["capture_content_source"]
         for call in (prepare, capture):
@@ -497,11 +514,26 @@ class PowerContextServerAcceptance:
         if prepare.get("traceId") == capture.get("traceId"):
             raise AcceptanceError("prepare and capture shared one trace")
 
-        overview["reportedDurationMs"] = {
+        fresh_overview = {
+            **overview,
+            "calls": len(fresh),
+            "searchCalls": sum(call.get("category") == "search" for call in fresh),
+            "totalHits": sum(
+                call.get("hits") or 0
+                for call in fresh
+                if type(call.get("hits")) is int
+            ),
+            "errors": sum(call.get("status") == "error" for call in fresh),
+            "unknownStatusCalls": sum(
+                call.get("status") not in {"ok", "error"} for call in fresh
+            ),
+            "baselineCallCount": len(all_calls) - len(fresh),
+        }
+        fresh_overview["reportedDurationMs"] = {
             "prepare_context": prepare["durationMs"],
             "capture_content_source": capture["durationMs"],
         }
-        return {"overview": overview, "calls": calls}
+        return {"overview": fresh_overview, "calls": calls}
 
     def _trace_url(self, trace_id, from_time, to_time):
         query = urlencode(
@@ -693,17 +725,21 @@ class PowerContextServerAcceptance:
     def run(self):
         ai_vision = self.check_ai_vision()
         server = self.check_server()
+        from_time = self.now() - timedelta(seconds=30)
+        baseline_trace_ids = self.read_memory_baseline(
+            from_time,
+            self.now() + timedelta(seconds=30),
+        )
         scope_id, marker = self.create_scope()
         artifact_id = self.seed_memory(scope_id, marker)
         if self.memory_index_wait > 0:
             self.sleep(self.memory_index_wait)
 
-        from_time = self.now() - timedelta(seconds=30)
         self.prepare_context(scope_id, marker)
         self.capture_content(scope_id, marker)
         to_time = self.now() + timedelta(seconds=30)
 
-        memory = self.read_memory(from_time, to_time)
+        memory = self.read_memory(from_time, to_time, baseline_trace_ids)
         prepare_trace = self.read_trace(
             memory["calls"]["prepare_context"], scope_id, from_time, to_time
         )

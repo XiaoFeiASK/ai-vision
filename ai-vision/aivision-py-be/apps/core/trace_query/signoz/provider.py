@@ -697,7 +697,9 @@ class SignozTraceProvider:
         except TraceQueryServiceError as exc:
             if exc.code == 3019:
                 raise TraceQueryServiceError(
-                    "Memory operation queries require a data plane with native memory support", 3011
+                    "Memory operation queries require a data plane with native memory support",
+                    3011,
+                    reason="native_memory_unsupported",
                 ) from exc
             raise
 

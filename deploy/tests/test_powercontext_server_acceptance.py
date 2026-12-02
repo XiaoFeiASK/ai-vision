@@ -151,6 +151,8 @@ class FakeServer:
         version="1.6.0",
         memory_status=200,
         memory_payload=None,
+        baseline_memory_status=None,
+        baseline_memory_payload=None,
         prepare_status="ready",
         spans=None,
         public_spans=None,
@@ -158,6 +160,33 @@ class FakeServer:
         self.version = version
         self.memory_status = memory_status
         self.memory_payload = memory_payload or _memory_payload()
+        self.baseline_memory_status = (
+            memory_status if baseline_memory_status is None else baseline_memory_status
+        )
+        if baseline_memory_payload is None:
+            baseline_memory_payload = (
+                self.memory_payload
+                if memory_status != 200
+                else _memory_payload(
+                    calls=[],
+                    servers=[
+                        {
+                            "serverId": "powercontext",
+                            "stats": {"durationSamples": 0},
+                            "recentCalls": [],
+                        }
+                    ],
+                    overview={
+                        "calls": 0,
+                        "searchCalls": 0,
+                        "totalHits": 0,
+                        "errors": 0,
+                        "unknownStatusCalls": 0,
+                    },
+                )
+            )
+        self.baseline_memory_payload = baseline_memory_payload
+        self.memory_reads = 0
         self.prepare_status = prepare_status
         self.spans = spans or {
             "trace-prepare": _spans(
@@ -244,6 +273,9 @@ class FakeServer:
                 },
             }
         if path.startswith("/api/v2/spaces/space-1/labs/memory/observations"):
+            self.memory_reads += 1
+            if self.memory_reads == 1:
+                return self.baseline_memory_status, self.baseline_memory_payload
             return self.memory_status, self.memory_payload
         if path.startswith("/api/v1/spaces/space-1/signoz/trace/"):
             trace_id = path.split("/trace/", 1)[1].removesuffix("/detail")
@@ -632,19 +664,15 @@ class PowerContextServerAcceptanceTests(unittest.TestCase):
         )
 
     def test_two_calls_without_search_evidence_fail_with_a_specific_error(self):
-        payload = _memory_payload(
-            overview={
-                "calls": 2,
-                "searchCalls": 0,
-                "totalHits": 0,
-                "errors": 0,
-                "unknownStatusCalls": 0,
-            }
+        payload = _memory_payload()
+        payload["data"]["servers"][0]["recentCalls"][0].update(
+            category=None,
+            hits=None,
         )
         fake = FakeServer(memory_payload=payload)
 
         with self.assertRaisesRegex(
-            probe.AcceptanceError, "two memory calls.*search evidence"
+            probe.AcceptanceError, "two new memory calls.*search evidence"
         ):
             _run(fake).run()
 
@@ -669,7 +697,7 @@ class PowerContextServerAcceptanceTests(unittest.TestCase):
         fake = FakeServer(memory_payload=payload)
 
         with self.assertRaisesRegex(
-            probe.AcceptanceError, "no memory calls.*tracing.*exported"
+            probe.AcceptanceError, "no new memory calls.*previous calls.*tracing"
         ):
             _run(fake).run()
 
@@ -683,9 +711,104 @@ class PowerContextServerAcceptanceTests(unittest.TestCase):
         fake = FakeServer(memory_payload=payload)
 
         with self.assertRaisesRegex(
-            probe.AcceptanceError, "only 1 of 2.*sampling"
+            probe.AcceptanceError, "only 1 of 2 new.*sampling"
         ):
             _run(fake).run()
+
+    def test_overlapping_previous_calls_do_not_satisfy_a_run_without_fresh_export(
+        self,
+    ):
+        previous = _memory_payload(
+            calls=[
+                {
+                    "toolName": "prepare_context",
+                    "category": "search",
+                    "hits": 1,
+                    "status": "ok",
+                    "durationMs": 12.345,
+                    "traceId": "trace-old-prepare",
+                    "spanId": "old-prepare",
+                },
+                {
+                    "toolName": "capture_content_source",
+                    "category": None,
+                    "hits": None,
+                    "status": "ok",
+                    "durationMs": 8.5,
+                    "traceId": "trace-old-capture",
+                    "spanId": "old-capture",
+                },
+            ],
+            overview={
+                "calls": 2,
+                "searchCalls": 1,
+                "totalHits": 1,
+                "errors": 0,
+                "unknownStatusCalls": 0,
+            },
+        )
+        fake = FakeServer(
+            baseline_memory_payload=previous,
+            memory_payload=previous,
+        )
+
+        with self.assertRaisesRegex(
+            probe.AcceptanceError,
+            "no new memory calls.*previous calls.*do not count",
+        ):
+            _run(fake).run()
+
+    def test_overlapping_previous_calls_are_ignored_when_two_fresh_calls_arrive(
+        self,
+    ):
+        previous = _memory_payload(
+            calls=[
+                {
+                    "toolName": "prepare_context",
+                    "category": "search",
+                    "hits": 1,
+                    "status": "ok",
+                    "durationMs": 12.345,
+                    "traceId": "trace-old-prepare",
+                    "spanId": "old-prepare",
+                },
+                {
+                    "toolName": "capture_content_source",
+                    "category": None,
+                    "hits": None,
+                    "status": "ok",
+                    "durationMs": 8.5,
+                    "traceId": "trace-old-capture",
+                    "spanId": "old-capture",
+                },
+            ],
+            overview={
+                "calls": 2,
+                "searchCalls": 1,
+                "totalHits": 1,
+                "errors": 0,
+                "unknownStatusCalls": 0,
+            },
+        )
+        current = _memory_payload()
+        current["data"]["servers"][0]["recentCalls"] = [
+            *previous["data"]["servers"][0]["recentCalls"],
+            *current["data"]["servers"][0]["recentCalls"],
+        ]
+        current["data"]["overview"].update(
+            calls=4,
+            searchCalls=2,
+            totalHits=2,
+        )
+        fake = FakeServer(
+            baseline_memory_payload=previous,
+            memory_payload=current,
+        )
+
+        summary = _run(fake).run()
+
+        self.assertEqual(summary["memory"]["calls"], 2)
+        self.assertEqual(summary["memory"]["baselineCallCount"], 2)
 
     def test_memory_span_must_match_the_canonical_trace_span(self):
         payload = _memory_payload()

@@ -36,6 +36,7 @@ interface CatalogueQuery {
 export type CatalogueRequest = {
   query: CatalogueQuery
   failure: ReactNode
+  retryable?: boolean
 }
 
 export function LabsCatalogueResults({
@@ -88,20 +89,22 @@ export function LabsCatalogueResults({
               </Button>
             </div>
           ) : null}
-          {failed.map(({ query, failure }, index) => (
+          {failed.map(({ query, failure, retryable = true }, index) => (
             <div
               key={index}
               role="alert"
               className="flex flex-wrap items-center justify-center gap-2"
             >
               <span>{failure}</span>
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={() => void query.refetch()}
-              >
-                {t("common.retry")}
-              </Button>
+              {retryable ? (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => void query.refetch()}
+                >
+                  {t("common.retry")}
+                </Button>
+              ) : null}
             </div>
           ))}
           {loading ? (

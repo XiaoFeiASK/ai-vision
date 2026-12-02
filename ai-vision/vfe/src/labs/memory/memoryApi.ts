@@ -69,6 +69,50 @@ interface MemoryApiResult {
   limits?: MemoryObservationResult["limits"]
 }
 
+interface MemoryApiErrorPayload {
+  code?: number | string
+  message?: string
+  data?: { reason?: string } | null
+}
+
+export class MemoryApiError extends Error {
+  code?: number | string
+  statusCode?: number
+  reason?: string
+
+  constructor(
+    message: string,
+    options: {
+      code?: number | string
+      statusCode?: number
+      reason?: string
+    } = {}
+  ) {
+    super(message)
+    this.name = "MemoryApiError"
+    this.code = options.code
+    this.statusCode = options.statusCode
+    this.reason = options.reason
+  }
+}
+
+function parseErrorPayload(text: string): MemoryApiErrorPayload | null {
+  try {
+    const body = JSON.parse(text)
+    return body && typeof body === "object" ? body : null
+  } catch {
+    return null
+  }
+}
+
+export function isNativeMemoryUnsupported(error: unknown): boolean {
+  return (
+    error instanceof MemoryApiError &&
+    (error.reason === "native_memory_unsupported" ||
+      (error.code === 3011 && /native memory support/i.test(error.message)))
+  )
+}
+
 function resolveScanWindow(params: MemoryQueryParams) {
   if (params.from && params.to) {
     return { fromTimestamp: params.from, toTimestamp: params.to }
@@ -82,18 +126,30 @@ async function memoryFetch(
   signal?: AbortSignal
 ): Promise<unknown> {
   const response = await fetchWithSession(path, { signal })
+  const text = await response.text().catch(() => "")
+  const body = text ? parseErrorPayload(text) : null
   if (!response.ok) {
-    const text = await response.text().catch(() => "")
-    let message = ""
-    try {
-      message = JSON.parse(text)?.message ?? ""
-    } catch {
-      // keep empty: fall through to the generic error below
-    }
-    throw new Error(message || `Memory API error ${response.status}`)
+    throw new MemoryApiError(
+      body?.message || `Memory API error ${response.status}`,
+      {
+        code: body?.code,
+        statusCode: response.status,
+        reason: body?.data?.reason,
+      }
+    )
   }
-  const body = await response.json()
-  if (body.code !== 0) throw new Error(body.message || "Memory API error")
+  if (!body) {
+    throw new MemoryApiError("Memory API returned an invalid response", {
+      statusCode: response.status,
+    })
+  }
+  if (body.code !== 0) {
+    throw new MemoryApiError(body.message || "Memory API error", {
+      code: body.code,
+      statusCode: response.status,
+      reason: body.data?.reason,
+    })
+  }
   return body.data
 }
 

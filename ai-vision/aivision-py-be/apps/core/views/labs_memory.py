@@ -981,7 +981,12 @@ class MemoryObservationView(APIView):
             )
         except TraceQueryServiceError as exc:
             logger.warning("Memory trace scan failed", exc_info=True)
-            return error_response(exc.message, exc.code)
+            reason = getattr(exc, "reason", None)
+            return error_response(
+                exc.message,
+                exc.code,
+                data={"reason": reason} if reason else None,
+            )
         except Exception:
             logger.warning("Memory trace scan request failed", exc_info=True)
             return error_response("Failed to scan memory traces", 3203)
