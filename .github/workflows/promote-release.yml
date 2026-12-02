@@ -27,6 +27,8 @@ permissions:
 
 jobs:
   promote:
+    outputs:
+      alias: ${{ steps.publish.outputs.alias }}
     concurrency:
       group: release-publication
       queue: max
@@ -74,6 +76,7 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Publish exact accepted bytes and read back before moving aliases
+        id: publish
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           CANDIDATE_RUN_ID: ${{ inputs.candidate_run_id }}
@@ -89,9 +92,17 @@ jobs:
             --candidate-acceptance acceptance/candidate-acceptance.json \
             --candidate-run-id "$CANDIDATE_RUN_ID" --candidate-run-attempt "$CANDIDATE_RUN_ATTEMPT" \
             --receipt "$RUNNER_TEMP/promotion/publication-receipt.json" "${recovery[@]}"
+          jq -er '"alias=" + .alias' release/release-plan.json >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
         with:
           name: promotion-receipts-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/promotion/*.json
           if-no-files-found: error
           retention-days: 30
+
+  daily-retention:
+    needs: promote
+    if: needs.promote.outputs.alias == 'daily'
+    permissions:
+      contents: write
+    uses: ./.github/workflows/daily-retention.yml

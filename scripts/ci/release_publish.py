@@ -14,6 +14,7 @@ from urllib.parse import urlencode
 
 import windows_release_cli
 
+from daily_release_notes import classify_daily_notes
 from product_registry import (
     PUBLIC_REPOSITORY,
     UPSTREAM_SIGNOZ,
@@ -352,6 +353,8 @@ def generate_rolling_notes(plan, repository, existing, *, daily_history_cutover=
     body = generated.get("body") if isinstance(generated, dict) else None
     if not isinstance(body, str) or not body.strip():
         raise ValueError("GitHub generated release notes are empty")
+    if plan.get("channel") == "daily":
+        body = classify_daily_notes(body)
     return body.strip()
 
 

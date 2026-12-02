@@ -24,6 +24,10 @@ Before preparing a candidate, each run reads the rolling `daily` entry. If it al
 
 The snapshot date comes from the original run creation time in Asia/Shanghai and stays fixed on reruns. Scheduled builds use revision `1`. After qualification, the workflow publishes the versioned prerelease, downloads and verifies its assets, then advances the rolling `daily` entry.
 
+Daily notes use the PR's category label (`enhancement`, `bug`, `documentation`, `engineering` or `dependencies`). For an uncategorized PR, the publisher reads its title prefix. `feat`, `fix` and `docs` appear under features, fixes and documentation. Other recognized types, including `ci`, `build`, `perf` and `test`, appear under engineering. Unrecognized titles stay under other changes.
+
+Cleanup runs after a successful rolling Daily publication or recovery, and when a scheduled check confirms the published Daily already covers the run. It retains versioned Daily Releases published today and on the preceding 13 calendar dates in Asia/Shanghai. It deletes expired Releases and their downloadable assets. The rolling target, versions awaiting promotion or recovery, and the [last Daily from the legacy CI branch](https://github.com/antgroup/ai-vision/releases/tag/v0.6.0-daily.20261123.2) are protected. Git tags and GHCR images have separate lifecycles. Run `python3 scripts/ci/daily_retention.py` from the repository root to preview the expired Releases.
+
 An explicit `publish=true` manual Daily/Dev run still publishes after the same source and artifact gates. Use the separate promotion workflow to review a manual candidate and publish its frozen assets.
 
 Daily uses a fixed snapshot date. Set `snapshot_date` as `YYYYMMDD` and retain it through retries or work crossing midnight. Revision `1` omits the suffix; the next accepted snapshot for the same date uses `.2`. The version format is `0.6.0-daily.YYYYMMDD`, or `0.6.0-daily.YYYYMMDD.2` for revision 2. A rerun keeps the selected version; run ID/attempt only distinguish build identity. Changed accepted content requires a fresh Daily revision.

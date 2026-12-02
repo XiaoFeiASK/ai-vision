@@ -1,5 +1,5 @@
 paths:
-  ".github/workflows/{ci,diagnostics-e2e,framework-e2e,native-agent-e2e,promote-release,release-images}.yml":
+  ".github/workflows/{ci,daily-retention,diagnostics-e2e,framework-e2e,native-agent-e2e,promote-release,release-images}.yml":
     ignore:
       # GitHub accepts concurrency.queue, which actionlint v1.7.12 does not parse.
       # CI contract tests check the queued release matrices and publication jobs.

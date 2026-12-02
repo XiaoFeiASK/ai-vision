@@ -24,6 +24,10 @@ GitHub 每天在默认分支 `develop` 上安排两次运行。[GitHub Actions �
 
 快照日期取原始运行创建时的 Asia/Shanghai 日期，重跑沿用。定时构建使用修订号 `1`，通过验收并回读 Release 附件后更新滚动入口。
 
+Daily 发布说明优先使用 PR 的分类标签（`enhancement`、`bug`、`documentation`、`engineering` 或 `dependencies`）。缺少分类标签时，按标题前缀归类：`feat`、`fix`、`docs` 分别进入新增功能、问题修复和文档更新，`ci`、`build`、`perf`、`test` 等其余规范类型进入工程与构建。无法识别的标题归入其他更新。
+
+滚动 Daily 成功发布或恢复时会执行清理。如果定时任务确认当前 Daily 已覆盖本次运行，也会执行清理。按北京时间的发布日期保留当天及之前 13 个自然日的版本化 Daily。过期 Release 连同下载附件一起删除。滚动入口所指版本、比它更新且可能正在推进或恢复的版本，以及[旧 CI 分支最后一次 Daily](https://github.com/antgroup/ai-vision/releases/tag/v0.6.0-daily.20261123.2)均受保护。Git 标签和 GHCR 镜像单独管理。在仓库根目录运行 `python3 scripts/ci/daily_retention.py` 可以预览过期清单。
+
 手动 Daily／Dev 设置 `publish=true` 后，可在相同源码和制品检查通过后发布。也可以先审阅手动候选，再用推进工作流发布原有的冻结制品。
 
 Daily 使用固定的快照日期。按 `YYYYMMDD` 设置 `snapshot_date`，重试或跨午夜时保留它。首个快照使用 `0.6.0-daily.YYYYMMDD`，当天第二个验收快照使用 `0.6.0-daily.YYYYMMDD.2`。重跑保留所选版本，run ID／attempt 用于区分构建身份。已验收的内容改变时，必须使用新的当日修订号。

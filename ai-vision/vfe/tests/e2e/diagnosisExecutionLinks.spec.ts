@@ -585,3 +585,156 @@ test("a latest execution detail failure can retry its original links in place", 
     animations: "disabled",
   })
 })
+
+test("resetting list filters keeps the selected non-default job and historical batch", async ({
+  page,
+}) => {
+  const { job, task, requests } = await fixture(page, null)
+  await page.route("**/diagnose/jobs?*", (route) =>
+    route.fulfill({
+      json: {
+        code: 0,
+        data: {
+          items: [{ ...job, uuid: "default-job", name: "default" }, job],
+          total: 2,
+        },
+      },
+    })
+  )
+  await page.goto(`/badcase?${scope}&job=${job.uuid}&task=${task.uuid}`)
+  const history = page.getByText(
+    uiText("en-US", "diagnose.overview.historicalBatch"),
+    { exact: true }
+  )
+  await expect(history).toBeVisible()
+  await page
+    .getByRole("tab", { name: uiText("en-US", "diagnose.badcase.viewList") })
+    .click()
+  const notice = page.getByText(
+    uiText("en-US", "diagnose.badcase.fixedTaskScope"),
+    { exact: true }
+  )
+  const verdict = page
+    .getByRole("combobox")
+    .filter({ hasText: uiText("en-US", "diagnose.badcase.verdictLabel") })
+  await expect(notice).toBeVisible()
+  const beforeFilterChange = requests.length
+  await verdict.click()
+  await page
+    .getByRole("option", {
+      name: uiText("en-US", "diagnose.badcase.verdictGood"),
+    })
+    .click()
+  await expect
+    .poll(() =>
+      requests
+        .slice(beforeFilterChange)
+        .some(
+          (url) =>
+            url.pathname.endsWith("/records") &&
+            url.searchParams.get("verdict") === "good"
+        )
+    )
+    .toBe(true)
+  const reset = page.getByRole("button", {
+    name: uiText("en-US", "diagnose.badcase.resetFilters"),
+  })
+  // The empty state also offers Reset filters.
+  await reset.first().click()
+  await expect(verdict).toContainText(
+    uiText("en-US", "diagnose.badcase.verdictBad")
+  )
+  await expect(notice).toBeVisible()
+  await expect(reset).toHaveCount(0)
+  await expect(page).toHaveURL(
+    (url) =>
+      url.searchParams.get("job") === job.uuid &&
+      url.searchParams.get("task") === task.uuid &&
+      !url.searchParams.has("verdict")
+  )
+  const records = requests
+    .slice(beforeFilterChange)
+    .filter((url) => url.pathname.endsWith("/records"))
+  for (const { searchParams } of records) {
+    expect(searchParams.getAll("job_uuid")).toEqual([job.uuid])
+    expect(searchParams.get("task_uuid")).toBe(task.uuid)
+    expect(searchParams.has("start_time")).toBe(false)
+    expect(searchParams.has("end_time")).toBe(false)
+  }
+  await page
+    .getByRole("tab", {
+      name: uiText("en-US", "diagnose.badcase.viewOverview"),
+    })
+    .click()
+  await expect(history).toBeVisible()
+})
+
+for (const { name, total, requestedPage, requestedLimit } of [
+  { name: "one record", total: 1, requestedPage: "2", requestedLimit: "10" },
+  { name: "two pages", total: 11, requestedPage: "3", requestedLimit: "10" },
+  {
+    name: "invalid numbers",
+    total: 1,
+    requestedPage: "NaN",
+    requestedLimit: "-2",
+  },
+]) {
+  test(`a saved list bookmark opens the last valid page without a click (${name})`, async ({
+    page,
+  }) => {
+    const { job, task } = await fixture(page, null)
+    const records = Array.from({ length: total }, (_, i) => ({
+      uuid: `record-${i + 1}`,
+      job_uuid: job.uuid,
+      task_uuid: task.uuid,
+      target_id: `checkout-trace-${i + 1}`,
+      diagnoser_uuid: "tool",
+      verdict: "good",
+      review_status: "pending",
+      summary: "Checkout complete",
+      diagnosed_at: older,
+    }))
+    const queries: URLSearchParams[] = []
+    await page.route("**/diagnose/records?*", (route) => {
+      const query = new URL(route.request().url()).searchParams
+      queries.push(query)
+      const offset = Number(query.get("offset") ?? 0)
+      const limit = Number(query.get("limit"))
+      return route.fulfill({
+        json: {
+          code: 0,
+          data: { items: records.slice(offset, offset + limit), total },
+        },
+      })
+    })
+    const lastPage = Math.ceil(total / 10)
+    await page.goto(
+      `/badcase?${scope}&view=list&job=${job.uuid}&task=${task.uuid}&verdict=good&limit=${requestedLimit}&page=${requestedPage}#results`
+    )
+    if (name === "invalid numbers") {
+      await expect.poll(() => queries[0]?.get("offset")).toBe("0")
+      expect(queries[0].get("limit")).toBe("10")
+    }
+    await expect(
+      page.getByText(`${total} total`, { exact: true })
+    ).toBeVisible()
+    await expect(
+      page.getByRole("link", { name: `Page ${lastPage}`, exact: true })
+    ).toHaveAttribute("aria-current", "page")
+    await expect(
+      page.getByRole("cell", { name: `checkout-trace-${total}`, exact: true })
+    ).toBeVisible()
+    await expect(page).toHaveURL(
+      (url) =>
+        Number(url.searchParams.get("page") ?? 1) === lastPage &&
+        Number(url.searchParams.get("limit") ?? 10) === 10 &&
+        url.hash === "#results"
+    )
+    const corrected = queries.at(-1)!
+    expect(Number(corrected.get("offset") ?? 0)).toBe((lastPage - 1) * 10)
+    expect(corrected.get("limit")).toBe("10")
+    expect(corrected.get("verdict")).toBe("good")
+    expect(corrected.getAll("job_uuid")).toEqual([job.uuid])
+    expect(corrected.get("task_uuid")).toBe(task.uuid)
+  })
+}

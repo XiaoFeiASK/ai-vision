@@ -1421,7 +1421,10 @@ for (const { name, selector } of [
       "components/diagnose/badcase/BadCaseListView.tsx",
       "BadCaseListView",
       {
-        "react-router-dom": { useSearchParams: () => [parameters, () => {}] },
+        "react-router-dom": {
+          useLocation: () => ({ hash: "", state: null }),
+          useSearchParams: () => [parameters, () => {}],
+        },
         "@/contexts/AgentContext": {
           useAgent: () => ({ currentAgent: { uuid: "agent" } }),
         },

@@ -954,3 +954,14 @@ jobs:
           python3 scripts/ci/release_publish.py publish --directory release --acceptance acceptance/candidate-acceptance.json
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  daily-retention:
+    needs: [check-scheduled-daily, prepare, publish-development]
+    if: >-
+      !cancelled() && (
+        (needs.publish-development.result == 'success' && needs.prepare.outputs.channel == 'daily') ||
+        (github.event_name == 'schedule' && needs.check-scheduled-daily.result == 'success' &&
+         needs.check-scheduled-daily.outputs.skip_candidate == 'true'))
+    permissions:
+      contents: write
+    uses: ./.github/workflows/daily-retention.yml

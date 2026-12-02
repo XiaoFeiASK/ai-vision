@@ -11,6 +11,10 @@ changelog:
     - title: Documentation / 文档更新
       labels:
         - documentation
+    - title: Engineering / 工程与构建
+      labels:
+        - engineering
+        - dependencies
     - title: Other Changes / 其他更新
       labels:
         - '*'

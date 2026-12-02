@@ -50,6 +50,7 @@ function setup(taskUuid?: string) {
   let recordsQuery: Query
   const harness = nativeUiHarness({
     "react-router-dom": {
+      useLocation: () => ({ hash: "", state: null }),
       useSearchParams: () => [new URLSearchParams("job=job&verdict=failed")],
     },
     "@/contexts/SpaceContext": {
