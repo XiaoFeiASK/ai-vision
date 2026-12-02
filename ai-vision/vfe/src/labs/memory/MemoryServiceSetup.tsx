@@ -69,11 +69,19 @@ export function MemoryServiceSetup({
   const queryClient = useQueryClient()
   const { currentSpace } = useSpace()
   const { refreshAgents } = useAgent()
-  const [internalGuideOpen, setInternalGuideOpen] = useState(false)
-  const guideOpen = controlledGuideOpen ?? internalGuideOpen
-  const setGuideOpen = onGuideOpenChange ?? setInternalGuideOpen
-  const [createdAgentUuid, setCreatedAgentUuid] = useState("")
   const spaceId = currentSpace?.id ?? ""
+  const [internalGuide, setInternalGuide] = useState<{
+    spaceId: string
+  } | null>(null)
+  const guideOpen = controlledGuideOpen ?? internalGuide?.spaceId === spaceId
+  const setGuideOpen = (open: boolean) => {
+    if (onGuideOpenChange) onGuideOpenChange(open)
+    else setInternalGuide(open ? { spaceId } : null)
+  }
+  const [createdIdentity, setCreatedIdentity] = useState<{
+    spaceId: string
+    uuid: string
+  } | null>(null)
   const canManage =
     currentSpace?.permissions?.includes("agent.manage") ??
     currentSpace?.role === 1
@@ -91,6 +99,8 @@ export function MemoryServiceSetup({
       ) ?? []
     )
   )
+  const createdAgentUuid =
+    createdIdentity?.spaceId === spaceId ? createdIdentity.uuid : ""
   const connectedUuid = agent?.uuid ?? (agentUuidFallback || createdAgentUuid)
 
   const traceQuery = useQuery({
@@ -133,13 +143,23 @@ export function MemoryServiceSetup({
   const traceCount = traceQuery.data?.data?.meta?.totalItems ?? 0
 
   const createIdentity = useMutation({
-    mutationFn: async () => {
-      if (!spaceId) throw new Error(t("labs.memory.serviceSetup.missingSpace"))
-      return createMemoryServiceIdentity(spaceId, agentProduct)
+    mutationFn: async ({
+      spaceId: targetSpaceId,
+      agentProduct: product,
+    }: {
+      spaceId: string
+      agentProduct: string
+    }) => {
+      if (!targetSpaceId)
+        throw new Error(t("labs.memory.serviceSetup.missingSpace"))
+      return createMemoryServiceIdentity(targetSpaceId, product)
     },
-    onSuccess: (created) => {
-      setCreatedAgentUuid(created.data.agent_uuid)
-      setGuideOpen(true)
+    onSuccess: (created, { spaceId: targetSpaceId }) => {
+      setCreatedIdentity({
+        spaceId: targetSpaceId,
+        uuid: created.data.agent_uuid,
+      })
+      if (targetSpaceId === spaceId) setGuideOpen(true)
       void Promise.allSettled([
         refreshAgents({ silent: true }),
         queryClient.invalidateQueries({ queryKey: ["agents", spaceId] }),
@@ -275,7 +295,7 @@ export function MemoryServiceSetup({
             <Button
               size="sm"
               disabled={createIdentity.isPending}
-              onClick={() => createIdentity.mutate()}
+              onClick={() => createIdentity.mutate({ spaceId, agentProduct })}
             >
               {createIdentity.isPending ? (
                 <Loader2

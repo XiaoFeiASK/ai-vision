@@ -74,8 +74,13 @@ export function MemoryPage() {
     serverId?: string
   } | null>(null)
   const [setupOpen, setSetupOpen] = useState(false)
-  const [guideTarget, setGuideTarget] = useState<string | null>(null)
-  const [createdUuids, setCreatedUuids] = useState<Record<string, string>>({})
+  const [guideTarget, setGuideTarget] = useState<{
+    spaceId: string
+    product: string
+  } | null>(null)
+  const [createdUuids, setCreatedUuids] = useState<
+    Record<string, Record<string, string>>
+  >({})
   const [searchParams, setSearchParams] = useSearchParams()
   const openServerId = searchParams.get("server")
   const requestedTab = searchParams.get("tab")
@@ -116,13 +121,24 @@ export function MemoryPage() {
     scope === "space" ? "" : (currentAgent?.agent_product ?? "")
   const agentUuid = scope === "space" ? undefined : currentAgent?.uuid
   const connectService = useMutation({
-    mutationFn: (product: string) =>
-      createMemoryServiceIdentity(spaceId, product),
-    onSuccess: (created, product) => {
+    mutationFn: ({
+      spaceId: targetSpaceId,
+      product,
+    }: {
+      spaceId: string
+      product: string
+    }) => createMemoryServiceIdentity(targetSpaceId, product),
+    onSuccess: (created, { spaceId: targetSpaceId, product }) => {
       const agentUuid = created.data.agent_uuid
-      setCreatedUuids((current) => ({ ...current, [product]: agentUuid }))
+      setCreatedUuids((current) => ({
+        ...current,
+        [targetSpaceId]: {
+          ...current[targetSpaceId],
+          [product]: agentUuid,
+        },
+      }))
       setSetupOpen(false)
-      setGuideTarget(product)
+      setGuideTarget({ spaceId: targetSpaceId, product })
       void Promise.allSettled([
         refreshAgents({ silent: true }),
         queryClient.invalidateQueries({ queryKey: ["agents", spaceId] }),
@@ -372,10 +388,19 @@ export function MemoryPage() {
                   key={agentType.agent_product}
                   agentType={agentType}
                   agent={agent}
-                  agentUuidFallback={createdUuids[agentType.agent_product]}
-                  guideOpen={guideTarget === agentType.agent_product}
+                  agentUuidFallback={
+                    createdUuids[spaceId]?.[agentType.agent_product]
+                  }
+                  guideOpen={
+                    guideTarget?.spaceId === spaceId &&
+                    guideTarget.product === agentType.agent_product
+                  }
                   onGuideOpenChange={(open) =>
-                    setGuideTarget(open ? agentType.agent_product : null)
+                    setGuideTarget(
+                      open
+                        ? { spaceId, product: agentType.agent_product }
+                        : null
+                    )
                   }
                 />
               ))}
@@ -569,7 +594,7 @@ export function MemoryPage() {
                           agentType.agent_name ||
                           product
                         const connected = !!(
-                          agent?.uuid ?? createdUuids[product]
+                          agent?.uuid ?? createdUuids[spaceId]?.[product]
                         )
                         return (
                           <div
@@ -599,7 +624,7 @@ export function MemoryPage() {
                                 size="sm"
                                 onClick={() => {
                                   setSetupOpen(false)
-                                  setGuideTarget(product)
+                                  setGuideTarget({ spaceId, product })
                                 }}
                               >
                                 {t("labs.memory.setup.guide")}
@@ -609,12 +634,17 @@ export function MemoryPage() {
                                 size="sm"
                                 disabled={
                                   connectService.isPending &&
-                                  connectService.variables === product
+                                  connectService.variables?.spaceId ===
+                                    spaceId &&
+                                  connectService.variables.product === product
                                 }
-                                onClick={() => connectService.mutate(product)}
+                                onClick={() =>
+                                  connectService.mutate({ spaceId, product })
+                                }
                               >
                                 {connectService.isPending &&
-                                connectService.variables === product ? (
+                                connectService.variables?.spaceId === spaceId &&
+                                connectService.variables.product === product ? (
                                   <Loader2
                                     className="mr-1.5 size-3.5 animate-spin"
                                     aria-hidden="true"

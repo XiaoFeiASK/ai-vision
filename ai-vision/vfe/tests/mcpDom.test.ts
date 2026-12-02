@@ -4280,6 +4280,80 @@ test("Memory observability offers one setup entry with import and shared-service
   }
 })
 
+test("memory service identity state stays scoped to the current Space", async () => {
+  const ui = await fixture(
+    "/labs/memory?spaceId=space-a",
+    false,
+    1,
+    "stub",
+    "en-US",
+    true
+  )
+  const { MemoryPage } = ui.load<{ MemoryPage: ComponentType }>(
+    "labs/memory/MemoryPage.tsx"
+  )
+  ui.setAgentResponder(async () => ({
+    agents: [],
+    agent_types: [
+      {
+        agent_name: "POWERCONTEXT_SERVER",
+        agent_product: "powercontext-server",
+        runtime_type: "powercontext-server",
+        display_name: "PowerContext Server",
+        display_scope: "ALL",
+        category: "CUSTOM",
+        description: "Shared Server identity",
+        icon: null,
+        capabilities: { service_identity: true, memory_provider: true },
+        setup_mode: "OTHER",
+        cli_command: null,
+        config_guide: null,
+      },
+    ],
+    disabled_agents: [],
+  }))
+  ui.setResponder(async (path, init) => {
+    if (path.endsWith("/agents/create") && init?.method === "POST") {
+      return new Response(
+        JSON.stringify({
+          code: 0,
+          message: "success",
+          data: { agent_uuid: "space-a-service-uuid" },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } }
+      )
+    }
+    if (path.endsWith("/signoz/traces/list")) return { meta: { totalItems: 0 } }
+    return path.includes("/observations?") ? observation : []
+  })
+  try {
+    await ui.render(createElement(MemoryPage))
+    await ui.click(button(ui.document, "Connect PowerContext Server"))
+    assert.match(ui.document.body.textContent ?? "", /space-a-service-uuid/)
+    const close = button(ui.document, "Close")
+    if (close) await ui.click(close)
+
+    ui.setSpace("space-b")
+    await ui.render(createElement(MemoryPage))
+    const body = ui.document.body.textContent ?? ""
+    assert.doesNotMatch(body, /space-a-service-uuid/)
+    assert.match(
+      ui.document.querySelector(
+        '[data-testid="memory-service-setup-powercontext-server"]'
+      )?.textContent ?? "",
+      /Not connected/
+    )
+    assert.equal(
+      ui.calls.filter((call) =>
+        call.url.includes("/spaces/space-b/signoz/traces/list")
+      ).length,
+      0
+    )
+  } finally {
+    await ui.cleanup()
+  }
+})
+
 test("Memory observability lists every shared memory provider and skips other service identities", async () => {
   const ui = await fixture(
     "/labs/memory?spaceId=space-a",
