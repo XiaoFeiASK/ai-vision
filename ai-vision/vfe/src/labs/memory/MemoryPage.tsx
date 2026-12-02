@@ -54,8 +54,8 @@ export function MemoryPage() {
   const { currentSpace } = useSpace()
   const canManage = currentSpace?.role === 1
   const canManageServices =
-    currentSpace?.permissions?.includes("agent.manage") ??
-    currentSpace?.role === 1
+    currentSpace?.role === 1 ||
+    currentSpace?.permissions?.includes("agent.manage") === true
   const {
     currentAgent,
     agents = [],
@@ -117,6 +117,8 @@ export function MemoryPage() {
       }))
       .filter(({ agent }) => canManageServices || !!agent)
   }, [agents, agentTypes, canManageServices])
+  const canOpenSetup =
+    canManage || (canManageServices && memoryServiceSetups.length > 0)
   const agentProduct =
     scope === "space" ? "" : (currentAgent?.agent_product ?? "")
   const agentUuid = scope === "space" ? undefined : currentAgent?.uuid
@@ -331,7 +333,7 @@ export function MemoryPage() {
                 {t("labs.memory.scope.space")}
               </ToggleGroupItem>
             </ToggleGroup>
-            {canManage ? (
+            {canOpenSetup ? (
               <Button
                 variant="outline"
                 size="sm"
@@ -534,7 +536,7 @@ export function MemoryPage() {
           observedServerIds={[...observedIds]}
           targetServerId={importTarget?.serverId}
         />
-        <Dialog open={canManage && setupOpen} onOpenChange={setSetupOpen}>
+        <Dialog open={canOpenSetup && setupOpen} onOpenChange={setSetupOpen}>
           <DialogContent className="max-w-2xl">
             <DialogHeader>
               <DialogTitle>{t("labs.memory.setup.title")}</DialogTitle>
@@ -543,135 +545,143 @@ export function MemoryPage() {
               </DialogDescription>
             </DialogHeader>
             <div className="flex flex-col gap-3">
-              <div
-                data-testid="memory-setup-import-option"
-                className="flex items-start gap-3 rounded-xl border border-[var(--color-border-labs)] bg-background p-4"
-              >
-                <FileJson
-                  className="mt-0.5 size-4 shrink-0 text-[var(--color-labs)]"
-                  aria-hidden="true"
-                />
-                <div className="min-w-0 flex-1">
-                  <h3 className="text-sm font-medium text-foreground">
-                    {t("labs.memory.setup.importTitle")}
-                  </h3>
-                  <p className="mt-1 text-xs leading-5 text-muted-foreground">
-                    {t("labs.memory.setup.importDescription")}
-                  </p>
-                </div>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => {
-                    setSetupOpen(false)
-                    setImportTarget({ spaceId })
-                  }}
+              {canManage ? (
+                <div
+                  data-testid="memory-setup-import-option"
+                  className="flex items-start gap-3 rounded-xl border border-[var(--color-border-labs)] bg-background p-4"
                 >
-                  {t("labs.memory.setup.importAction")}
-                </Button>
-              </div>
-              <div
-                data-testid="memory-setup-service-option"
-                className="flex items-start gap-3 rounded-xl border border-[var(--color-border-labs)] bg-background p-4"
-              >
-                <Plug
-                  className="mt-0.5 size-4 shrink-0 text-[var(--color-labs)]"
-                  aria-hidden="true"
-                />
-                <div className="min-w-0 flex-1">
-                  <h3 className="text-sm font-medium text-foreground">
-                    {t("labs.memory.setup.serviceTitle")}
-                  </h3>
-                  <p className="mt-1 text-xs leading-5 text-muted-foreground">
-                    {t("labs.memory.setup.serviceDescription")}
-                  </p>
-                  {memoryServiceSetups.length ? (
-                    <div className="mt-3 flex flex-col gap-2">
-                      {memoryServiceSetups.map(({ agentType, agent }) => {
-                        const product = agentType.agent_product
-                        const name =
-                          agentType.display_name ||
-                          agentType.agent_name ||
-                          product
-                        const connected = !!(
-                          agent?.uuid ?? createdUuids[spaceId]?.[product]
-                        )
-                        return (
-                          <div
-                            key={product}
-                            data-testid={`memory-setup-service-${product}`}
-                            className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-[var(--color-bg-labs-tag)] px-3 py-2"
-                          >
-                            <span className="flex flex-wrap items-center gap-2 text-xs">
-                              <span className="font-medium text-foreground">
-                                {name}
+                  <FileJson
+                    className="mt-0.5 size-4 shrink-0 text-[var(--color-labs)]"
+                    aria-hidden="true"
+                  />
+                  <div className="min-w-0 flex-1">
+                    <h3 className="text-sm font-medium text-foreground">
+                      {t("labs.memory.setup.importTitle")}
+                    </h3>
+                    <p className="mt-1 text-xs leading-5 text-muted-foreground">
+                      {t("labs.memory.setup.importDescription")}
+                    </p>
+                  </div>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => {
+                      setSetupOpen(false)
+                      setImportTarget({ spaceId })
+                    }}
+                  >
+                    {t("labs.memory.setup.importAction")}
+                  </Button>
+                </div>
+              ) : null}
+              {canManageServices ? (
+                <div
+                  data-testid="memory-setup-service-option"
+                  className="flex items-start gap-3 rounded-xl border border-[var(--color-border-labs)] bg-background p-4"
+                >
+                  <Plug
+                    className="mt-0.5 size-4 shrink-0 text-[var(--color-labs)]"
+                    aria-hidden="true"
+                  />
+                  <div className="min-w-0 flex-1">
+                    <h3 className="text-sm font-medium text-foreground">
+                      {t("labs.memory.setup.serviceTitle")}
+                    </h3>
+                    <p className="mt-1 text-xs leading-5 text-muted-foreground">
+                      {t("labs.memory.setup.serviceDescription")}
+                    </p>
+                    {memoryServiceSetups.length ? (
+                      <div className="mt-3 flex flex-col gap-2">
+                        {memoryServiceSetups.map(({ agentType, agent }) => {
+                          const product = agentType.agent_product
+                          const name =
+                            agentType.display_name ||
+                            agentType.agent_name ||
+                            product
+                          const connected = !!(
+                            agent?.uuid ?? createdUuids[spaceId]?.[product]
+                          )
+                          return (
+                            <div
+                              key={product}
+                              data-testid={`memory-setup-service-${product}`}
+                              className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-[var(--color-bg-labs-tag)] px-3 py-2"
+                            >
+                              <span className="flex flex-wrap items-center gap-2 text-xs">
+                                <span className="font-medium text-foreground">
+                                  {name}
+                                </span>
+                                <span
+                                  className={
+                                    connected
+                                      ? "text-[var(--color-success)]"
+                                      : "text-muted-foreground"
+                                  }
+                                >
+                                  {connected
+                                    ? t("labs.memory.serviceSetup.connected")
+                                    : t(
+                                        "labs.memory.serviceSetup.notConnected"
+                                      )}
+                                </span>
                               </span>
-                              <span
-                                className={
-                                  connected
-                                    ? "text-[var(--color-success)]"
-                                    : "text-muted-foreground"
-                                }
-                              >
-                                {connected
-                                  ? t("labs.memory.serviceSetup.connected")
-                                  : t("labs.memory.serviceSetup.notConnected")}
-                              </span>
-                            </span>
-                            {connected ? (
-                              <Button
-                                variant="outline"
-                                size="sm"
-                                onClick={() => {
-                                  setSetupOpen(false)
-                                  setGuideTarget({ spaceId, product })
-                                }}
-                              >
-                                {t("labs.memory.setup.guide")}
-                              </Button>
-                            ) : (
-                              <Button
-                                size="sm"
-                                disabled={
-                                  connectService.isPending &&
+                              {connected ? (
+                                <Button
+                                  variant="outline"
+                                  size="sm"
+                                  onClick={() => {
+                                    setSetupOpen(false)
+                                    setGuideTarget({ spaceId, product })
+                                  }}
+                                >
+                                  {t("labs.memory.setup.guide")}
+                                </Button>
+                              ) : (
+                                <Button
+                                  size="sm"
+                                  disabled={
+                                    connectService.isPending &&
+                                    connectService.variables?.spaceId ===
+                                      spaceId &&
+                                    connectService.variables.product === product
+                                  }
+                                  onClick={() =>
+                                    connectService.mutate({ spaceId, product })
+                                  }
+                                >
+                                  {connectService.isPending &&
                                   connectService.variables?.spaceId ===
                                     spaceId &&
-                                  connectService.variables.product === product
-                                }
-                                onClick={() =>
-                                  connectService.mutate({ spaceId, product })
-                                }
-                              >
-                                {connectService.isPending &&
-                                connectService.variables?.spaceId === spaceId &&
-                                connectService.variables.product === product ? (
-                                  <Loader2
-                                    className="mr-1.5 size-3.5 animate-spin"
-                                    aria-hidden="true"
-                                  />
-                                ) : null}
-                                {t("labs.memory.setup.connect", { name })}
-                              </Button>
-                            )}
-                          </div>
-                        )
-                      })}
-                    </div>
-                  ) : (
-                    <p className="mt-3 text-xs leading-5 text-muted-foreground">
-                      {t("labs.memory.setup.serviceEmpty")}
-                    </p>
-                  )}
-                  {connectService.isError ? (
-                    <p
-                      role="alert"
-                      className="mt-2 text-xs text-[var(--color-error)]"
-                    >
-                      {t("labs.memory.setup.failed")}
-                    </p>
-                  ) : null}
+                                  connectService.variables.product ===
+                                    product ? (
+                                    <Loader2
+                                      className="mr-1.5 size-3.5 animate-spin"
+                                      aria-hidden="true"
+                                    />
+                                  ) : null}
+                                  {t("labs.memory.setup.connect", { name })}
+                                </Button>
+                              )}
+                            </div>
+                          )
+                        })}
+                      </div>
+                    ) : (
+                      <p className="mt-3 text-xs leading-5 text-muted-foreground">
+                        {t("labs.memory.setup.serviceEmpty")}
+                      </p>
+                    )}
+                    {connectService.isError ? (
+                      <p
+                        role="alert"
+                        className="mt-2 text-xs text-[var(--color-error)]"
+                      >
+                        {t("labs.memory.setup.failed")}
+                      </p>
+                    ) : null}
+                  </div>
                 </div>
-              </div>
+              ) : null}
             </div>
           </DialogContent>
         </Dialog>

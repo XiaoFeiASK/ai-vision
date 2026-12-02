@@ -326,7 +326,9 @@ async function fixture(
   spaceRole: number | null = 1,
   timeFilterProvider: "stub" | "real" | "absent" = "stub",
   language?: "en-US" | "zh-CN",
-  realAgentProvider = false
+  realAgentProvider = false,
+  spaceType: 1 | 2 = realSpaceProvider ? 2 : 1,
+  spacePermissions: string[] = []
 ) {
   const dom = new JSDOM("<!doctype html><div id='root'></div>", {
     url: `https://vision.example.test${url}`,
@@ -468,7 +470,14 @@ async function fixture(
       }),
     },
     "@/contexts/SpaceContext": {
-      useSpace: () => ({ currentSpace: { id: spaceId, role: spaceRole } }),
+      useSpace: () => ({
+        currentSpace: {
+          id: spaceId,
+          role: spaceRole,
+          type: spaceType,
+          permissions: spacePermissions,
+        },
+      }),
     },
     "@/contexts/AgentContext": {
       useAgent: () => ({ currentAgent: { agent_product: "ClaudeCode" } }),
@@ -505,7 +514,7 @@ async function fixture(
             items: ["space-a", "space-b"].map((id) => ({
               id,
               name: id,
-              type: 2,
+              type: spaceType,
               scope: 1,
               description: null,
               creator_name: "tester",
@@ -518,7 +527,7 @@ async function fixture(
               status: 1,
               gmt_create: "2026-10-16T00:00:00Z",
               role: spaceRole,
-              permissions: [],
+              permissions: spacePermissions,
               collaboration_enabled: true,
             })),
           },
@@ -4275,6 +4284,143 @@ test("Memory observability offers one setup entry with import and shared-service
       /PowerContext Server setup/
     )
     assert.match(ui.document.body.textContent ?? "", /Agent UUID/)
+  } finally {
+    await ui.cleanup()
+  }
+})
+
+test("Memory service dashboard link keeps the Team Space", async () => {
+  const ui = await fixture(
+    "/labs/memory?spaceId=space-a",
+    false,
+    1,
+    "stub",
+    "en-US",
+    true,
+    2
+  )
+  const { MemoryPage } = ui.load<{ MemoryPage: ComponentType }>(
+    "labs/memory/MemoryPage.tsx"
+  )
+  const { getAgentDashboardRoute, isPersonalAgentDashboardPath } = ui.load<{
+    getAgentDashboardRoute: (
+      pathname: string,
+      search?: string
+    ) => {
+      spaceId: string | null
+      agentProduct: string
+      agentUuid: string | null
+    } | null
+    isPersonalAgentDashboardPath: (pathname: string, search?: string) => boolean
+  }>("agents/lib/agentDashboardRoute.ts")
+  ui.setAgentResponder(async () => ({
+    agents: [
+      {
+        uuid: "powercontext-agent-uuid",
+        agent_product: "powercontext-server",
+        agent_name: "POWERCONTEXT_SERVER",
+        runtime_type: "powercontext-server",
+        category: "CUSTOM",
+        status: 1,
+      },
+    ],
+    agent_types: [
+      {
+        agent_name: "POWERCONTEXT_SERVER",
+        agent_product: "powercontext-server",
+        runtime_type: "powercontext-server",
+        display_name: "PowerContext Server",
+        display_scope: "ALL",
+        category: "CUSTOM",
+        description: "Shared Server identity",
+        icon: null,
+        capabilities: { service_identity: true, memory_provider: true },
+        setup_mode: "OTHER",
+        cli_command: null,
+        config_guide: null,
+      },
+    ],
+    disabled_agents: [],
+  }))
+  ui.setResponder(async (path) => {
+    if (path.endsWith("/signoz/traces/list")) return { meta: { totalItems: 1 } }
+    return path.includes("/observations?") ? observation : []
+  })
+  try {
+    await ui.render(createElement(MemoryPage))
+    const link = [...ui.document.querySelectorAll("a")].find((candidate) =>
+      candidate.textContent?.includes("Open service view")
+    )
+    assert.ok(link, "expected the service dashboard link")
+    const target = new URL(link.getAttribute("href")!, "https://fixture.test")
+    assert.equal(target.pathname, "/dashboard")
+    assert.equal(target.searchParams.get("spaceId"), "space-a")
+    assert.equal(
+      target.searchParams.get("agent_uuid"),
+      "powercontext-agent-uuid"
+    )
+    assert.deepEqual(getAgentDashboardRoute(target.pathname, target.search), {
+      spaceId: "space-a",
+      agentProduct: "powercontext-server",
+      agentUuid: "powercontext-agent-uuid",
+    })
+    assert.equal(
+      isPersonalAgentDashboardPath(target.pathname, target.search),
+      false
+    )
+  } finally {
+    await ui.cleanup()
+  }
+})
+
+test("Memory setup exposes shared-service options to Agent managers", async () => {
+  const ui = await fixture(
+    "/labs/memory?spaceId=space-a",
+    false,
+    2,
+    "stub",
+    "en-US",
+    true,
+    2,
+    ["agent.manage"]
+  )
+  const { MemoryPage } = ui.load<{ MemoryPage: ComponentType }>(
+    "labs/memory/MemoryPage.tsx"
+  )
+  ui.setAgentResponder(async () => ({
+    agents: [],
+    agent_types: [
+      {
+        agent_name: "POWERCONTEXT_SERVER",
+        agent_product: "powercontext-server",
+        runtime_type: "powercontext-server",
+        display_name: "PowerContext Server",
+        display_scope: "ALL",
+        category: "CUSTOM",
+        description: "Shared Server identity",
+        icon: null,
+        capabilities: { service_identity: true, memory_provider: true },
+        setup_mode: "OTHER",
+        cli_command: null,
+        config_guide: null,
+      },
+    ],
+    disabled_agents: [],
+  }))
+  ui.setResponder(async (path) =>
+    path.includes("/observations?") ? observation : []
+  )
+  try {
+    await ui.render(createElement(MemoryPage))
+    const entry = button(ui.document, "Connect to Memory Observability")
+    assert.ok(entry, "expected the shared setup entry for agent.manage")
+    await ui.click(entry)
+
+    const body = ui.document.body.textContent ?? ""
+    assert.match(body, /Connect a shared memory service/)
+    assert.match(body, /Connect PowerContext Server/)
+    assert.doesNotMatch(body, /Import MCP config/)
+    assert.doesNotMatch(body, /Importing does not enable telemetry/)
   } finally {
     await ui.cleanup()
   }

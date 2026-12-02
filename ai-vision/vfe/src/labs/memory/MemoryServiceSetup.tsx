@@ -12,7 +12,7 @@ import {
 import { useTranslation } from "react-i18next"
 import { Link } from "react-router-dom"
 
-import { buildAgentDashboardUrl } from "@/agents/lib/agentDashboardRoute"
+import { buildAgentDashboardPath } from "@/agents/lib/agentDashboardRoute"
 import { OnboardingGuideSections } from "@/components/agents/guidance/OnboardingGuideSections"
 import {
   detectPlatform,
@@ -83,8 +83,8 @@ export function MemoryServiceSetup({
     uuid: string
   } | null>(null)
   const canManage =
-    currentSpace?.permissions?.includes("agent.manage") ??
-    currentSpace?.role === 1
+    currentSpace?.role === 1 ||
+    currentSpace?.permissions?.includes("agent.manage") === true
   const agentProduct = agentType.agent_product
   const displayName =
     agentType.display_name || agentType.agent_name || agentProduct
@@ -171,7 +171,7 @@ export function MemoryServiceSetup({
   if (!agent && !canManage) return null
 
   const dashboardHref = connectedUuid
-    ? buildAgentDashboardUrl(agentProduct, { agentUuid: connectedUuid })
+    ? buildAgentDashboardPath(agentProduct, currentSpace, "", connectedUuid)
     : ""
 
   return (

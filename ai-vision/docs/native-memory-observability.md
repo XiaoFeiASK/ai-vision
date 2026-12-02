@@ -45,11 +45,28 @@ Record the **Agent UUID** and **SpaceKey**. The identity is the global type; the
 ```bash
 uv tool install 'powercontext[cli,server,tracing-otlp]==1.6.0'
 
+export POWERCONTEXT_SERVER_HTTP_HOST=127.0.0.1
+export POWERCONTEXT_SERVER_HTTP_PORT=18081
+export POWERCONTEXT_SERVER_ACCESS_MODE=disabled
 export POWERCONTEXT_SERVER_TRACING_ENABLED=true
 export OTEL_EXPORTER_OTLP_ENDPOINT=https://<ai-vision>/api/public/otel
 export OTEL_EXPORTER_OTLP_HEADERS="Authorization=Basic%20$(printf '%s:%s' '<agent-uuid>' '<space-key>' | base64 | tr -d '\n')"
 export OTEL_SERVICE_NAME=powercontext-server
 ```
+
+Start the Server in a dedicated terminal and keep it running:
+
+```bash
+powercontext server run --no-env-file
+```
+
+In another terminal, confirm the exact address used by the probe:
+
+```bash
+POWERCONTEXT_CLIENT_SERVER_URL=http://127.0.0.1:18081 powercontext ready
+```
+
+With no embedding profile configured, Basic memory uses the FTS recall path, and the probe's explicit atomic-memory write is available to that path before recall. To exercise hybrid recall, configure the embedding profile in PowerContext's vector-search guide and rerun the probe; a vector-only deployment that does not synchronously index explicit writes fails the marker assertion.
 
 ### 4. Run the acceptance
 
