@@ -15,6 +15,8 @@ import {
 import { reportedTotal } from "../src/components/traces-otel/usage.ts"
 import {
   formatDurationMs,
+  formatNanoDuration,
+  formatWholeSecondNanoDuration,
   nanoDurationMs,
   formatUsage,
 } from "../src/components/traces-otel/format.ts"
@@ -53,6 +55,71 @@ test("native trace duration carries rounded seconds into the next minute", () =>
   assert.equal(formatDurationMs(419960), "7m")
   assert.equal(formatDurationMs(419400), "6m 59s")
   assert.equal(formatDurationMs(420510), "7m 1s")
+})
+
+test("native trace durations preserve short units and compact long spans", () => {
+  const cases: [number | null, string][] = [
+    [null, "-"],
+    [Number.NaN, "-"],
+    [Infinity, "-"],
+    [-Infinity, "-"],
+    [-1, "-"],
+    [0, "<1ms"],
+    [0.5, "<1ms"],
+    [500, "500ms"],
+    [999.6, "1000ms"],
+    [1000, "1.00s"],
+    [1234, "1.23s"],
+    [59_999, "60.00s"],
+    [60_000, "1m"],
+    [125_000, "2m 5s"],
+    [3_599_499, "59m 59s"],
+    [3_599_600, "1h"],
+    [3_600_000, "1h"],
+    [3_659_999, "1h"],
+    [3_660_000, "1h 1m"],
+    [79_795_000, "22h 9m"],
+    [86_399_000, "23h 59m"],
+    [86_399_999, "23h 59m"],
+    [86_400_000, "1d"],
+    [93_600_000, "1d 2h"],
+    [172_800_000, "2d"],
+    [194_400_000, "2d 6h"],
+  ]
+  for (const [ms, expected] of cases) {
+    assert.equal(formatDurationMs(ms), expected, String(ms))
+  }
+})
+
+test("native timestamp pairs format compact and whole-second durations", () => {
+  const start = "2026-10-16T00:00:00.123456789Z"
+  const numericStart = "1792108800123456789"
+  const cases: [string | undefined, string, string][] = [
+    [undefined, "-", "-"],
+    ["invalid", "-", "-"],
+    ["2026-10-15T23:59:59Z", "-", "-"],
+    [start, "<1ms", "0s"],
+    ["2026-10-16T00:00:00.123456790Z", "<1ms", "<1s"],
+    ["2026-10-16T00:59:59.723456789Z", "1h", "59m 59s"],
+    ["2026-10-16T22:09:55.321456789Z", "22h 9m", "22h 9m 55s"],
+    ["2026-10-17T08:15:10.123456789+06:00", "1d 2h", "1d 2h 15m 10s"],
+    ["1792281600123456790", "2d", "2d"],
+  ]
+  assert.equal(
+    formatWholeSecondNanoDuration(
+      "2026-10-16T00:00:00.9Z",
+      "2026-10-16T00:00:01.1Z"
+    ),
+    "<1s"
+  )
+  assert.equal(formatNanoDuration(undefined, start), "-")
+  assert.equal(formatWholeSecondNanoDuration(undefined, start), "-")
+  for (const [end, compact, precise] of cases) {
+    for (const from of [start, numericStart]) {
+      assert.equal(formatNanoDuration(from, end), compact, end)
+      assert.equal(formatWholeSecondNanoDuration(from, end), precise, end)
+    }
+  }
 })
 
 test("native span durations preserve fractional ISO and nanosecond timestamp precision", () => {

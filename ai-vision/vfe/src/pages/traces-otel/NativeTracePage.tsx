@@ -2,6 +2,7 @@ import { TRACE_COLUMN_LABEL_KEYS } from "@/components/traces/shared/labels"
 import { TracePagination } from "@/agents/traces/TracePagination"
 import { setAgentProductInSearch } from "@/agents/lib/agentDashboardRoute"
 import { useState, useMemo, useEffect, useRef, useCallback } from "react"
+import type { ReactElement, ReactNode } from "react"
 import { useNavigate, useSearchParams } from "react-router-dom"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { useTranslation } from "react-i18next"
@@ -11,6 +12,7 @@ import {
   ArrowUp,
   ArrowUpDown,
   GitCompareArrows,
+  Info,
   OctagonAlert,
   SearchX,
   Eye,
@@ -62,6 +64,7 @@ import {
 import {
   formatNanoTimestamp,
   formatNanoDuration,
+  formatWholeSecondNanoDuration,
   formatUsage,
   extractMessageContent,
   parseTags,
@@ -1869,10 +1872,27 @@ export default function NativeTracePage({
                           key={col}
                           className="border-b border-border bg-[var(--color-bg-subtle)] px-3 py-2 text-left text-sm font-medium whitespace-nowrap text-[var(--color-text-secondary)]"
                         >
-                          {t(
-                            col === "Duration"
-                              ? "sessionFilters.duration"
-                              : (TRACE_COLUMN_LABEL_KEYS[col] ?? col)
+                          {col === "Duration" ? (
+                            <span className="inline-flex items-center gap-1">
+                              {t("sessionFilters.duration")}
+                              <SessionTimeSpanTooltip
+                                trigger={
+                                  <button
+                                    type="button"
+                                    aria-label={t("labs.common.metricHelp", {
+                                      metric: t("sessionFilters.duration"),
+                                    })}
+                                    className="inline-flex size-4 shrink-0 items-center justify-center rounded-sm text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                                  >
+                                    <Info className="size-3.5" aria-hidden />
+                                  </button>
+                                }
+                              >
+                                {t("sessionFilters.durationHint")}
+                              </SessionTimeSpanTooltip>
+                            </span>
+                          ) : (
+                            t(TRACE_COLUMN_LABEL_KEYS[col] ?? col)
                           )}
                         </th>
                       ))}
@@ -2394,10 +2414,9 @@ function SessionRow({
   ioLoading: boolean
 }) {
   const { t, i18n } = useTranslation()
-  const duration = formatNanoDuration(
-    session.start_time_unix_nano,
-    session.end_time_unix_nano ?? undefined
-  )
+  const start = session.start_time_unix_nano
+  const end = session.end_time_unix_nano ?? undefined
+  const duration = formatNanoDuration(start, end)
   const inputMessages = session["attributes.gen_ai.input.messages"] as
     | string
     | undefined
@@ -2496,7 +2515,22 @@ function SessionRow({
       <td
         className={`px-3 align-top whitespace-nowrap text-muted-foreground ${cellPadding}`}
       >
-        {duration}
+        {duration === "-" ? (
+          duration
+        ) : (
+          <SessionTimeSpanTooltip
+            trigger={
+              <button
+                type="button"
+                className="cursor-pointer rounded-sm underline decoration-dotted underline-offset-4 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+              >
+                {duration}
+              </button>
+            }
+          >
+            <SessionTimeSpanDetails start={start} end={end} />
+          </SessionTimeSpanTooltip>
+        )}
       </td>
       <td
         className={`px-3 align-top whitespace-nowrap text-muted-foreground ${cellPadding}`}
@@ -2504,5 +2538,79 @@ function SessionRow({
         {session.environment || "-"}
       </td>
     </tr>
+  )
+}
+
+function SessionTimeSpanTooltip({
+  trigger,
+  children,
+}: {
+  trigger: ReactElement
+  children: ReactNode
+}) {
+  const [open, setOpen] = useState(false)
+  const focusedTrigger = useRef<HTMLElement | null>(null)
+  return (
+    <Tooltip
+      open={open}
+      onOpenChange={(nextOpen) => {
+        const focused = focusedTrigger.current
+        if (nextOpen && focused) {
+          // The browser can scroll the table when Tab moves to the trigger.
+          // Open after that scroll so Radix does not immediately dismiss it.
+          requestAnimationFrame(() => {
+            if (focused === focused.ownerDocument.activeElement) setOpen(true)
+          })
+        } else {
+          setOpen(nextOpen)
+        }
+      }}
+    >
+      <TooltipTrigger
+        asChild
+        onFocus={(event) => {
+          focusedTrigger.current = event.currentTarget
+        }}
+        onBlur={() => {
+          focusedTrigger.current = null
+        }}
+      >
+        {trigger}
+      </TooltipTrigger>
+      <TooltipContent
+        sideOffset={6}
+        collisionPadding={12}
+        className="max-w-[min(22rem,calc(100vw-1.5rem))] data-closed:animate-none!"
+      >
+        {children}
+      </TooltipContent>
+    </Tooltip>
+  )
+}
+
+function SessionTimeSpanDetails({
+  start,
+  end,
+}: {
+  start?: string
+  end?: string
+}) {
+  const { t, i18n } = useTranslation()
+  const language = i18n.resolvedLanguage
+  return (
+    <div className="space-y-1 tabular-nums">
+      <div>
+        {t("timeFilter.startTime")}:{" "}
+        {formatNanoTimestamp(start, language, "seconds-offset")}
+      </div>
+      <div>
+        {t("timeFilter.endTime")}:{" "}
+        {formatNanoTimestamp(end, language, "seconds-offset")}
+      </div>
+      <div>
+        {t("sessionFilters.duration")}:{" "}
+        {formatWholeSecondNanoDuration(start, end)}
+      </div>
+    </div>
   )
 }

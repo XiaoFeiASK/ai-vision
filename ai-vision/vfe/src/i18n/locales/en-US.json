@@ -5079,7 +5079,7 @@
     "traceCountHint": "All traces in this session within the selected time range.",
     "tokensHint": "Complete-session model usage. Enter at least 100 Tokens; K is supported, for example 1K. Unknown usage does not match.",
     "scopeHint": "Filters select sessions. Counts, usage and expanded turns keep the complete session within the selected time range.",
-    "durationHint": "From the first trace to the last trace, including time between turns.",
+    "durationHint": "Elapsed time from the first trace's start to the last trace's end, including idle time between turns.",
     "invalidThreshold": "Enter a whole number from {{minimum}} to {{maximum}}.",
     "partialId": "Session ID or part of it",
     "searchId": "Search sessions by ID",

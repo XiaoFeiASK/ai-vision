@@ -5068,7 +5068,7 @@
     "traceCountHint": "统计所选时间范围内该会话的全部轨迹。",
     "tokensHint": "使用已上报的完整会话模型总量。最小为 100 Token，支持 K，例如 1K；用量未知时不匹配。",
     "scopeHint": "筛选用于选出会话；统计、用量和展开内容保留所选时间范围内的完整会话。",
-    "durationHint": "从首条轨迹开始至末条轨迹结束，包含轮次之间的间隔。",
+    "durationHint": "从会话首条轨迹开始到末条轨迹结束，包含轮次之间的空闲时间。",
     "invalidThreshold": "请输入 {{minimum}} 至 {{maximum}} 之间的整数。",
     "partialId": "会话 ID 或其中一部分",
     "searchId": "按 ID 搜索会话",

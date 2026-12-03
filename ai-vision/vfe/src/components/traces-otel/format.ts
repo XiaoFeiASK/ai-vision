@@ -9,46 +9,92 @@ export function parseTimestampMs(value: string): number | null {
 
 export function formatNanoTimestamp(
   value: string | undefined,
-  locale?: string
+  locale?: string,
+  precision: "seconds" | "seconds-offset" = "seconds"
 ): string {
   if (!value) return "-"
+  if (precision === "seconds-offset") {
+    const nanos = parseTimestampNs(value)
+    if (nanos === null) return "-"
+    const date = new Date(Number(nanos / 1_000_000n))
+    const timestamp = new Intl.DateTimeFormat(locale, {
+      year: "numeric",
+      month: "numeric",
+      day: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      hourCycle: "h23",
+    }).format(date)
+    // The time filter uses the browser's local zone. Locale controls wording,
+    // never the zone; compute its offset at this instant (including DST).
+    const offset = -date.getTimezoneOffset()
+    const hours = Math.floor(Math.abs(offset) / 60)
+    const minutes = Math.abs(offset) % 60
+    const zone =
+      offset === 0
+        ? "UTC"
+        : `UTC${offset < 0 ? "-" : "+"}${hours}${minutes ? `:${String(minutes).padStart(2, "0")}` : ""}`
+    return `${timestamp} ${zone}`
+  }
   const ms = parseTimestampMs(value)
   if (ms === null) return "-"
   return new Date(ms).toLocaleString(locale)
+}
+
+function parseTimestampNs(value: string): bigint | null {
+  if (/^\d{16,20}$/.test(value)) return BigInt(value)
+  const milliseconds = Date.parse(value)
+  if (!Number.isFinite(milliseconds)) return null
+  const fraction = value.match(/\.(\d+)(?:Z|[+-]\d{2}:?\d{2})$/i)?.[1] ?? ""
+  const remainder = fraction.padEnd(9, "0").slice(3, 9)
+  return BigInt(milliseconds) * 1_000_000n + BigInt(remainder || "0")
+}
+
+function nanoDuration(
+  start: string | undefined,
+  end: string | undefined
+): bigint | null {
+  if (!start || !end) return null
+  // Subtract before converting to milliseconds: Date.parse truncates ISO
+  // microseconds, and Number(epochNanoseconds) loses low-order digits.
+  const startNano = parseTimestampNs(start)
+  const endNano = parseTimestampNs(end)
+  if (startNano === null || endNano === null || endNano < startNano) return null
+  return endNano - startNano
 }
 
 export function nanoDurationMs(
   start: string | undefined,
   end: string | undefined
 ): number | null {
-  if (!start || !end) return null
-  // Subtract before converting to milliseconds: Date.parse truncates ISO
-  // microseconds, and Number(epochNanoseconds) loses low-order digits.
-  const nanos = (value: string): bigint | null => {
-    if (/^\d{16,20}$/.test(value)) return BigInt(value)
-    const milliseconds = Date.parse(value)
-    if (!Number.isFinite(milliseconds)) return null
-    const fraction = value.match(/\.(\d+)(?:Z|[+-]\d{2}:?\d{2})$/i)?.[1] ?? ""
-    const remainder = fraction.padEnd(9, "0").slice(3, 9)
-    return BigInt(milliseconds) * 1_000_000n + BigInt(remainder || "0")
-  }
-  const startNano = nanos(start)
-  const endNano = nanos(end)
-  if (startNano === null || endNano === null || endNano < startNano) return null
-  const ms = Number(endNano - startNano) / 1_000_000
-  return Number.isFinite(ms) ? ms : null
+  const nanos = nanoDuration(start, end)
+  return nanos === null ? null : Number(nanos) / 1_000_000
 }
 
 export function formatDurationMs(ms: number | null): string {
-  if (ms === null) return "-"
+  if (ms === null || !Number.isFinite(ms) || ms < 0) return "-"
   if (ms < 1) return "<1ms"
   if (ms < 1000) return `${Math.round(ms)}ms`
   const sec = ms / 1000
   if (sec < 60) return `${sec.toFixed(2)}s`
   const roundedSeconds = Math.round(sec)
-  const min = Math.floor(roundedSeconds / 60)
-  const remainder = roundedSeconds % 60
-  return remainder > 0 ? `${min}m ${remainder}s` : `${min}m`
+  if (roundedSeconds < 3600) {
+    const minutes = Math.floor(roundedSeconds / 60)
+    const seconds = roundedSeconds % 60
+    return seconds ? `${minutes}m ${seconds}s` : `${minutes}m`
+  }
+  // Carry rounded seconds out of the minute display at 1h. Once displaying
+  // hours, drop smaller units without rounding across a minute or day.
+  const totalMinutes = Math.max(60, Math.floor(sec / 60))
+  const totalHours = Math.floor(totalMinutes / 60)
+  if (totalHours < 24) {
+    const minutes = totalMinutes % 60
+    return minutes ? `${totalHours}h ${minutes}m` : `${totalHours}h`
+  }
+  const days = Math.floor(totalHours / 24)
+  const hours = totalHours % 24
+  return hours ? `${days}d ${hours}h` : `${days}d`
 }
 
 export function formatNanoDuration(
@@ -56,6 +102,28 @@ export function formatNanoDuration(
   endNano: string | undefined
 ): string {
   return formatDurationMs(nanoDurationMs(startNano, endNano))
+}
+
+export function formatWholeSecondNanoDuration(
+  start: string | undefined,
+  end: string | undefined
+): string {
+  const nanos = nanoDuration(start, end)
+  if (nanos === null) return "-"
+  const totalSeconds = nanos / 1_000_000_000n
+  if (totalSeconds === 0n) return nanos === 0n ? "0s" : "<1s"
+  const days = totalSeconds / 86400n
+  const hours = (totalSeconds / 3600n) % 24n
+  const minutes = (totalSeconds / 60n) % 60n
+  const seconds = totalSeconds % 60n
+  return [
+    days && `${days}d`,
+    hours && `${hours}h`,
+    minutes && `${minutes}m`,
+    seconds && `${seconds}s`,
+  ]
+    .filter(Boolean)
+    .join(" ")
 }
 
 export function formatTokens(value: unknown): string {
