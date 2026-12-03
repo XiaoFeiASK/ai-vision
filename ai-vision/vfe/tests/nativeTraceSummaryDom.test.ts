@@ -12,7 +12,7 @@ import { renderToStaticMarkup } from "react-dom/server"
 import ts from "typescript"
 import { TRACE_LIST_FIELDS } from "../src/components/traces-otel/types.ts"
 import { TRACE_COLUMN_LABEL_KEYS } from "../src/components/traces/shared/labels.ts"
-import { nativeUiHarness, uiElements } from "./nativeUiHarness.ts"
+import { nativeUiHarness, uiElements, uiText } from "./nativeUiHarness.ts"
 import {
   formatSpanThreshold,
   parseSpanThreshold,
@@ -735,6 +735,76 @@ test("native enhanced preview puts the result before summaries and keeps exact i
     (node) => node.props.title === "traceLabels.metadata"
   )!
   assert.equal(metadata.props.defaultCollapsed, true)
+})
+
+test("native trace header navigates with the resolved session and current trace", () => {
+  const { NativeTraceDetail } = nativeUiHarness().load<{
+    NativeTraceDetail: Component
+  }>("components/traces-otel/NativeTraceDetail.tsx")
+  const navigateCalls: unknown[][] = []
+  const navigate = (...args: unknown[]) => navigateCalls.push(args)
+
+  for (const { sessionId, rootSessionId, onNavigateToSession, expected } of [
+    {
+      sessionId: "canonical-session",
+      rootSessionId: "span-session",
+      onNavigateToSession: navigate,
+      expected: "canonical-session",
+    },
+    {
+      sessionId: " ",
+      rootSessionId: "span-session",
+      onNavigateToSession: navigate,
+      expected: "span-session",
+    },
+    { rootSessionId: " ", onNavigateToSession: navigate },
+    { sessionId: "read-only-session" },
+  ]) {
+    const detail = NativeTraceDetail({
+      spaceId: "space",
+      traceId: "trace",
+      onClose() {},
+      onNavigateToSession,
+      showHeaderActions: Boolean(onNavigateToSession),
+      traceData: {
+        traceId: "trace",
+        sessionId,
+        spans: [
+          {
+            span_id: "root",
+            attributes: { "gen_ai.conversation.id": rootSessionId },
+          },
+        ],
+      },
+    })
+    const header = uiElements(detail, "div").find(
+      (node) => node.props["data-testid"] === "native-trace-header"
+    )
+    assert.ok(header)
+    const action = uiElements(header, "Button").find(
+      (node) => uiText(node) === "traceLabels.viewSession"
+    )
+    if (expected) {
+      assert.ok(action)
+      assert.ok(
+        uiElements(header, "TooltipContent").some(
+          (node) => uiText(node) === expected
+        )
+      )
+      assert.equal(
+        uiElements(detail, "TracePreview")[0].props.sessionId,
+        expected
+      )
+      const onClick = action.props.onClick as () => void
+      onClick()
+    } else {
+      assert.equal(action, undefined)
+    }
+  }
+  assert.deepEqual(navigateCalls, [
+    ["canonical-session", "trace"],
+    ["span-session", "trace"],
+  ])
 })
 
 /** Keep content state and React Activity real; only private APIs are unavailable. */

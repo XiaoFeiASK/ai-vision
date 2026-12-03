@@ -58,3 +58,22 @@ test('standalone plugins keep their native exporter headers', () => {
   const headers = { custom: 'value' };
   assert.equal(ingestHeaders(undefined, 'http://collector/v1/traces', headers), headers);
 });
+
+test('a validated config snapshot supplies its own credential through token resolution', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'aivision-auth-snapshot-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const filename = join(dir, 'ingest.json');
+  const config = { base_url: 'https://example.invalid', endpoint: 'https://example.invalid/otlp',
+    space_id: 'fixture-space', agent_uuid: 'fixture-agent', space_key: 'fixture-original' };
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async (_url, options) => {
+    calls.push(options.headers.Authorization);
+    return Response.json({ code: 0, data: { ...config, expires_in: 300, token: 'fixture-token' } });
+  });
+  const endpoint = config.endpoint + '/v1/traces';
+  const saved = ingestHeaders(filename, endpoint, {}, JSON.stringify(config));
+  writeFileSync(filename, JSON.stringify({ ...config, space_key: 'fixture-current' }));
+  await saved();
+  await ingestHeaders(filename, endpoint)();
+  assert.deepEqual(calls, ['Bearer fixture-original', 'Bearer fixture-current']);
+});

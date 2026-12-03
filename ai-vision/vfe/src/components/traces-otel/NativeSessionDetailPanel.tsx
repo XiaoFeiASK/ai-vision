@@ -723,7 +723,8 @@ export function NativeSessionDetailPanel({
     if (focusTraceId && traces.length > 0) {
       const turnIndex = traces.findIndex((t) => t.trace_id === focusTraceId)
       if (turnIndex >= 0) {
-        setTimeout(() => scrollToTurn(turnIndex), 300)
+        const timer = setTimeout(() => scrollToTurn(turnIndex), 300)
+        return () => clearTimeout(timer)
       }
     }
   }, [scrollToTurn, traces, focusTraceId])

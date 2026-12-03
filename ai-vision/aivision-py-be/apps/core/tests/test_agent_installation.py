@@ -46,17 +46,17 @@ class BrowserAgentInstallationTests(SpaceKeyTestCase):
         self.browser.force_authenticate(user=self.user)
         self.path = f"/api/v1/spaces/{self.space.uuid}/agents/{self.agent.uuid}"
 
-    def issue(self):
+    def issue(self, **body):
         response = self.browser.post(
-            self.path + "/installation-tokens", {}, format="json"
+            self.path + "/installation-tokens", body, format="json"
         )
         self.assertEqual(response.status_code, 200, response.data)
         self.assertEqual(response["Cache-Control"], "no-store")
         return response.data["data"]["installation_token"]
 
-    def exchange(self, ticket, **overrides):
+    def exchange(self, ticket, *, desktop_route=False, **overrides):
         return APIClient().post(
-            "/openapi/v1/agent-installations/exchange",
+            "/openapi/v1/agent-installations/desktop/exchange" if desktop_route else "/openapi/v1/agent-installations/exchange",
             {"space_id": self.space.uuid, "agent_uuid": self.agent.uuid, **overrides},
             format="json",
             HTTP_AUTHORIZATION=f"Bearer {ticket}",
@@ -97,6 +97,76 @@ class BrowserAgentInstallationTests(SpaceKeyTestCase):
                 self.path + "/installation-tokens", {}, format="json"
             ).data["data"]
         self.assertEqual(derived["base_url"], "http://testserver")
+
+    def test_desktop_checks_both_destinations_before_superseding_or_consuming_grants(self):
+        self.agent.agent_product = "MiniMaxCode"
+        self.agent.save(update_fields=["agent_product"])
+        ticket_path = self.path + "/installation-tokens"
+        surface = {"installation_surface": "desktop"}
+        secure_base, secure_ingest = "https://vision.test", "https://gateway.test:4318/v1/traces"
+        # Both clients use the same installation record and exchange protocol.
+        with self.settings(AIVISION_PUBLIC_BASE_URL=secure_base, AIVISION_OTLP_INGEST_ENDPOINT=secure_ingest):
+            ticket = self.issue(**surface)
+        for base, endpoint, fields in (
+            ("http://vision.test:8080", secure_ingest, ["base_url"]),
+            (secure_base, "http://gateway.test:4318", ["endpoint"]),
+            ("http://vision.test", "http://gateway.test", ["base_url", "endpoint"]),
+            (secure_base, "https://user:pass@gateway.test", ["endpoint"]),
+            (secure_base, "https://gateway.test:65536", ["endpoint"]),
+            ("https://xn--zzzzzzzz.test", secure_ingest, ["base_url"]),
+            ("https://\u0301vision.test", secure_ingest, ["base_url"]),
+            (secure_base, "https://gate\u200dway.test:4318", ["endpoint"]),
+            (secure_base, "https://gateway.test/?", ["endpoint"]),
+        ):
+            with self.subTest(fields=fields), self.settings(AIVISION_PUBLIC_BASE_URL=base, AIVISION_OTLP_INGEST_ENDPOINT=endpoint):
+                for response in (self.browser.post(ticket_path, surface, format="json"),
+                                 self.exchange(ticket, desktop_route=True), self.exchange(ticket)):
+                    self.assertEqual(response.status_code, 409)
+                    self.assertEqual(response.data["message"], "MINIMAX_DESKTOP_DESTINATIONS_UNAVAILABLE")
+                    self.assertEqual(response.data["data"], {"available": False, "invalid_fields": fields})
+                grant = AgentInstallation.objects.get()
+                self.assertTrue(grant.enabled)
+                self.assertIsNone(grant.exchanged_at)
+                self.assertIsNone(grant.credential_hash)
+        with self.settings(AIVISION_PUBLIC_BASE_URL="http://localhost:8000", AIVISION_OTLP_INGEST_ENDPOINT="http://[::1]:4318"):
+            self.assertEqual(self.exchange(ticket, desktop_route=True).status_code, 200)
+            self.assertEqual(self.exchange(ticket).status_code, 401)
+
+    def test_desktop_supports_internationalized_destinations_in_both_forms(self):
+        self.agent.agent_product = "MiniMaxCode"
+        self.agent.save(update_fields=["agent_product"])
+        for base, endpoint in (
+            ("https://xn--fa-hia.test", "https://faß.test:4318"),
+            ("https://faß.test", "https://xn--fa-hia.test:4318"),
+            ("https://☕.test", "https://xn--53h.test"),
+        ):
+            with self.subTest(base=base), self.settings(
+                AIVISION_PUBLIC_BASE_URL=base, AIVISION_OTLP_INGEST_ENDPOINT=endpoint
+            ):
+                ticket = self.issue(installation_surface="desktop")
+                result = self.exchange(ticket, desktop_route=True)
+                self.assertEqual(result.status_code, 200)
+                self.assertEqual(result.data["data"]["endpoint"], endpoint)
+
+    def test_old_minimax_grants_use_the_redeeming_client_surface(self):
+        self.agent.agent_product = "MiniMaxCode"
+        self.agent.save(update_fields=["agent_product"])
+        with self.settings(AIVISION_PUBLIC_BASE_URL="https://vision.test", AIVISION_OTLP_INGEST_ENDPOINT="http://gateway.test:4318"):
+            legacy = self.issue()
+            self.assertEqual(self.exchange(legacy, desktop_route=True).status_code, 409)
+            self.assertEqual(self.exchange(legacy).status_code, 200)
+            another = self.issue()
+            self.assertEqual(self.exchange(another, desktop_route=True).status_code, 409)
+        with self.settings(AIVISION_PUBLIC_BASE_URL="http://127.0.0.1:8080", AIVISION_OTLP_INGEST_ENDPOINT="https://gateway.test"):
+            self.assertEqual(self.exchange(another, desktop_route=True).status_code, 200)
+
+    def test_desktop_exchange_requires_a_scoped_minimax_grant(self):
+        self.assertEqual(self.exchange("invalid", desktop_route=True).status_code, 401)
+        ticket = self.issue()
+        self.assertEqual(self.browser.post(self.path + "/installation-tokens", {"installation_surface": "desktop"}, format="json").status_code, 400)
+        self.assertEqual(self.exchange(ticket, desktop_route=True, space_id="other").status_code, 403)
+        self.assertEqual(self.exchange(ticket, desktop_route=True).status_code, 400)
+        self.assertEqual(self.exchange(ticket).status_code, 200)
 
     def test_personal_and_team_install_without_creating_space_keys(self):
         for kind in (1, 2):

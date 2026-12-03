@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Connect to Ant AI Vision</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <main>
+    <header class="heading">
+      <h1 data-copy="title">Connect to Ant AI Vision</h1>
+      <p data-copy="intro">Connect this MiniMax profile to your Ant AI Vision space to see model calls, tools and token usage.</p>
+    </header>
+
+    <ol class="steps" id="steps" hidden>
+      <li id="step-authorize" data-copy="authorize">Get authorization</li>
+      <li id="step-review" data-copy="review">Review destination</li>
+      <li id="step-connect" data-copy="connect">Connected</li>
+    </ol>
+
+    <section class="surface" id="startup" aria-labelledby="startup-title">
+      <h2 id="startup-title" data-copy="loading">Checking this profile…</h2>
+      <button id="retry" class="secondary" type="button" data-copy="retry" hidden>Try again</button>
+    </section>
+    <section class="surface" id="launcher-only" aria-labelledby="launcher-title" hidden>
+      <h2 id="launcher-title" tabindex="-1" data-copy="launcherTitle">Only the managed launcher is connected</h2>
+      <p data-copy="launcherReason">This profile uses a SpaceKey. Collection is available for tasks run with the launch command printed by the installer.</p>
+      <p data-copy="launcherUpgrade">To collect native terminal and desktop sessions, open Ant AI Vision Agent Market › MiniMax Code › Terminal. Run the installation command for this same profile, then reopen the Mini App.</p>
+    </section>
+    <section class="surface" id="new" aria-labelledby="grant-title" hidden>
+      <h2 id="grant-title" tabindex="-1" data-copy="grantTitle">Paste your installation authorization</h2>
+      <aside class="source" aria-labelledby="source-title">
+        <h3 id="source-title" data-copy="sourceTitle">Where do I get the JSON?</h3>
+        <p class="route" data-copy="marketPath">Ant AI Vision Agent Market › MiniMax Code › Desktop app</p>
+        <p data-copy="grantGuide">Select Generate installation authorization, then Copy installation authorization. Return here to paste it.</p>
+      </aside>
+      <form id="grant-form">
+        <label for="grant" data-copy="grantLabel">Authorization JSON</label>
+        <input id="grant" type="password" aria-describedby="grant-preview" autocomplete="off" spellcheck="false"
+          placeholder="Paste the copied JSON">
+        <div class="file-row">
+          <label class="file-picker">
+            <input id="grant-file" type="file" accept=".json,application/json">
+            <span data-copy="importFile">Import JSON file</span>
+          </label>
+          <span id="file-name" class="hint"></span>
+        </div>
+        <p id="grant-preview" class="hint" hidden></p>
+        <div class="actions">
+          <button id="exchange" type="submit" data-copy="review" disabled>Review destination</button>
+        </div>
+      </form>
+    </section>
+
+    <section class="surface" id="config" aria-labelledby="config-title" hidden>
+      <div class="section-title">
+        <h2 id="config-title" tabindex="-1" data-copy="reviewTitle">Confirm where traces go</h2>
+        <span class="status" id="observer" role="status" hidden></span>
+      </div>
+      <p id="config-guide"></p>
+      <dl class="destination">
+        <dt data-copy="vision">Ant AI Vision</dt><dd id="base"></dd>
+        <dt data-copy="space">Space ID</dt><dd id="space"></dd>
+        <dt data-copy="endpoint">Ingest endpoint</dt><dd id="endpoint"></dd>
+        <dt data-copy="mode">Collection mode</dt><dd id="mode"></dd>
+      </dl>
+      <p class="privacy-note" id="privacy-note"></p>
+      <div class="actions" id="review-actions" hidden>
+        <button id="activate" type="button" data-copy="activate">Enable collection</button>
+        <button id="cancel" class="secondary" type="button" data-copy="cancel">Discard authorization</button>
+      </div>
+      <div class="next" id="next" hidden>
+        <h3 data-copy="nextTitle">Find your first trace</h3>
+        <p data-copy="nextGuide">Ask MiniMax Code to read a project file. In Ant AI Vision, open MiniMax Code › Agent traces and inspect the tool call and model tokens.</p>
+        <p id="observer-help" class="hint"></p>
+        <button id="observe" class="secondary" type="button" data-copy="observe" hidden>Start desktop observer</button>
+      </div>
+      <details id="manage" hidden>
+        <summary data-copy="manage">Manage shared connection</summary>
+        <p class="hint" data-copy="removeGuide">Removing this connection stops collection in clients that share this MiniMax profile.</p>
+        <button id="disconnect" class="danger" type="button" data-copy="disconnect">Remove connection</button>
+      </details>
+    </section>
+    <p class="notice" id="notice" role="status" aria-live="polite" hidden></p>
+  </main>
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

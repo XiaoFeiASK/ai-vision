@@ -12,8 +12,52 @@ import re
 import struct
 import subprocess
 import tarfile
+import zipfile
 
 PLATFORMS = {('linux-gnu', 'x64'), ('linux-gnu', 'arm64'), ('darwin', 'x64'), ('darwin', 'arm64')}
+
+
+def verify_minimax_observer(root, index, archive, names):
+    """Both install routes must deliver the same self-contained native plugin."""
+    prefix = 'aivision-minimax/'
+    expected = {name.removeprefix('package/') for name in names if name.startswith('package/' + prefix)}
+    manifest_path = prefix + '.minimax-plugin/plugin.json'
+    if manifest_path not in expected:
+        raise ValueError('Missing MiniMax native plugin manifest')
+    manifest = json.load(archive.extractfile('package/' + manifest_path))
+    metadata = json.load(archive.extractfile('package/' + prefix + 'package.json'))
+    if (manifest['name'] != prefix[:-1] or manifest['version'] != index['version']
+            or 'mcode' in metadata or not manifest.get('hooks')):
+        raise ValueError('Invalid MiniMax native package declarations')
+    for path in [manifest['icon'], *manifest['hooks'], 'hooks/record.mjs', 'lib/native.mjs']:
+        if prefix + path not in expected:
+            raise ValueError('Missing declared MiniMax plugin payload')
+    item = index['desktop_download']
+    if item['filename'] != f'aivision-minimax-{index["version"]}.zip':
+        raise ValueError('Invalid MiniMax Desktop archive filename')
+    path = root / index['version'] / item['filename']
+    if path.is_symlink() or not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != item['sha256']:
+        raise ValueError('Invalid MiniMax Desktop archive checksum')
+    with zipfile.ZipFile(path) as desktop:
+        files = desktop.namelist()
+        extra = 'aivision-minimax-desktop/'
+        if (len(files) != len(set(files)) or any('..' in Path(name).parts or
+                not name.startswith((prefix, extra)) for name in files)
+                or {name for name in files if name.startswith(prefix)} != expected):
+            raise ValueError('MiniMax Desktop and CLI plugin file lists differ')
+        for name in expected:
+            if desktop.read(name) != archive.extractfile('package/' + name).read():
+                raise ValueError(f'MiniMax Desktop and CLI plugin bytes differ: {name}')
+        companion = json.loads(desktop.read(extra + '.minimax-plugin/plugin.json'))
+        package = json.loads(desktop.read(extra + 'package.json'))
+        miniapp = json.loads(desktop.read(extra + 'miniapp/miniapp.json'))
+        if (companion['name'] != extra[:-1] or companion['version'] != index['version'] or 'hooks' in companion
+                or package['mcode'] != {'schemaVersion': 2, 'miniApp': './miniapp/miniapp.json'}
+                or miniapp['agentAccess'] != ['session.read'] or extra + miniapp['runtime']['entry'].removeprefix('./') not in files):
+            raise ValueError('Invalid MiniMax Desktop companion')
+        for name in expected:
+            if name.startswith(prefix + 'lib/') and desktop.read(name) != desktop.read(extra + 'miniapp/node/' + Path(name).name):
+                raise ValueError(f'MiniMax Desktop and CLI collector modules differ: {name}')
 
 
 def binary_platform(path):
@@ -65,6 +109,8 @@ def verify(dist, catalog, required, agents=None, require_privacy=False, max_glib
         if not (plugin.get('binary') or plugin.get('package')):
             continue
         root = dist / plugin['key']
+        if plugin.get('preview') and not agents and not root.exists():
+            continue
         index = json.loads((root / 'latest.json').read_text())
         version = index['version']
         if Path(version).name != version or version in ('.', '..'):
@@ -107,6 +153,8 @@ def verify(dist, catalog, required, agents=None, require_privacy=False, max_glib
                     manifest = json.load(archive.extractfile('package/package.json'))
                     if manifest['name'] != plugin.get('package_name', plugin['package']) or manifest['version'] != version:
                         raise ValueError(f'{path}: package identity mismatch')
+                    if plugin['key'] == 'minimax-code':
+                        verify_minimax_observer(root, index, archive, names)
             print(f'{plugin["key"]} {version}: {target[0]}/{target[1]} checksum and artifact OK')
         expected = required if plugin.get('binary') else {('all', 'all')}
         if not expected <= found:
@@ -135,7 +183,7 @@ def main():
                 source = args.catalog.parent / plugin['source'] / 'package.json'
                 plugin['package_name'] = json.loads(source.read_text())['name']
         verify(args.dist, catalog, required, args.agent, args.require_privacy, args.max_glibc, args.run_native)
-    except (ValueError, OSError, KeyError, tarfile.TarError, subprocess.SubprocessError) as exc:
+    except (ValueError, OSError, KeyError, tarfile.TarError, zipfile.BadZipFile, subprocess.SubprocessError) as exc:
         parser.exit(1, f'Artifact verification failed: {exc}\n')
 
 

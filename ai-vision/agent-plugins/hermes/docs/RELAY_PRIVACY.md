@@ -74,9 +74,9 @@ does not retroactively sanitize earlier nodes. Verify model-context processing
 and telemetry coverage separately; a node name or placeholder is not a receipt.
 
 Original mode hides these enhancements and continues showing exactly the
-received telemetry, which may already be sanitized. The trace-list controls
-**Hide inputs and outputs** / **Show inputs and outputs** only affect browser
-display; they do not change collection policy or remove stored data. Actual
+received telemetry, which may already be sanitized. The trace-list switch
+**Show inputs and outputs** controls whether the browser displays input and
+output previews. Collection and storage follow the configured telemetry policy. Actual
 policy effectiveness for a known sample still needs a controlled canary test
 such as the opt-in native acceptance below.
 

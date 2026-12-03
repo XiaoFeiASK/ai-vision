@@ -76,6 +76,7 @@ export interface NativeTraceListItem extends NativeTraceUsageEvidence {
   environment?: string | null
   environmentSource?: string | null
   trace_id: string
+  session_id?: string | null
   name?: string
   start_time_unix_nano?: string
   end_time_unix_nano?: string
@@ -251,6 +252,7 @@ export interface NativeSessionDetailResponse {
 // Fields the list page requests from the backend
 export const TRACE_LIST_FIELDS = [
   "trace_id",
+  "session_id",
   "name",
   "start_time_unix_nano",
   "end_time_unix_nano",

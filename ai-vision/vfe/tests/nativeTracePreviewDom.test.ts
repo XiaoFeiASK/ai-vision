@@ -6,6 +6,7 @@ import React, { act, createElement, type ReactNode } from "react"
 import { createRoot } from "react-dom/client"
 import { nativeUiHarness } from "./nativeUiHarness.ts"
 import { TRACE_LIST_FIELDS } from "../src/components/traces-otel/types.ts"
+import { TRACE_COLUMN_LABEL_KEYS } from "../src/components/traces/shared/labels.ts"
 import { extractMessageContent } from "../src/components/traces-otel/format.ts"
 
 const require = createRequire(import.meta.url)
@@ -69,6 +70,7 @@ async function setup(
   }
   const listRequests: Array<{ space: string; params: Params }> = []
   const ioRequests: Array<{ space: string; params: Params }> = []
+  const openedDetails: unknown[] = []
   const shell = new Proxy(
     {},
     {
@@ -78,6 +80,7 @@ async function setup(
           onClick?: () => void
           className?: string
           "aria-label"?: string
+          "aria-pressed"?: boolean
         }) {
           if (String(name).includes("Skeleton"))
             return createElement("span", { "data-loading": true })
@@ -91,6 +94,7 @@ async function setup(
                 type: "button",
                 onClick: props.onClick,
                 "aria-label": props["aria-label"],
+                "aria-pressed": props["aria-pressed"],
               },
               props.children
             )
@@ -116,7 +120,7 @@ async function setup(
     },
     "@/lib/schemas/space": { SpaceType: { Personal: 1, Business: 2 } },
     "@/lib/api": { ApiBusinessError: class extends Error {} },
-    "@/components/traces/shared/labels": { TRACE_COLUMN_LABEL_KEYS: {} },
+    "@/components/traces/shared/labels": { TRACE_COLUMN_LABEL_KEYS },
     "@/components/traces-otel/types": { TRACE_LIST_FIELDS },
     "@/components/traces-otel/api": {
       async fetchNativeSessionList(space: string, params: Params) {
@@ -211,7 +215,7 @@ async function setup(
     "@/agents/traces/useDetailNavigation": {
       useDetailNavigation: () => ({
         current: null,
-        openFromList() {},
+        openFromList: (detail: unknown) => openedDetails.push(detail),
         clear() {},
       }),
     },
@@ -255,6 +259,7 @@ async function setup(
     document: dom.window.document,
     listRequests,
     ioRequests,
+    openedDetails,
     render,
     settle,
     rows: () =>
@@ -280,6 +285,64 @@ async function setup(
     },
   }
 }
+
+test("optional session column opens only the session for the clicked trace", async () => {
+  const sessionId = "multi-turn-conversation-with-a-long-identifier"
+  const h = await setup({
+    rows: [
+      { trace_id: "with-session", session_id: sessionId },
+      { trace_id: "without-session", session_id: null },
+    ],
+  })
+  try {
+    const toggle = () => {
+      const button = [
+        ...h.document.querySelectorAll<HTMLButtonElement>(
+          'button[role="switch"]'
+        ),
+      ].find(
+        (button) => button.textContent === "traceLabels.showSessionIdColumn"
+      )
+      assert.ok(button)
+      return button
+    }
+    assert.equal(toggle().getAttribute("aria-checked"), "false")
+    const sessionHeader = () =>
+      [...h.document.querySelectorAll("th")].find(
+        (cell) => cell.textContent === "traceLabels.sessionId"
+      )
+    assert.equal(sessionHeader(), undefined)
+
+    await act(async () => toggle().click())
+    assert.equal(toggle().getAttribute("aria-checked"), "true")
+    assert.ok(sessionHeader())
+    assert.equal(h.rows()[1][2], "-")
+    const link = h.document.querySelector<HTMLButtonElement>(
+      `button[title="${sessionId}"]`
+    )!
+    assert.equal(link.textContent, sessionId)
+    assert.ok(link.classList.contains("truncate"))
+    await act(async () => link.click())
+    assert.deepEqual(h.openedDetails, [
+      {
+        kind: "session",
+        id: sessionId,
+        focusTraceId: "with-session",
+        timeRange: { from: 100, to: 200 },
+      },
+    ])
+    assert.ok(
+      (h.listRequests[0].params.fields as string[]).includes("session_id")
+    )
+
+    await act(async () => toggle().click())
+    assert.equal(toggle().getAttribute("aria-checked"), "false")
+    assert.equal(sessionHeader(), undefined)
+    assert.equal(link.isConnected, false)
+  } finally {
+    await h.close()
+  }
+})
 
 test("complete canonical list previews render without a follow-up IO request", async () => {
   const h = await setup({

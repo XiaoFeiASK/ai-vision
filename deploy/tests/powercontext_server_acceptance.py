@@ -771,6 +771,15 @@ class PowerContextServerAcceptance:
         if stored_trace_id != trace_id:
             raise AcceptanceError(f"Trace detail for {operation} returned another trace")
 
+        if allow_other_scope:
+            reported_scope_ids = {_scope_id(span) for span in spans if _scope_id(span)}
+            if reported_scope_ids and scope_id not in reported_scope_ids:
+                return {
+                    "traceId": trace_id,
+                    "spans": spans,
+                    "scopeMismatch": True,
+                }
+
         candidates = [
             span
             for span in spans

@@ -314,18 +314,20 @@ for (const locale of ["en-US", "ja-JP"] as const) {
       locale
     )
     try {
-      const cardText = (name: string) =>
-        [...page.window.document.querySelectorAll("h3")].find(
-          (node) => node.textContent === name
-        )!.parentElement!.textContent || ""
-      assert.ok(
-        cardText("Hermes").includes(
-          resource(locale).agentAccess.pluginDescription
+      const descriptionFor = (name: string) => {
+        const card = [...page.window.document.querySelectorAll("article")].find(
+          (article) => article.querySelector("h3")?.textContent === name
         )
+        assert.ok(card, `Missing market card for ${name}`)
+        return card.querySelector("p")?.textContent
+      }
+      assert.equal(
+        descriptionFor("Hermes"),
+        resource(locale).agentAccess.pluginDescription
       )
-      assert.ok(!cardText("Hermes").includes(seededDescription))
-      assert.ok(cardText("Custom Plugin").includes(customDescription))
-      assert.ok(cardText("Legacy Plugin").includes(seededDescription))
+      assert.notEqual(descriptionFor("Hermes"), seededDescription)
+      assert.equal(descriptionFor("Custom Plugin"), customDescription)
+      assert.equal(descriptionFor("Legacy Plugin"), seededDescription)
     } finally {
       page.window.close()
     }

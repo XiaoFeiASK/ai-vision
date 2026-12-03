@@ -626,6 +626,10 @@ export function NativeTraceDetail({
       ) ?? extractRootSpan(spans),
     [spans, traceDetail?.semantics?.rootObservationId]
   )
+  const sessionId = [
+    traceDetail?.sessionId,
+    rootSpan?.attributes?.["gen_ai.conversation.id"],
+  ].find((id): id is string => typeof id === "string" && id.trim().length > 0)
   const processModel = useMemo(
     () =>
       buildTraceProcess(spans, {
@@ -973,7 +977,7 @@ export function NativeTraceDetail({
               spans={spans}
               formatMode={effectiveFormat}
               contentMode={contentMode}
-              sessionId={traceDetail?.sessionId}
+              sessionId={sessionId}
               traceId={traceId}
               labsEnabled={labsEnabled}
               spaceId={spaceId}
@@ -1198,8 +1202,11 @@ export function NativeTraceDetail({
           <div className="flex h-full flex-col">
             {shareBanner}
             {/* Header */}
-            <div className="flex shrink-0 items-center justify-between border-b p-4 max-lg:flex-wrap max-lg:gap-2">
-              <div className="min-w-0 flex-1">
+            <div
+              data-testid="native-trace-header"
+              className="flex shrink-0 flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b p-4"
+            >
+              <div className="min-w-0 flex-1 basis-48">
                 <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                   <HoverCard openDelay={200} closeDelay={100}>
                     <HoverCardTrigger asChild>
@@ -1229,12 +1236,32 @@ export function NativeTraceDetail({
                   </button>
                 </p>
               </div>
-              <div className="ml-4 flex items-center gap-2 max-lg:ml-0 max-lg:flex-wrap">
-                <span className="text-xs text-muted-foreground">
+              <div className="flex max-w-full min-w-0 flex-wrap items-center gap-2">
+                <span className="max-w-full text-xs [overflow-wrap:anywhere] text-muted-foreground">
                   {t("traceLabels.spanCountValue", { count: spans.length })} ·{" "}
                   {totalDuration}
                   {traceUsage.hasUsage && ` · ${traceUsageText(traceUsage, t)}`}
                 </span>
+                {sessionId && traceId && onNavigateToSession && (
+                  <Tooltip>
+                    <TooltipTrigger asChild>
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="sm"
+                        onClick={() => onNavigateToSession(sessionId, traceId)}
+                      >
+                        {t("traceLabels.viewSession")}
+                      </Button>
+                    </TooltipTrigger>
+                    <TooltipContent
+                      side="bottom"
+                      className="max-w-[min(24rem,calc(100vw-2rem))] [overflow-wrap:anywhere]"
+                    >
+                      {sessionId}
+                    </TooltipContent>
+                  </Tooltip>
+                )}
                 {showHeaderActions && (
                   <>
                     {demoCost && <DemoExamplesButton />}
@@ -1838,7 +1865,7 @@ function TracePreview({
   demoCost,
   formatMode,
   contentMode = "enhanced",
-  sessionId: sessionIdProp,
+  sessionId,
   traceId,
   labsEnabled,
   spaceId,
@@ -1893,8 +1920,6 @@ function TracePreview({
     : (resource["ant.agent.env"] as string) ||
       (attrs["ant.agent.env"] as string) ||
       null
-  const sessionId =
-    sessionIdProp || (attrs["gen_ai.conversation.id"] as string | undefined)
   const SessionTag = onNavigateToSession ? "button" : "span"
   const model = getModelSpanPresentation(rootSpan).model
   const tags = parseTags(attrs["langfuse.trace.tags"])
@@ -2075,9 +2100,10 @@ function TracePreview({
           <Badge
             asChild
             variant="secondary"
-            className={`gap-1 font-normal ${onNavigateToSession ? "cursor-pointer hover:opacity-80" : ""}`}
+            className={`max-w-full gap-1 font-normal ${onNavigateToSession ? "cursor-pointer hover:opacity-80" : ""}`}
           >
             <SessionTag
+              title={sessionId}
               type={onNavigateToSession ? "button" : undefined}
               onClick={
                 onNavigateToSession &&
@@ -2085,7 +2111,7 @@ function TracePreview({
               }
             >
               <span>{t("traceLabels.session")}:</span>
-              <span className="font-mono">{sessionId}</span>
+              <span className="min-w-0 truncate font-mono">{sessionId}</span>
               {onNavigateToSession && (
                 <ExternalLink aria-hidden className="ml-0.5 size-3" />
               )}

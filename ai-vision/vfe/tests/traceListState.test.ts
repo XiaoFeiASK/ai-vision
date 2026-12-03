@@ -2,7 +2,9 @@ import assert from "node:assert/strict"
 import test from "node:test"
 import {
   parseTraceListFilters,
+  sessionDetailFromUrl,
   syncTraceViewSearchParams,
+  traceViewFromUrl,
 } from "../src/agents/traces/sofaTraceTime.ts"
 import {
   restoreTraceListThresholdInputs,
@@ -201,4 +203,55 @@ test("invalid native URL values survive synchronization byte-for-byte until clea
     })
     assert.equal(params.get("min_trace_count"), null)
   }
+})
+
+test("session opened from trace list preserves trace view, sessionId and window in URL", () => {
+  const params = new URLSearchParams("custom=keep")
+  const sessionWindow = {
+    from: "2026-10-15T23:00:00.000Z",
+    to: "2026-10-16T01:00:00.000Z",
+  }
+  syncTraceViewSearchParams(params, {
+    view: "trace",
+    selectedSessionId: "conv-from-trace-list",
+    sessionTimeRange: sessionWindow,
+    fromTimestamp: sessionWindow.from,
+    toTimestamp: sessionWindow.to,
+    filters: {},
+  })
+  assert.equal(params.get("view"), "trace")
+  assert.equal(params.get("sessionId"), "conv-from-trace-list")
+  assert.equal(params.get("session_from"), sessionWindow.from)
+  assert.equal(params.get("session_to"), sessionWindow.to)
+  assert.equal(params.get("custom"), "keep")
+  assert.equal(traceViewFromUrl(params), "trace")
+  assert.deepEqual(sessionDetailFromUrl(params), {
+    kind: "session",
+    id: "conv-from-trace-list",
+    timeRange: sessionWindow,
+  })
+
+  // Legacy links without view still default to session view when sessionId is present.
+  const legacyParams = new URLSearchParams("sessionId=legacy-session")
+  assert.equal(traceViewFromUrl(legacyParams), "session")
+  assert.deepEqual(sessionDetailFromUrl(legacyParams), {
+    kind: "session",
+    id: "legacy-session",
+    timeRange: undefined,
+  })
+
+  // Closing the drawer in trace view removes view and session parameters cleanly.
+  syncTraceViewSearchParams(params, {
+    view: "trace",
+    selectedSessionId: null,
+    sessionTimeRange: null,
+    fromTimestamp: sessionWindow.from,
+    toTimestamp: sessionWindow.to,
+    filters: {},
+  })
+  assert.equal(params.get("view"), null)
+  assert.equal(params.get("sessionId"), null)
+  assert.equal(params.get("session_from"), null)
+  assert.equal(params.get("session_to"), null)
+  assert.equal(params.get("custom"), "keep")
 })

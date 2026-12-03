@@ -1,6 +1,7 @@
 import { ReportedCost } from "@/features/model-pricing/ReportedCost"
 import { TracePagination } from "@/agents/traces/TracePagination"
 import { TRACE_COLUMN_LABEL_KEYS } from "@/components/traces/shared/labels"
+import { TraceDisplaySwitch } from "@/components/traces/shared/TraceDisplaySwitch"
 import { useTranslation } from "react-i18next"
 import { toast } from "sonner"
 import {
@@ -17,8 +18,6 @@ import {
   ArrowUp,
   ArrowDown,
   ArrowUpDown,
-  Eye,
-  EyeOff,
   ExternalLink,
   OctagonAlert,
   Search,
@@ -44,11 +43,6 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Skeleton } from "@/components/ui/skeleton"
 import { DetailDrawer } from "@/components/traces-lf"
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from "@/components/ui/tooltip"
 import {
   HoverCard,
   HoverCardContent,
@@ -992,9 +986,6 @@ export default function TracePage({
       {t("common.prev")}
     </Button>
   )
-  const maskActionLabel = t(
-    desensitized ? "traceLabels.unmaskData" : "traceLabels.maskData"
-  )
   const totalPages = activeMeta?.totalPages ?? 1
   const isLoading = view === "trace" ? tracesLoading : sessionsLoading
   const showEmptyBanner =
@@ -1078,14 +1069,6 @@ export default function TracePage({
       setSessionSortField(field)
       setSessionSortOrder("desc")
     }
-  }
-
-  const toggleDesensitized = () => {
-    setDesensitized((prev) => {
-      const next = !prev
-      localStorage.setItem("trace-desensitized", next ? "1" : "0")
-      return next
-    })
   }
 
   const handleDensityChange = (density: TraceRowDensity) => {
@@ -1180,7 +1163,7 @@ export default function TracePage({
       {/* Main Card */}
       <Card className="overflow-hidden">
         <CardHeader className="grid-cols-[minmax(0,1fr)]">
-          <div className="flex w-full items-center justify-between gap-2">
+          <div className="flex w-full flex-wrap items-center gap-x-2 gap-y-1">
             <div className="flex-1">
               {typeof activeMeta?.totalItems === "number" ? (
                 <span className="text-sm text-muted-foreground">
@@ -1193,30 +1176,20 @@ export default function TracePage({
                 </span>
               ) : null}
             </div>
-            <div className="flex items-center gap-2">
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    className="size-7"
-                    aria-label={maskActionLabel}
-                    onClick={toggleDesensitized}
-                  >
-                    {desensitized ? (
-                      <EyeOff className="size-4 text-muted-foreground" />
-                    ) : (
-                      <Eye className="size-4 text-muted-foreground" />
-                    )}
-                  </Button>
-                </TooltipTrigger>
-                <TooltipContent side="top">{maskActionLabel}</TooltipContent>
-              </Tooltip>
-              <TraceRowDensityToggle
-                density={rowDensity}
-                onChange={handleDensityChange}
+            <div className="order-last flex w-full flex-wrap items-center gap-x-1 gap-y-0.5 sm:order-none sm:w-auto">
+              <TraceDisplaySwitch
+                label={t("traceLabels.showIOPreview")}
+                checked={!desensitized}
+                onCheckedChange={(showIO) => {
+                  setDesensitized(!showIO)
+                  localStorage.setItem("trace-desensitized", showIO ? "0" : "1")
+                }}
               />
             </div>
+            <TraceRowDensityToggle
+              density={rowDensity}
+              onChange={handleDensityChange}
+            />
           </div>
 
           {totalIncomplete && hasNext !== true && (

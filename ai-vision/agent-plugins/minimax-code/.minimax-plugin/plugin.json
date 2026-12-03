@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "name": "aivision-minimax",
+  "displayName": "Ant AI Vision Observer Hooks (Beta)",
+  "description": "Observe local MiniMax Code tasks in the Ant AI Vision space you connect.",
+  "version": "0.1.0",
+  "author": "Ant AI Vision",
+  "icon": "icon.png",
+  "category": "Code",
+  "exampleQueries": ["Observe this local task in my connected Ant AI Vision space."],
+  "apps": [],
+  "mcpServers": [],
+  "skills": [],
+  "hooks": ["hooks/hooks.json"]
+}

@@ -134,9 +134,10 @@ async function hermesMarket(
   })
   await page.goto("/access?tab=market&spaceId=space-a")
   const trigger = page
-    .getByRole("heading", { name: "Hermes Agent", exact: true })
-    .locator("..")
-    .locator("..")
+    .getByRole("article")
+    .filter({
+      has: page.getByRole("heading", { name: "Hermes Agent", exact: true }),
+    })
     .getByRole("button")
   if (options.openWithKeyboard) {
     await trigger.focus()

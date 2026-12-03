@@ -18,7 +18,7 @@ export function sessionDetailFromUrl(
   fallback?: TraceQueryTimeRange
 ) {
   const id = params.get("sessionId")
-  if (traceViewFromUrl(params) !== "session" || !id) return null
+  if (!id) return null
   const from = params.get("session_from")
   const to = params.get("session_to")
   const legacyFrom = params.get("from")
@@ -139,19 +139,15 @@ export function syncTraceViewSearchParams(
   const hasPresetTimeRange = params.has("range")
 
   if (isSessionView) params.set("view", "session")
+  else if (selectedSessionId) params.set("view", "trace")
   else params.delete("view")
 
-  if (isSessionView && selectedSessionId) {
+  if (selectedSessionId) {
     params.set("sessionId", selectedSessionId)
   } else {
     params.delete("sessionId")
   }
-  if (
-    isSessionView &&
-    selectedSessionId &&
-    sessionTimeRange?.from &&
-    sessionTimeRange.to
-  ) {
+  if (selectedSessionId && sessionTimeRange?.from && sessionTimeRange.to) {
     params.set("session_from", sessionTimeRange.from)
     params.set("session_to", sessionTimeRange.to)
   } else {
@@ -161,11 +157,7 @@ export function syncTraceViewSearchParams(
 
   if (traceIdKeyword) {
     params.set("query_traceid", traceIdKeyword)
-    if (
-      !hasExplicitTimeRange &&
-      !hasPresetTimeRange &&
-      (!isSessionView || !selectedSessionId)
-    ) {
+    if (!hasExplicitTimeRange && !hasPresetTimeRange && !selectedSessionId) {
       const { from, to } = computeTraceTimeWindow(
         traceIdKeyword,
         fromTimestamp,

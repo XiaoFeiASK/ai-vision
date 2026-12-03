@@ -151,18 +151,14 @@ function TimeFilterRouterProvider({ children }: { children: ReactNode }) {
     !searchParams.get("task")
   const applySearchParams = useCallback<ApplyUrlSearchParams>(
     (mutator) => {
-      setSearchParams(
-        (prev) => {
-          const next = createLatestSearchParams(prev)
-          const before = next.toString()
-          const result = mutator(next)
-          if (result === false || next.toString() === before) return prev
-          return next
-        },
-        { replace: true, state }
-      )
+      const next = createLatestSearchParams(searchParams)
+      const before = next.toString()
+      const result = mutator(next)
+      // Even returning the old params from a router setter triggers navigation.
+      if (result === false || next.toString() === before) return
+      setSearchParams(next, { replace: true, state })
     },
-    [setSearchParams, state]
+    [searchParams, setSearchParams, state]
   )
 
   return (

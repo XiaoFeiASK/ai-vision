@@ -90,6 +90,18 @@
     "host": "dsh"
   },
   {
+    "key": "minimax-code",
+    "product": "MiniMaxCode",
+    "runtime": "minimax-code",
+    "name": "MiniMax Code",
+    "icon": "/assets/agents/minimax-code.png",
+    "source": "minimax-code",
+    "package": "observ-minimax-code",
+    "host": "mcode",
+    "capabilities": { "supports_dashboard": false },
+    "preview": true
+  },
+  {
     "key": "langfuse",
     "product": "langfuse",
     "runtime": "langfuse-sdk",

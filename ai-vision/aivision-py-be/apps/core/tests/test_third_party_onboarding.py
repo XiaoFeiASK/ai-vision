@@ -1,5 +1,9 @@
+import hashlib
+import json
 from importlib import import_module
 from io import StringIO
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from django.core.management import call_command
@@ -253,6 +257,200 @@ class ThirdPartyOnboardingTests(SpaceKeyTestCase):
             get_trace_datasource(self.space, agent_product="Codex").source_system,
             "signoz",
         )
+
+    @override_settings(AIVISION_INGEST_SECRET="test-signing-secret-at-least-32-characters")
+    @patch.dict("os.environ", {"SIGNOZ_API_KEY": "test-placeholder"})
+    def test_minimax_code_preview_requires_a_served_artifact(self):
+        with TemporaryDirectory() as temp, override_settings(
+            AIVISION_PLUGIN_ARTIFACTS_DIR=temp
+        ):
+            call_command(
+                "configure_third_party_agents", endpoint="http://query.test", stdout=StringIO()
+            )
+            self.assertFalse(
+                AgentTypeConfig.objects.filter(agent_product="MiniMaxCode").exists()
+            )
+
+            plugin = Path(temp) / "minimax-code"
+            version = "0.1.0"
+            filename = f"observ-minimax-code-{version}.tgz"
+            archive = b"preview artifact"
+            (plugin / version).mkdir(parents=True)
+            artifact = plugin / version / filename
+            artifact.write_bytes(archive)
+            (plugin / "latest.json").write_text(
+                json.dumps(
+                    {
+                        "version": version,
+                        "downloads": [
+                            {
+                                "filename": filename,
+                                "sha256": hashlib.sha256(archive).hexdigest(),
+                                "target_filename": "observ-minimax-code.tgz",
+                                "label": "all all",
+                                "platform": "all",
+                                "arch": "all",
+                                "collection_modes": ["full", "privacy"],
+                            }
+                        ],
+                    }
+                )
+            )
+            call_command(
+                "configure_third_party_agents", endpoint="http://query.test", stdout=StringIO()
+            )
+
+            kind = AgentTypeConfig.objects.active_shared_runtime().get(
+                agent_product="MiniMaxCode"
+            )
+            self.assertEqual(
+                (kind.runtime_type, kind.setup_mode), ("minimax-code", "CLI")
+            )
+            guide = kind.config_guide
+            self.assertTrue(guide["preview"])
+            self.assertEqual(guide["host"], "mcode")
+            self.assertIs(kind.capabilities["supports_dashboard"], False)
+            self.assertIn("Agent 轨迹", guide["success_message"])
+            setup = next(
+                section for section in guide["sections"] if section["type"] == "setup_steps"
+            )
+            self.assertTrue(guide["windows_cli_install"])
+            self.assertEqual(setup["platforms"]["Windows"], setup["platforms"]["macOS/Linux"])
+            verification = next(
+                section for section in guide["sections"] if section["type"] == "verification"
+            )
+            self.assertIn("mcode exec", verification["steps"][0])
+            self.assertIn("Agent 轨迹", verification["steps"][1])
+            self.assertNotIn("数据看板", str(guide))
+            steps = setup["platforms"]["macOS/Linux"]["modes"]["cli"]["steps"]
+            command = steps[0]["command"]
+            self.assertIn("aiv connect minimax-code", command)
+            self.assertIn("--installation-token '{installationToken}'", command)
+            self.assertNotIn("minimax_desktop", guide)
+            zip_name = f"aivision-minimax-{version}.zip"
+            zip_data = b"candidate native plugin"
+            (plugin / version / zip_name).write_bytes(zip_data)
+            manifest_path = plugin / "latest.json"
+            manifest = json.loads(manifest_path.read_text())
+            manifest["desktop_download"] = {"filename": zip_name, "sha256": hashlib.sha256(zip_data).hexdigest()}
+            manifest_path.write_text(json.dumps(manifest))
+            call_command("configure_third_party_agents", endpoint="http://query.test", stdout=StringIO())
+            kind.refresh_from_db()
+            desktop = kind.config_guide["minimax_desktop"]
+            self.assertTrue(desktop["url"].endswith("/" + zip_name))
+            self.assertEqual(desktop["sha256"], manifest["desktop_download"]["sha256"])
+            fetched = APIClient().get(desktop["url"])
+            self.assertEqual(fetched.status_code, 200)
+            self.assertEqual(b"".join(fetched.streaming_content), zip_data)
+            browser = APIClient()
+            browser.force_authenticate(user=self.user)
+            prefix = f"/api/v1/spaces/{self.space.uuid}/agents"
+            space_catalog = f"/api/v2/spaces/{self.space.uuid}/agents"
+            registration = {"agent_product": "MiniMaxCode", "name": "MiniMax Code"}
+            created = browser.post(prefix + "/create", registration, format="json")
+            self.assertEqual(created.data["code"], 0, created.data)
+            agent = created.data["data"]["agent_uuid"]
+            grant_path = f"{prefix}/{agent}/installation-tokens"
+            grant = browser.post(grant_path, {}, format="json")
+            self.assertEqual(grant.status_code, 200, grant.data)
+            exchanged = APIClient().post(
+                "/openapi/v1/agent-installations/exchange",
+                {"space_id": self.space.uuid, "agent_uuid": agent},
+                format="json",
+                HTTP_AUTHORIZATION=f'Bearer {grant.data["data"]["installation_token"]}',
+            )
+            self.assertEqual(exchanged.status_code, 200, exchanged.data)
+            authorized = exchanged.data["data"]
+            self.assertEqual(
+                tuple(authorized[key] for key in ("space_id", "agent_uuid", "agent_product")),
+                (self.space.uuid, agent, "MiniMaxCode"),
+            )
+            auth = {"HTTP_AUTHORIZATION": f'Bearer {authorized["agent_credential"]}'}
+            confirmed = APIClient().post(
+                f"/openapi/v1/agents/{agent}/installation-complete", {}, format="json", **auth
+            )
+            self.assertEqual(confirmed.data["data"]["status"], 1)
+            route = get_trace_datasource(self.space, agent_product="MiniMaxCode")
+            self.assertEqual(route.source_system, "signoz")
+
+            def market_scope(entries):
+                return next(
+                    entry["display_scope"]
+                    for entry in entries
+                    if entry["agent_product"] == "MiniMaxCode"
+                )
+
+            def market_scope_v1():
+                return market_scope(browser.get("/api/v1/agent-types").data["data"])
+
+            def market_scope_v2():
+                return market_scope(browser.get(space_catalog).data["data"]["agent_types"])
+
+            self.assertEqual(market_scope_v2(), "ALL")
+            self.assertEqual(market_scope_v1(), "ALL")
+
+            # The public API and OTLP gateway are configured independently. Resolve
+            # the capability per request, including behind a TLS-terminating proxy.
+            for base, endpoint, fields in (
+                ("http://docker.test:8080", "https://ingest.test", ["base_url"]),
+                ("https://vision.test", "http://gateway.test:4318", ["endpoint"]),
+                ("", "https://ingest.test", []),
+                ("https://xn--bcher-kva.test", "https://gateway.test/collect", []),
+                ("https://xn--fa-hia.test", "https://faß.test/collect", []),
+                ("https://vision.test", "https://gate\u200dway.test", ["endpoint"]),
+                ("http://[::1]:8080", "http://127.0.0.1:4318", []),
+            ):
+                with self.subTest(base=base, endpoint=endpoint), self.settings(
+                    AIVISION_PUBLIC_BASE_URL=base, AIVISION_OTLP_INGEST_ENDPOINT=endpoint
+                ):
+                    for entries in (browser.get(space_catalog, secure=True).data["data"]["agent_types"],
+                                    browser.get("/api/v1/agent-types", secure=True).data["data"]):
+                        item = next(row for row in entries if row["agent_product"] == "MiniMaxCode")
+                        capability = item["config_guide"]["minimax_desktop"]["authorization"]
+                        self.assertEqual(capability, {"available": not fields, "invalid_fields": fields})
+                        self.assertEqual(item["display_scope"], "ALL")
+
+            # A native-only deployment offers a Desktop ZIP, but no Windows
+            # source-compatible connect script, even for a saved source guide.
+            with patch("apps.core.services.plugin_artifacts.native_onboarding_enabled", return_value=True):
+                entries = browser.get(space_catalog).data["data"]["agent_types"]
+                live = next(row["config_guide"] for row in entries if row["agent_product"] == "MiniMaxCode")
+                self.assertFalse(live["windows_cli_install"])
+                self.assertIn("minimax_desktop", live)
+
+            (plugin / version / zip_name).unlink()
+            for entries in (browser.get(space_catalog).data["data"]["agent_types"],
+                            browser.get("/api/v1/agent-types").data["data"]):
+                item = next(row for row in entries if row["agent_product"] == "MiniMaxCode")
+                self.assertEqual(item["display_scope"], "ALL")
+                self.assertNotIn("minimax_desktop", item["config_guide"])
+                self.assertTrue(item["config_guide"]["windows_cli_install"])
+            darwin_only = {**manifest["downloads"][0], "platform": "darwin", "arch": "arm64"}
+            manifest_path.write_text(json.dumps({**manifest, "downloads": [darwin_only]}))
+            entries = browser.get(space_catalog).data["data"]["agent_types"]
+            live = next(row["config_guide"] for row in entries if row["agent_product"] == "MiniMaxCode")
+            self.assertFalse(live["windows_cli_install"])
+            manifest_path.write_text(json.dumps(manifest))
+            artifact.unlink()
+            withdrawn = browser.get(space_catalog).data["data"]
+            self.assertEqual(market_scope(withdrawn["agent_types"]), "HIDDEN")
+            self.assertEqual(market_scope_v1(), "HIDDEN")
+            self.assertTrue(
+                any(row["uuid"] == agent and row["status"] == 1 for row in withdrawn["agents"])
+            )
+            blocked = browser.post(prefix + "/create", registration, format="json")
+            self.assertEqual(blocked.data["code"], 1006)
+            self.assertEqual(browser.post(grant_path, {}, format="json").status_code, 404)
+            refreshed = APIClient().post(
+                "/openapi/v1/ingest-tokens", {"agent_uuid": agent}, format="json", **auth
+            )
+            self.assertEqual(refreshed.data["code"], 0, refreshed.data)
+            self.assertEqual(
+                get_trace_datasource(self.space, agent_product="MiniMaxCode").pk, route.pk
+            )
+
+            artifact.write_bytes(archive)
+            self.assertEqual(market_scope_v2(), "ALL")
 
     @override_settings(AIVISION_PUBLIC_BASE_URL="http://127.0.0.1:8001/")
     @patch.dict("os.environ", {"SIGNOZ_API_KEY": "test-placeholder"})

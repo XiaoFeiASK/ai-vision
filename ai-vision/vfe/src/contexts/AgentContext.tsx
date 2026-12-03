@@ -157,6 +157,31 @@ function findAgentByUuid(agents: Agent[], uuid: string): Agent | null {
   return agents.find((agent) => agent.uuid === uuid) ?? null
 }
 
+function isServiceIdentityAgent(
+  agent: Agent,
+  agentTypes: AgentType[]
+): boolean {
+  const capabilities =
+    agent.capabilities ??
+    agentTypes.find(
+      (agentType) =>
+        agentType.agent_product === agent.agent_product ||
+        agentType.agent_name === agent.agent_name
+    )?.capabilities
+  return capabilities?.service_identity === true
+}
+
+function findDefaultAgent(
+  agents: Agent[],
+  agentTypes: AgentType[]
+): Agent | null {
+  return (
+    agents.find((agent) => !isServiceIdentityAgent(agent, agentTypes)) ??
+    agents[0] ??
+    null
+  )
+}
+
 export function AgentProvider({ children }: { children: ReactNode }) {
   const { t } = useTranslation()
   const { currentSpace } = useSpace()
@@ -310,7 +335,7 @@ export function AgentProvider({ children }: { children: ReactNode }) {
             if (rememberedProduct) {
               clearWorkspaceAgent(spaceId)
             }
-            const first = items[0] ?? null
+            const first = findDefaultAgent(items, typesData)
             if (first) {
               setCurrentAgent(first)
               localStorage.setItem(AGENT_STORAGE_KEY, getAgentValue(first))
@@ -353,7 +378,7 @@ export function AgentProvider({ children }: { children: ReactNode }) {
         const match = savedProduct
           ? items.find((agent) => getAgentValue(agent) === savedProduct)
           : null
-        const chosen = match ?? items[0] ?? null
+        const chosen = match ?? findDefaultAgent(items, typesData)
 
         if (chosen) {
           setCurrentAgent(chosen)

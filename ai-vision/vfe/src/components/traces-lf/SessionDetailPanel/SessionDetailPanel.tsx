@@ -771,10 +771,11 @@ function SessionTurnCard({
   const tokens = getTraceTokens(trace)
 
   const inputPreview = useMemo(() => {
+    if (desensitized) return ""
     const text = extractContent(trace.input, "input").trim()
     if (!text || text === "{}") return ""
     return text.replace(/\s+/g, " ").slice(0, 300)
-  }, [trace.input])
+  }, [desensitized, trace.input])
 
   const handleViewTrace = (event: React.MouseEvent) => {
     event.stopPropagation()

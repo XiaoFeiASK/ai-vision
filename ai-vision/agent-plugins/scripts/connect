@@ -7,6 +7,7 @@ Python 3.11+ is required. Use --config-dir for an isolated or custom host config
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager, nullcontext
 import getpass
 import hashlib
 import importlib.util
@@ -18,6 +19,7 @@ import platform
 import re
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
@@ -31,6 +33,11 @@ from uuid import UUID
 DEFAULT_BASE_URL = "__AIVISION_BASE_URL__"
 DEFAULT_AGENT = "__AIVISION_AGENT__"
 NATIVE_BUILD = "__compiled__" in globals()
+MINIMAX_CODE_HOST_VERSION = '0.7.2'
+MINIMAX_NATIVE_ID = 'aivision-minimax'
+MINIMAX_SPACE_KEY_GUIDANCE = ('This SpaceKey supports managed launcher runs only. For native collection, '
+                              'rerun the installation command from Agent Market > MiniMax Code > Terminal for this profile.')
+INSTALLABLE_AGENTS = ('claude-code', 'codex', 'kimi', 'opencode', 'openclaw', 'pi', 'dsh', 'minimax-code')
 
 ALIASES = {"cc": "claude-code", "claude": "claude-code", "cdx": "codex", "km": "kimi", "kimi-cli": "kimi", "ocd": "opencode", "ocw": "openclaw", "ds": "dsh", "deepseek": "dsh"}
 
@@ -165,8 +172,11 @@ def install_authorization(args, base, managed):
     return token, {'space_key': key}
 
 
-def save_installation_authorization(path, data):
+def save_installation_authorization(path, data, atomic_writer=None):
     """Keep redeemed credentials recoverable if a later installation step fails."""
+    if atomic_writer is not None:
+        atomic_writer(path, json.dumps(data).encode(), 0o600)
+        return
     path.parent.mkdir(parents=True, exist_ok=True)
     descriptor, temporary = tempfile.mkstemp(dir=path.parent)
     try:
@@ -175,6 +185,199 @@ def save_installation_authorization(path, data):
         os.replace(temporary, path)
     finally:
         Path(temporary).unlink(missing_ok=True)
+
+
+class WindowsMiniMaxCredentials:
+    """Protect MiniMax installation state before storing any credential bytes."""
+
+    def __init__(self, managed):
+        import ctypes
+        from ctypes import wintypes as win
+
+        self.managed = managed
+        self.ctypes = ctypes
+        kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+        security = ctypes.WinDLL('advapi32', use_last_error=True)
+        pointer = ctypes.c_void_p
+        ptr = ctypes.POINTER
+
+        def api(dll, name, result, *args):
+            function = getattr(dll, name)
+            function.restype = result
+            function.argtypes = args
+            return function
+
+        class SecurityAttributes(ctypes.Structure):
+            _fields_ = [('length', win.DWORD), ('descriptor', pointer), ('inherit_handle', win.BOOL)]
+
+        class FileInformation(ctypes.Structure):
+            _fields_ = [('attributes', win.DWORD), ('created', win.FILETIME), ('accessed', win.FILETIME),
+                        ('written', win.FILETIME), ('volume', win.DWORD), ('size_high', win.DWORD),
+                        ('size_low', win.DWORD), ('links', win.DWORD), ('index_high', win.DWORD), ('index_low', win.DWORD)]
+
+        self.attributes = SecurityAttributes
+        self.file_information = FileInformation
+        self.volume_path = api(kernel, 'GetVolumePathNameW', win.BOOL, win.LPCWSTR, win.LPWSTR, win.DWORD)
+        self.volume_info = api(kernel, 'GetVolumeInformationW', win.BOOL, win.LPCWSTR, win.LPWSTR, win.DWORD,
+                               win.PDWORD, win.PDWORD, win.PDWORD, win.LPWSTR, win.DWORD)
+        self.create_directory = api(kernel, 'CreateDirectoryW', win.BOOL, win.LPCWSTR, ptr(SecurityAttributes))
+        self.open_file = api(kernel, 'CreateFileW', win.HANDLE, win.LPCWSTR, win.DWORD, win.DWORD, pointer,
+                             win.DWORD, win.DWORD, win.HANDLE)
+        self.get_attributes = api(kernel, 'GetFileAttributesW', win.DWORD, win.LPCWSTR)
+        self.get_file_info = api(kernel, 'GetFileInformationByHandle', win.BOOL, win.HANDLE, ptr(FileInformation))
+        self.close = api(kernel, 'CloseHandle', win.BOOL, win.HANDLE)
+        self.free = api(kernel, 'LocalFree', win.HLOCAL, win.HLOCAL)
+        # The process token pseudo-handle (GetCurrentProcessToken) is query-only and needs no CloseHandle.
+        token = win.HANDLE(-4)
+        token_info = api(security, 'GetTokenInformation', win.BOOL, win.HANDLE, win.DWORD,
+                         pointer, win.DWORD, win.PDWORD)
+        convert_sid = api(security, 'ConvertSidToStringSidW', win.BOOL, pointer, ptr(win.LPWSTR))
+        self.make_descriptor = api(security, 'ConvertStringSecurityDescriptorToSecurityDescriptorW', win.BOOL,
+                                   win.LPCWSTR, win.DWORD, ptr(pointer), win.PDWORD)
+        self.get_dacl = api(security, 'GetSecurityDescriptorDacl', win.BOOL,
+                            pointer, ptr(win.BOOL), ptr(pointer), ptr(win.BOOL))
+        self.get_owner = api(security, 'GetSecurityDescriptorOwner', win.BOOL, pointer, ptr(pointer), ptr(win.BOOL))
+        self.set_security = api(security, 'SetSecurityInfo', win.DWORD, win.HANDLE, win.DWORD, win.DWORD,
+                                pointer, pointer, pointer, pointer)
+
+        class TokenUser(ctypes.Structure):
+            _fields_ = [('sid', pointer), ('attributes', win.DWORD)]
+
+        required = win.DWORD()
+        token_info(token, 1, None, 0, ctypes.byref(required))  # TokenUser
+        data = ctypes.create_string_buffer(required.value)
+        sid = win.LPWSTR()
+        if (not required.value or not token_info(token, 1, data, required, ctypes.byref(required))
+                or not convert_sid(TokenUser.from_buffer(data).sid, ctypes.byref(sid))):
+            raise ctypes.WinError(ctypes.get_last_error())
+        try:
+            self.user_sid = sid.value
+        finally:
+            self.free(ctypes.cast(sid, pointer))
+
+    @contextmanager
+    def descriptor(self, directory):
+        ctypes = self.ctypes
+        flags = 'OICI' if directory else ''
+        sddl = f'O:{self.user_sid}D:P(A;{flags};FA;;;{self.user_sid})'
+        descriptor = ctypes.c_void_p()
+        if not self.make_descriptor(sddl, 1, ctypes.byref(descriptor), None):
+            raise ctypes.WinError(ctypes.get_last_error())
+        try:
+            yield descriptor
+        finally:
+            self.free(descriptor)
+
+    def require_ntfs(self):
+        ctypes = self.ctypes
+        from ctypes import wintypes as win
+
+        volume = ctypes.create_unicode_buffer(1024)
+        filesystem = ctypes.create_unicode_buffer(32)
+        flags = win.DWORD()
+        if (not self.volume_path(str(self.managed.parent), volume, len(volume))
+                or not self.volume_info(volume, None, 0, None, None, ctypes.byref(flags), filesystem, len(filesystem))
+                or filesystem.value != 'NTFS' or not flags.value & 0x00000008):  # FILE_PERSISTENT_ACLS
+            raise OSError('NTFS with persistent ACLs is required')
+
+    def protect(self, path, *, directory=False):
+        ctypes = self.ctypes
+        from ctypes import wintypes as win
+
+        with self.descriptor(directory) as descriptor:
+            if directory:
+                attributes = self.attributes(ctypes.sizeof(self.attributes), descriptor, False)
+                if self.create_directory(str(path), ctypes.byref(attributes)):
+                    return
+                error = ctypes.get_last_error()
+                if error != 183:  # ERROR_ALREADY_EXISTS
+                    raise ctypes.WinError(error)
+            self.validate(path, directory=directory)
+            # MAXIMUM_ALLOWED prevents SetSecurityInfo from propagating the new ACL to existing children.
+            # For a file, only request security and attribute access alongside the open temporary write handle.
+            access = 0x02000000 if directory else 0x000E0080
+            # OPEN_REPARSE_POINT and BACKUP_SEMANTICS open the directory itself without following a final link.
+            handle = self.open_file(str(path), access, 7, None, 3, 0x02200000, None)
+            if handle == ctypes.c_void_p(-1).value:
+                raise ctypes.WinError(ctypes.get_last_error())
+            try:
+                information = self.file_information()
+                if not self.get_file_info(handle, ctypes.byref(information)):
+                    raise ctypes.WinError(ctypes.get_last_error())
+                check_minimax_windows_attributes(information.attributes, information.links, directory)
+                owner = ctypes.c_void_p()
+                dacl = ctypes.c_void_p()
+                present, defaulted = win.BOOL(), win.BOOL()
+                if (not self.get_owner(descriptor, ctypes.byref(owner), ctypes.byref(defaulted))
+                        or not self.get_dacl(descriptor, ctypes.byref(present), ctypes.byref(dacl), ctypes.byref(defaulted))
+                        or not owner or not present or not dacl):
+                    raise OSError('Could not build the current user ACL')
+                # SE_FILE_OBJECT with OWNER, DACL and PROTECTED_DACL security information.
+                error = self.set_security(handle, 1, 0x80000005, owner, None, dacl, None)
+                if error:
+                    raise ctypes.WinError(error)
+            finally:
+                self.close(handle)
+
+    def validate(self, path, *, directory=False):
+        attributes = self.get_attributes(str(path))
+        if attributes == 0xFFFFFFFF:  # INVALID_FILE_ATTRIBUTES
+            error = self.ctypes.get_last_error()
+            if error in (2, 3):  # ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND
+                return False
+            raise self.ctypes.WinError(error)
+        # GetFileAttributes returns the link's own flags. lstat supplies the hard-link count.
+        links = 1 if directory or attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT else path.lstat().st_nlink
+        check_minimax_windows_attributes(attributes, links, directory)
+        return True
+
+    def atomic_write(self, path, content, mode):
+        temporary = None
+        try:
+            if (not self.validate(self.managed.parent, directory=True)
+                    or not self.validate(self.managed, directory=True) or path.parent != self.managed):
+                raise OSError('Managed directory changed')
+            self.validate(path)
+            fd, name = tempfile.mkstemp(dir=self.managed)
+            temporary = Path(name)
+            with os.fdopen(fd, 'wb') as stream:
+                # Keep bytes out of the file until it has its own protected ACL.
+                self.protect(temporary)
+                stream.write(content)
+            os.replace(temporary, path)
+        except OSError:
+            raise ConnectError('MiniMax Code on Windows requires a private NTFS directory for credentials') from None
+        finally:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
+
+
+def check_minimax_windows_attributes(attributes, links, directory):
+    if attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+        raise OSError('Managed installation path is a reparse point')
+    if directory != bool(attributes & stat.FILE_ATTRIBUTE_DIRECTORY):
+        raise OSError('Managed installation path has the wrong type')
+    if not directory and (links != 1 or attributes & stat.FILE_ATTRIBUTE_READONLY):
+        raise OSError('Managed credential is not a regular writable file with one link')
+
+
+def prepare_minimax_windows_credentials(managed):
+    try:
+        security = WindowsMiniMaxCredentials(managed)
+        security.validate(managed.parent, directory=True)
+        managed.parent.mkdir(parents=True, exist_ok=True)
+        security.validate(managed.parent, directory=True)
+        security.validate(managed, directory=True)
+        names = ('ingest.json', 'ingest-token.json', 'pending-installation.json')
+        paths = [managed / name for name in (*names, *(name + '.aivision-backup' for name in names))]
+        existing = [path for path in paths if security.validate(path)]
+        security.require_ntfs()
+        security.protect(managed, directory=True)
+        for path in existing:
+            security.protect(path)
+        return security.atomic_write
+    except (OSError, AttributeError, ValueError):
+        raise ConnectError('MiniMax Code on Windows requires a private NTFS directory for credentials') from None
 
 
 def download(item, destination, base_url):
@@ -230,6 +433,9 @@ def host_directory(agent, host_version=None):
         else:
             key, default = 'KIMI_SHARE_DIR', home / '.kimi'
         return Path(os.environ.get(key) or str(default)).expanduser().resolve()
+    if agent == 'minimax-code':
+        directory = os.environ.get('MINIMAX_DATA_DIR') or os.environ.get('MAVIS_DATA_DIR')
+        return Path(directory or home / '.minimax').expanduser().resolve()
     defaults = {
         "codex": ("CODEX_HOME", home / ".codex"),
         "claude-code": ("CLAUDE_CONFIG_DIR", home / ".claude"),
@@ -247,24 +453,104 @@ def host_directory(agent, host_version=None):
 def native_env(agent, directory):
     env = os.environ.copy()
     key = {"codex": "CODEX_HOME", "claude-code": "CLAUDE_CONFIG_DIR", "kimi": "KIMI_SHARE_DIR",
-           "opencode": "OPENCODE_CONFIG_DIR", "openclaw": "OPENCLAW_STATE_DIR", "pi": "PI_CODING_AGENT_DIR", "dsh": "DSH_HOME"}[agent]
+           "opencode": "OPENCODE_CONFIG_DIR", "openclaw": "OPENCLAW_STATE_DIR", "pi": "PI_CODING_AGENT_DIR",
+           "dsh": "DSH_HOME", "minimax-code": "MINIMAX_DATA_DIR"}[agent]
     env[key] = str(directory)
     if agent == 'kimi':
         # Each host generation reads its own variable. Pin both to honor an
         # explicit --config-dir even if the invoking shell carries stale values.
         env['KIMI_CODE_HOME'] = str(directory)
+    if agent == 'minimax-code':
+        env['MAVIS_DATA_DIR'] = str(directory)
     return env
 
 
-def run(command, env):
+def run(command, env, *, timeout=120, text=True):
     try:
-        result = subprocess.run(command, env=env, capture_output=True, text=True, timeout=120)
+        result = subprocess.run(command, env=env, capture_output=True, text=text, timeout=timeout)
     except (OSError, subprocess.TimeoutExpired):
         raise ConnectError(f"Could not run {Path(command[0]).name}; check the host and its runtime") from None
     if result.returncode:
         # Host tools sometimes print full configuration on failure; don't echo it.
         raise ConnectError(f"{Path(command[0]).name} failed (exit {result.returncode}); configuration will be restored")
     return result.stdout
+
+
+def windows_program_on_path(name):
+    # Only use explicit PATH directories, never implicit Windows cwd lookup.
+    for part in os.get_exec_path():
+        directory = Path(part.strip('"'))
+        candidate = directory / name
+        if directory.is_absolute() and candidate.is_file():
+            return candidate
+    return None
+
+
+def minimax_windows_command(shim):
+    package_entry = ('node_modules', '@minimax-ai', 'code', 'cli.js')
+    native_launch = r'^"([^"\r\n]+)" "%~dp0node_modules\\@minimax-ai\\code\\cli\.js" %\*$'
+
+    def read_launcher(path):
+        with path.open(encoding='utf-8-sig') as stream:
+            return stream.read(4096)
+
+    try:
+        content = read_launcher(shim)
+        prefix = shim.parent
+        if ('set /p mcode_release=<"%~dp0current"' in content.lower()
+                and 'call "%~dp0releases\\%mcode_release%\\.mcode-launcher.cmd"' in content.lower()):
+            release = read_launcher(prefix / 'current').strip()
+            if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]*', release):
+                raise ConnectError('Invalid MiniMax Code Windows release pointer; reinstall the pinned CLI')
+            active = prefix / 'releases' / release
+            executable = re.search(native_launch, read_launcher(active / '.mcode-launcher.cmd'), re.I | re.M)
+            if not executable:
+                raise ConnectError('Unrecognized official MiniMax Code Windows launcher')
+            node = Path(executable.group(1).replace('%%', '%'))
+            entry = active.joinpath(*package_entry)
+        else:
+            # npm prefixes use either node_modules under the prefix or its
+            # sibling in a node_modules/.bin directory.
+            npm_entry = re.search(
+                r'"%dp0%[\\/](node_modules|\.\.)[\\/]@minimax-ai[\\/]code[\\/]cli\.js"',
+                content, re.I,
+            )
+            if not npm_entry:
+                raise ConnectError('Use the npm or official installer version of MiniMax Code on Windows')
+            entry = prefix.joinpath(npm_entry.group(1), *package_entry[1:])
+            node = prefix / 'node.exe'
+            if not node.is_file():
+                node = windows_program_on_path('node.exe')
+        if node is not None and node.is_absolute() and node.suffix.lower() == '.exe' and node.is_file() and entry.is_file():
+            return str(node.resolve()), str(entry.resolve())
+    except (OSError, UnicodeError):
+        pass
+    raise ConnectError('Cannot resolve a working MiniMax Code Windows entry point and Node runtime')
+
+
+def minimax_launcher_path(managed):
+    return managed / ('run.mjs' if platform.system() == 'Windows' else 'run')
+
+
+def require_minimax_hook_node(node, env):
+    if node:
+        try:
+            if run([node, '-p', "typeof require('node:sqlite').DatabaseSync"], env).strip() == 'function':
+                return
+        except ConnectError:
+            pass
+    raise ConnectError('MiniMax Code hooks require Node.js 22.13+ with node:sqlite enabled. '
+                       'Make that node available on PATH, then run the installation again.')
+
+
+def powershell_literal(value):
+    return "'" + str(value).replace("'", "''") + "'"
+
+
+def minimax_launcher_command(launcher):
+    if platform.system() == 'Windows':
+        return 'node.exe ' + powershell_literal(launcher)
+    return shlex.quote(str(launcher))
 
 
 def platform_download(downloads):
@@ -325,7 +611,7 @@ def unpack_package(archive, destination):
 MODE_ENV = {'codex': 'CDXHOOKS_COLLECTION_MODE', 'claude-code': 'CCHOOKS_COLLECTION_MODE',
             'kimi': 'KIMI_COLLECTION_MODE', 'opencode': 'OBSERV_OPENCODE_COLLECTION_MODE',
             'openclaw': 'OBSERV_OPENCLAW_COLLECTION_MODE', 'pi': 'OBSERV_PI_COLLECTION_MODE',
-            'dsh': 'DSH_OBSERV_COLLECTION_MODE'}
+            'dsh': 'DSH_OBSERV_COLLECTION_MODE', 'minimax-code': 'MINIMAX_CODE_COLLECTION_MODE'}
 
 
 def parse_collection_mode(value):
@@ -344,8 +630,9 @@ def saved_collection_mode(agent, root, args):
     if agent == 'openclaw':
         path = Path(os.environ.get('OPENCLAW_CONFIG_PATH', str(root / 'openclaw.json'))).expanduser() if not args.config_dir else root / 'openclaw.json'
         key = 'collectionMode'
+    default = 'privacy' if agent == 'minimax-code' else 'full'
     if not path.exists():
-        return 'full', 'default'
+        return default, 'default'
     try:
         doc = read_json(path)
         if agent == 'openclaw':
@@ -354,7 +641,7 @@ def saved_collection_mode(agent, root, args):
             return parse_collection_mode(doc[key]), 'native_config' if key == 'collectionMode' else 'managed_config'
     except (OSError, ValueError, TypeError, AttributeError):
         raise ConnectError('Cannot read existing collection mode; fix the local configuration before installing') from None
-    return 'full', 'default'
+    return default, 'default'
 
 
 def collection_mode_environment(agent):
@@ -438,6 +725,93 @@ def native_bundle_root():
     # may name the distribution's parent when folder and binary share a name.
     # Never derive the bundle from cwd or an installed client Python.
     return Path(sys.argv[0]).resolve().parent
+
+
+def minimax_package_files(directory):
+    if directory.is_symlink() or getattr(directory.lstat(), 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+        raise ConnectError('MiniMax plugin directories must not be links')
+    files = {}
+    for path in directory.rglob('*'):
+        if path.is_symlink() or getattr(path.lstat(), 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            raise ConnectError('MiniMax plugin files must not be links')
+        if path.is_file():
+            files[path.relative_to(directory).as_posix()] = hashlib.sha256(path.read_bytes()).hexdigest()
+    return files
+
+
+def minimax_host_plugin(command, root, *, timeout=120):
+    # Parse the host's UTF-8 JSON bytes independently of the Windows console code page.
+    raw = run([*command, 'plugin', 'list', '--marketplace', 'local', '--json'],
+              native_env('minimax-code', root), timeout=timeout, text=False)
+    try:
+        entries = json.loads(raw)['installed']
+        if not isinstance(entries, list):
+            raise ValueError
+        for item in entries:
+            if item['pluginId'] == f'{MINIMAX_NATIVE_ID}@local' and item.get('installed') is True:
+                return item
+    except (TypeError, KeyError, ValueError):
+        raise ConnectError('Could not read the MiniMax Code local plugin list') from None
+    return None
+
+
+def minimax_hook_status(root):
+    try:
+        # Even "plugin list" initializes MiniMax's profile. Imported packages may
+        # predate both the host database and the aiv installer receipt.
+        if not (root / 'v2/sqlite/runtime-state.sqlite').is_file():
+            return 'unverified' if any((root / 'plugins').glob('*/.minimax-plugin/plugin.json')) else 'not_installed'
+        if platform.system() == 'Windows':
+            shim = windows_program_on_path('mcode.cmd')
+            command = minimax_windows_command(shim) if shim else None
+        else:
+            host = shutil.which('mcode')
+            command = [host] if host else None
+        if command:
+            item = minimax_host_plugin(command, root, timeout=10)
+            if item is None:
+                return 'not_installed'
+            if isinstance(item.get('enabled'), bool):
+                return 'enabled' if item['enabled'] else 'disabled'
+    except (ConnectError, OSError, ValueError):
+        pass
+    return 'unverified'
+
+
+@contextmanager
+def install_minimax_package(root, source, managed):
+    """Swap the local host plugin together with the credential transaction."""
+    destination = root / 'plugins' / MINIMAX_NATIVE_ID
+    for path in (destination.parent, destination):
+        if path.is_symlink() or (path.exists() and (
+                not path.is_dir() or getattr(path.lstat(), 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)):
+            raise ConnectError('MiniMax native plugin location must be a regular directory')
+    if read_json(source / '.minimax-plugin/plugin.json').get('name') != MINIMAX_NATIVE_ID:
+        raise ConnectError('Unexpected MiniMax native plugin ID')
+    files = minimax_package_files(source)
+    if destination.exists():
+        existing = minimax_package_files(destination)
+        if existing == files:
+            yield files
+            return
+        receipt = managed / 'installation.json'
+        if not receipt.is_file() or existing != read_json(receipt).get('native_plugin_files'):
+            raise ConnectError('Existing MiniMax native plugin differs from the managed installation; move it before installing')
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix='.minimax-install-', dir=managed) as work:
+        staged, previous = Path(work) / 'staged', Path(work) / 'previous'
+        shutil.copytree(source, staged)
+        if destination.exists():
+            os.replace(destination, previous)
+        try:
+            os.replace(staged, destination)
+            yield files
+        except BaseException:
+            if not staged.exists():
+                os.replace(destination, staged)
+            if previous.exists():
+                os.replace(previous, destination)
+            raise
 
 
 def register_native(args, plugin, root, installed, managed, support, token, tx, config, runtime=None):
@@ -526,6 +900,31 @@ def register_native(args, plugin, root, installed, managed, support, token, tx, 
             run([plugin["host"], "plugin", "--profile", profile, "add", str(installed)], env)
             run(["node", str(support / "register-dsh.mjs"), "--profile", profile,
                  "--config-src", str(settings), "--config-file", str(settings), "--state-dir", str(root)], env)
+    elif agent == 'minimax-code':
+        launcher = minimax_launcher_path(managed)
+        command = [plugin['node'], str(installed / 'dist/index.js'),
+                   '--ingest-config', str(ingest), '--mcode', plugin['host']]
+        if platform.system() == 'Windows':
+            command += ['--mcode-entry', plugin['host_entry'], '--profile-dir', str(root), '--']
+            # Import the collector into this Node process so it receives console
+            # events itself, forwards the original argv, and owns the exit code.
+            content = ("import { pathToFileURL } from 'node:url';\n"
+                       f"process.argv.splice(1, 1, ...{json.dumps(command[1:])});\n"
+                       "await import(pathToFileURL(process.argv[1]).href);\n")
+            # Older installations advertised the .ps1 entry point.
+            invocation = ' '.join(map(powershell_literal, [plugin['node'], launcher]))
+            legacy = f'& {invocation} @args\r\nexit $LASTEXITCODE\r\n'
+            scripts = {launcher: content.encode('utf-8'), managed / 'run.ps1': legacy.encode('utf-8-sig')}
+        else:
+            command += ['--']
+            profile = shlex.quote(str(root))
+            content = f'#!/bin/sh\nexport MINIMAX_DATA_DIR={profile} MAVIS_DATA_DIR={profile}\nexec {shlex.join(command)} "$@"\n'
+            scripts = {launcher: content.encode('utf-8')}
+        for path, script in scripts.items():
+            if path.is_symlink():
+                raise ConnectError('Remove the symbolic link at the managed MiniMax Code launcher before installing')
+            tx.watch(path)
+            config.atomic_write(path, script, mode=0o700)
 
 
 def preflight(args):
@@ -550,16 +949,40 @@ def preflight(args):
     if mode not in supported or (override and override['mode'] not in supported):
         raise ConnectError('This plugin artifact does not support the requested collection mode; update the deployment image and plugin artifacts')
     args.collection_mode, args.collection_mode_source = mode, source
-    host = shutil.which(plugin['host'])
+    minimax_windows = agent == 'minimax-code' and platform.system() == 'Windows'
+    host = windows_program_on_path('mcode.cmd') if minimax_windows else shutil.which(plugin['host'])
     if not host:
         raise ConnectError(f"Install and configure {plugin['name']} first ({plugin['host']} not found)")
     # Run exactly the executable we checked; PATH lookup may otherwise fall
     # through an invalid launcher to a different installed host version.
     plugin = {**plugin, 'host': host}
-    if not plugin.get('binary') and not shutil.which('node'):
-        raise ConnectError("Node.js is required by this plugin")
+    if minimax_windows:
+        host_node, host_entry = minimax_windows_command(host)
+        plugin = {**plugin, 'host': host_node, 'host_entry': host_entry}
+        # The host may bundle its own Node.js. Its hook manifest invokes node from PATH.
+        node = windows_program_on_path('node.exe')
+    else:
+        node = shutil.which('node') if not plugin.get('binary') else None
     if agent == 'dsh' and any(not re.fullmatch(r'[a-zA-Z0-9_-]+', p) for p in args.profiles.split(',')):
         raise ConnectError('Invalid dsh profile name')
+    if agent == 'minimax-code':
+        system = platform.system()
+        if minimax_windows and (NATIVE_BUILD or platform.machine().lower() not in {'amd64', 'x86_64'}):
+            raise ConnectError('MiniMax Code on Windows requires the x64 source installer')
+        if system not in {'Darwin', 'Linux', 'Windows'} or (system == 'Linux' and (
+                platform.libc_ver()[0] == 'musl' or list(Path('/lib').glob('ld-musl-*.so.1')))):
+            raise ConnectError('MiniMax Code Beta requires macOS, glibc Linux, or Windows x64')
+        command = [plugin['host']]
+        if minimax_windows:
+            command.append(plugin['host_entry'])
+        env = native_env(agent, root)
+        require_minimax_hook_node(node, env)
+        version = run([*command, '--version'], env).strip()
+        if version != MINIMAX_CODE_HOST_VERSION:
+            raise ConnectError(f'MiniMax Code Beta requires mcode {MINIMAX_CODE_HOST_VERSION}')
+        plugin = {**plugin, 'host': os.path.abspath(plugin['host']), 'node': os.path.abspath(node), 'host_version': version}
+    elif not plugin.get('binary') and not node:
+        raise ConnectError("Node.js is required by this plugin")
     return agent, base, catalog, entry, plugin, root, item
 
 
@@ -581,10 +1004,13 @@ def install(args):
             print(f"Would install {plugin['name']} {entry['version']} to {root}; collection mode: {args.collection_mode} ({args.collection_mode_source}); no credentials exchanged or files modified")
         return
     env = native_env(agent, root)
-    version = [plugin['host_version']] if agent == 'kimi' else run([plugin['host'], '--version'], env).strip().splitlines()
+    version = ([plugin['host_version']] if agent in ('kimi', 'minimax-code')
+               else run([plugin['host'], '--version'], env).strip().splitlines())
     if not version:
         raise ConnectError("Host version check failed")
     managed = root / 'aivision' / agent
+    windows_acl = agent == 'minimax-code' and platform.system() == 'Windows'
+    atomic_writer = prepare_minimax_windows_credentials(managed) if windows_acl else None
     token, authorization = install_authorization(args, base, managed)
     key = authorization.get('agent_credential') or authorization['space_key']
     if args.space_id and token['space_id'] != args.space_id:
@@ -595,21 +1021,27 @@ def install(args):
     if token.get("agent_product") != plugin["product"]:
         raise ConnectError("Agent UUID belongs to a different Agent product")
     token['product'] = token["agent_product"]
-    managed.mkdir(parents=True, exist_ok=True)
+    if not windows_acl:
+        managed.mkdir(parents=True, exist_ok=True)
     ingest_config = {'base_url':base, **authorization, 'space_id':token['space_id'],
                      'agent_uuid':token['agent_uuid'], 'endpoint':token['endpoint'], 'agent':agent,
                      'product':token['agent_product'], 'config_dir':str(root), 'collection_mode': args.collection_mode}
     if authorization.get('agent_credential'):
-        save_installation_authorization(managed / 'pending-installation.json', ingest_config)
+        save_installation_authorization(managed / 'pending-installation.json', ingest_config, atomic_writer)
     version_root = managed / 'versions' / (entry['version'] + '-' + item['sha256'][:12])
     version_dir = version_root / plugin.get('package', 'hooks')
     created = not version_dir.exists()
     native_runtime = None
     native_runtime_created = False
+    confirmed = False
     try:
         with tempfile.TemporaryDirectory(prefix='aivision-install-') as temp:
             support = Path(temp)
-            required = ([] if NATIVE_BUILD else ['native_config.py']) + (([] if NATIVE_BUILD else ['hook_runtime.py']) if plugin.get('binary') else {'opencode':['register-opencode.mjs'], 'pi':['configure-pi.mjs'], 'dsh':['register-dsh.mjs'], 'openclaw':[]}[agent])
+            required = [] if NATIVE_BUILD else ['native_config.py']
+            if plugin.get('binary') and not NATIVE_BUILD:
+                required.append('hook_runtime.py')
+            required += {'opencode': ['register-opencode.mjs'], 'pi': ['configure-pi.mjs'],
+                         'dsh': ['register-dsh.mjs']}.get(agent, [])
             for name in required:
                 info = next((s for s in catalog['support_files'] if s['name'] == name), None)
                 if info is None:
@@ -622,7 +1054,8 @@ def install(args):
                 config = importlib.util.module_from_spec(spec)
                 spec.loader.exec_module(config)
             artifact = download(item, support / 'artifact', base)
-            if created:
+            managed_package_files = None
+            if created or agent == 'minimax-code':
                 version_dir.parent.mkdir(parents=True, exist_ok=True)
                 with tempfile.TemporaryDirectory(dir=version_dir.parent) as staged:
                     staged = Path(staged)
@@ -633,7 +1066,15 @@ def install(args):
                         os.chmod(extracted / item['target_filename'], 0o755)
                     else:
                         extracted = unpack_package(artifact, staged)
-                    os.replace(extracted, version_dir)
+                    if agent == 'minimax-code':
+                        # Take the baseline from the checksum-verified download,
+                        # including when an existing version directory is reused.
+                        managed_package_files = minimax_package_files(extracted)
+                        if not created and minimax_package_files(version_dir) != managed_package_files:
+                            raise ConnectError(f'Existing MiniMax Code package differs from the verified download; '
+                                               f'move {version_dir} aside and run connect again')
+                    if created:
+                        os.replace(extracted, version_dir)
             installed = version_dir / item['target_filename'] if plugin.get('binary') else version_dir
             if plugin.get('binary'):
                 if hashlib.sha256(installed.read_bytes()).hexdigest() != item['sha256']:
@@ -641,7 +1082,18 @@ def install(args):
                 check_binary_runtime(installed)
                 if NATIVE_BUILD:
                     native_runtime, native_runtime_created = persist_native_runtime(native_bundle_root(), managed)
-            with config.ConfigTransaction() as tx:
+            transaction = config.ConfigTransaction(atomic_writer=atomic_writer) if windows_acl else config.ConfigTransaction()
+            native_package = installed / MINIMAX_NATIVE_ID
+            native_install = nullcontext(None)
+            if agent == 'minimax-code' and (native_package.exists() or entry.get('desktop_download')):
+                native_install = install_minimax_package(root, native_package, managed)
+            with transaction as tx, native_install as native_files:
+                if native_files:
+                    command = [plugin['host']]
+                    if plugin.get('host_entry'):
+                        command.append(plugin['host_entry'])
+                    if minimax_host_plugin(command, root) is None:
+                        raise ConnectError('MiniMax Code did not discover the native Ant AI Vision plugin in this profile')
                 tx.json(managed / 'ingest.json', ingest_config, private=True)
                 token['valid_until'] = time.time() + token['expires_in']
                 tx.json(managed / 'ingest-token.json', token, private=True)
@@ -659,9 +1111,17 @@ def install(args):
                             path = root / 'profiles' / profile / name
                             if path.is_file():
                                 registration_files[str(path)] = hashlib.sha256(path.read_bytes()).hexdigest()
+                elif agent == 'minimax-code':
+                    launchers = [minimax_launcher_path(managed)]
+                    if platform.system() == 'Windows':
+                        launchers.append(managed / 'run.ps1')
+                    for launcher in launchers:
+                        registration_files[str(launcher)] = hashlib.sha256(launcher.read_bytes()).hexdigest()
                 tx.json(managed / 'installation.json', {'agent':agent, 'version':entry['version'], 'sha256':item['sha256'],
                         'host_version': version[0], 'installed_path': str(installed), 'profiles': getattr(args, 'profiles', 'tui,web'),
                         'registration_files': registration_files,
+                        **({'managed_package_files': managed_package_files} if managed_package_files is not None else {}),
+                        **({'native_plugin_files': native_files} if native_files else {}),
                         **({'runtime_format': 'native-tar-v1', 'runtime_path': str(native_runtime), 'runtime_sha256': native_runtime.parent.name} if native_runtime else {})})
                 # A mint/refresh only authorizes ingestion. Confirm installation
                 # after native registration, inside the local rollback boundary.
@@ -673,21 +1133,39 @@ def install(args):
                         or confirmation.get('space_id') != token['space_id']
                         or confirmation.get('status') != 1):
                     raise ConnectError("Installation confirmation failed; original configuration was restored")
-    except BaseException:
-        if native_runtime_created and native_runtime is not None:
-            shutil.rmtree(native_runtime.parent, ignore_errors=True)
-        if created and version_root.exists():
-            shutil.rmtree(version_root)
-        raise
+                confirmed = True
+    except BaseException as error:
+        if not confirmed:
+            if native_runtime_created and native_runtime is not None:
+                shutil.rmtree(native_runtime.parent, ignore_errors=True)
+            if created and version_root.exists():
+                shutil.rmtree(version_root)
+            raise
+        if not isinstance(error, (OSError, ConnectError)):
+            raise
+        print('AI Vision installation was confirmed, but post-installation cleanup or backup failed.', file=sys.stderr)
     (managed / 'pending-installation.json').unlink(missing_ok=True)
     print(f"{plugin['name']} telemetry plugin installed. Config directory: {root}")
-    print(f'Saved collection mode: {args.collection_mode}. Restart the host and start a new session to apply it; existing sessions and historical data are unchanged.')
+    if agent == 'minimax-code':
+        print(f'Saved collection mode: {args.collection_mode}.')
+        if not authorization.get('agent_credential'):
+            print(MINIMAX_SPACE_KEY_GUIDANCE)
+        elif (root / 'plugins' / MINIMAX_NATIVE_ID / '.minimax-plugin/plugin.json').is_file():
+            print('Native collection is authorized by the scoped Agent Market grant.')
+            print(f'Open /plugins, refresh local plugins and enable {MINIMAX_NATIVE_ID} for ordinary terminal sessions.')
+            print('Local MiniMax sessions using this profile share the binding and collection mode.')
+        launcher = minimax_launcher_path(managed)
+        command = minimax_launcher_command(launcher)
+        print(f'Run a monitored mcode exec task with: {command} "Your prompt"')
+    else:
+        print(f'Saved collection mode: {args.collection_mode}. Restart the host and start a new session to apply it; existing sessions and historical data are unchanged.')
     override = collection_mode_environment(agent)
     if override:
         print(f"Current process environment override: {override['mode']} ({override['source']}); the host may have a different environment.")
     if agent == 'codex':
         print('Restart Codex and use /hooks to review and trust the new AI Vision hooks; untrusted hooks will not run.')
-    print(f'Restart the Agent and run a real task, then use aiv agent status {agent} or aiv query trace list to check reported data.')
+    next_step = 'After running a task, use' if agent == 'minimax-code' else 'Restart the Agent and run a real task, then use'
+    print(f'{next_step} aiv agent status {agent} or aiv query trace list to check reported data.')
     print('Enabling or installing the plugin does not confirm that telemetry has been received.')
 
 
@@ -793,18 +1271,42 @@ def native_registered(agent, root, installed, managed, args, installation):
             if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
                 return None
         return True
+    if agent == 'minimax-code':
+        launcher = minimax_launcher_path(managed)
+        registered = installation.get('registration_files', {})
+        legacy = managed / 'run.ps1'
+        launchers = [launcher]
+        if platform.system() == 'Windows' and str(legacy) in registered:
+            # Receipts created before the Node entry point contain only run.ps1.
+            launchers = [launcher, legacy] if str(launcher) in registered else [legacy]
+        for path in launchers:
+            if (path.is_symlink() or not path.is_file()
+                    or (platform.system() != 'Windows' and not os.access(path, os.X_OK))):
+                return False
+            if hashlib.sha256(path.read_bytes()).hexdigest() != registered.get(str(path)):
+                return None
+        if 'native_plugin_files' in installation:
+            native_path = root / 'plugins' / MINIMAX_NATIVE_ID
+            if native_path.is_symlink() or not native_path.is_dir():
+                return False
+            if minimax_package_files(native_path) != installation['native_plugin_files']:
+                return None
+        return True
     return False
 
 
 def installation_status(args):
     agent = ALIASES.get(args.agent, args.agent)
-    if agent not in ('codex', 'claude-code', 'kimi', 'opencode', 'openclaw', 'pi', 'dsh'):
+    if agent not in INSTALLABLE_AGENTS:
         raise ConnectError('Unknown Agent; use --list-agents')
     root = Path(args.config_dir).expanduser().resolve() if args.config_dir else host_directory(agent)
     managed = root / 'aivision' / agent
     result = {'agent': agent, 'config_dir': str(root), 'installed': False, 'registration': 'missing',
               'credential': 'missing', 'issues': [], 'collection_mode': 'unknown',
               'collection_mode_source': 'unknown', 'collection_mode_environment': None}
+    if agent == 'minimax-code':
+        result['native_hook_status'] = minimax_hook_status(root)
+        result['native_collection_authorization'] = 'unverified'
     try:
         result['collection_mode'], result['collection_mode_source'] = saved_collection_mode(agent, root, args)
         result['collection_mode_environment'] = collection_mode_environment(agent)
@@ -820,6 +1322,8 @@ def installation_status(args):
                 artifact_ok = hashlib.sha256(installed.read_bytes()).hexdigest() == installation['sha256']
         else:
             artifact_ok = (installed / 'package.json').is_file() and (installed / 'dist/index.js').is_file()
+            if agent == 'minimax-code' and artifact_ok and 'managed_package_files' in installation:
+                artifact_ok = minimax_package_files(installed) == installation['managed_package_files']
         result['installed'] = artifact_ok and installation.get('agent') == agent
         if not result['installed']:
             result['issues'].append('Installed plugin artifact is missing or damaged')
@@ -841,6 +1345,12 @@ def installation_status(args):
                 registration_record = None
         registration = (native_registered(agent, root, installed, managed, args, registration_record)
                         if registration_record is not None else None)
+        if agent == 'minimax-code' and registration is True:
+            if not artifact_ok:
+                registration = None
+            elif 'managed_package_files' not in installation:
+                registration = None
+                result['issues'].append('This installation predates managed package checksums; run connect again to verify its files')
         result['registration'] = 'verified' if registration else 'missing' if registration is False else 'unverified'
         if agent == 'openclaw' and registration is False:
             path = Path(os.environ.get('OPENCLAW_CONFIG_PATH', str(root / 'openclaw.json'))).expanduser() if not args.config_dir else root / 'openclaw.json'
@@ -849,11 +1359,14 @@ def installation_status(args):
             if entry.get('hooks', {}).get('allowConversationAccess') is not True:
                 result['issues'].append(f'OpenClaw requires plugins.entries.{identifier}.hooks.allowConversationAccess=true; '
                                         'run connect again, or grant the permission first if explicitly denied')
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, ConnectError):
         result['issues'].append('Installation record, artifact or native configuration is missing or invalid')
         result['registration'] = 'unverified'
     try:
         saved = read_json(managed / 'ingest.json')
+        if agent == 'minimax-code' and saved.get('space_key') and not saved.get('agent_credential'):
+            result['native_collection_authorization'] = 'requires_agent_grant'
+            result['issues'].append(MINIMAX_SPACE_KEY_GUIDANCE)
         result.update({key: saved.get(key, '') for key in ('space_id', 'agent_uuid', 'base_url')})
         result['agent_product'] = saved.get('product', '')
         base = validate_url(saved['base_url'])
@@ -875,6 +1388,8 @@ def installation_status(args):
                     result['credential'] = 'scope_mismatch'
                 else:
                     result['credential'] = 'valid'
+                    if agent == 'minimax-code' and saved.get('agent_credential'):
+                        result['native_collection_authorization'] = 'authorized'
     except ConnectError as exc:
         result['credential'] = 'invalid' if exc.status in (401, 403) else 'unverified'
         result['issues'].append(str(exc))
@@ -906,7 +1421,7 @@ def main():
     parser.add_argument('--list-agents', action='store_true')
     args = parser.parse_args()
     if args.list_agents:
-        print('claude-code, codex, kimi, opencode, openclaw, pi, dsh')
+        print(', '.join(INSTALLABLE_AGENTS))
         return 0
     try:
         if sys.version_info < (3, 11):

@@ -10,7 +10,7 @@ from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 
 from apps.core.models import AgentTypeConfig
-from apps.core.services.plugin_artifacts import plugins_root, plugin_catalog
+from apps.core.services.plugin_artifacts import latest_plugin, minimax_windows_cli_available, plugins_root, plugin_catalog
 from apps.core.management.commands.configure_signoz_datasource import _validate_endpoint
 
 
@@ -27,7 +27,11 @@ def installation_guide(plugin):
         },
     ]
     if not plugin.get("binary"):
-        requirements.append({"label": "Node.js", "value": "已安装"})
+        node_requirement = (
+            "MiniMax Code 的 PATH 中需要 Node.js 22.13 或以上版本，并启用内置的 node:sqlite 模块。"
+            if plugin["key"] == "minimax-code" else "已安装"
+        )
+        requirements.append({"label": "Node.js", "value": node_requirement})
     # The browser fills in the command's placeholders after authorization.
     # The published Windows remote client does not support aiv connect.
     # --base-url is anchored to the SAME origin the onboarding catalog serves
@@ -47,9 +51,18 @@ def installation_guide(plugin):
     restart = f"重启 {plugin['name']}"
     if plugin["key"] == "codex":
         restart += "，输入 /hooks 检查并信任新增的 AI Vision hooks"
+    run_task = restart + "，执行一次包含模型调用和工具调用的任务"
+    check_data = "打开当前空间的数据看板和任务轨迹，确认数据已上报"
+    custom_config = '使用自定义配置目录时，安装命令追加 --config-dir "目录路径"，Agent 启动时也使用该目录'
+    if plugin["key"] == "minimax-code":
+        requirements[1] = {"label": "MiniMax Code CLI", "value": "安装 mcode 0.7.2 并配置模型。使用同一配置目录的终端和桌面会话将共用空间绑定和采集模式。"}
+        run_task = "执行安装完成时显示的启动命令，运行一次包含模型调用和工具调用的 mcode exec 任务"
+        check_data = "在当前空间打开「Agent 轨迹」，核对 MiniMax Code 的模型调用、工具执行和 Token 用量"
+        custom_config = '使用自定义配置目录时，安装命令追加 --config-dir "目录路径"，再运行安装器显示的启动命令'
     guide = {
         "schema": "v2",
         "plugin_key": plugin["key"],
+        **({"preview": True} if plugin.get("preview") else {}),
         "sections": [
             {"type": "prerequisites", "title": "接入前提", "items": requirements},
             {
@@ -59,7 +72,7 @@ def installation_guide(plugin):
                     "macOS/Linux": {
                         "modes": {
                             "cli": {
-                                "label": "原生安装",
+                                "label": "CLI 接入" if plugin["key"] == "minimax-code" else "原生安装",
                                 "steps": [
                                     {
                                         "title": "复制并执行安装命令，授权和上报配置将自动完成",
@@ -75,9 +88,9 @@ def installation_guide(plugin):
                 "type": "verification",
                 "title": "查看采集结果",
                 "steps": [
-                    restart + "，执行一次包含模型调用和工具调用的任务",
-                    "打开当前空间的数据看板和任务轨迹，确认数据已上报",
-                    '使用自定义配置目录时，安装命令追加 --config-dir "目录路径"，Agent 启动时也使用该目录',
+                    run_task,
+                    check_data,
+                    custom_config,
                 ],
             },
         ],
@@ -85,6 +98,16 @@ def installation_guide(plugin):
     }
     if plugin.get("host"):
         guide["host"] = plugin["host"]
+    if plugin["key"] == "minimax-code":
+        guide["success_message"] = check_data
+        artifact = latest_plugin(plugin, "")
+        guide["windows_cli_install"] = minimax_windows_cli_available(artifact)
+        if guide["windows_cli_install"]:
+            setup = guide["sections"][1]["platforms"]
+            setup["Windows"] = setup["macOS/Linux"]
+        if desktop := artifact.get("desktop_download"):
+            guide["minimax_desktop"] = desktop
+            guide["sections"][2]["steps"][0] = "在 /plugins 中刷新并启用 aivision-minimax，运行含工具调用的任务；也可以使用安装器显示的 mcode exec 启动命令"
     return guide
 
 
@@ -158,6 +181,8 @@ class Command(BaseCommand):
     def handle(self, *args, **options):
         endpoint = _validate_endpoint(options["endpoint"])
         for order, plugin in enumerate(plugin_catalog(), 1):
+            if plugin.get("preview") and not latest_plugin(plugin, "")["downloads"]:
+                continue
             matches = list(
                 AgentTypeConfig.objects.shared_runtime().filter(
                     agent_product=plugin["product"]
@@ -193,6 +218,8 @@ class Command(BaseCommand):
                     "在 Agent 所在机器安装采集插件，任务数据上报到当前 AI Vision 空间"
                 )
             config.config_guide = plugin_config_guide(plugin)
+            if "capabilities" in plugin:
+                config.capabilities = {**(config.capabilities or {}), **plugin["capabilities"]}
             config.cli_command = ""
             config.save()
             call_command(

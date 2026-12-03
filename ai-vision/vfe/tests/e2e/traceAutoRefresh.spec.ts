@@ -222,6 +222,105 @@ function resultRow(page: Page, request: number, includeHidden = false) {
     .filter({ hasText: `list-result-${request}` })
 }
 
+test("Langfuse Trace previews honor the saved mask and request IO only when shown", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    if (localStorage.getItem("trace-desensitized") === null)
+      localStorage.setItem("trace-desensitized", "1")
+  })
+  const includeIO: boolean[] = []
+  page.on("request", (request) => {
+    if (new URL(request.url()).pathname.endsWith("/lf/traces/io"))
+      includeIO.push(request.postDataJSON().include_io)
+  })
+  await openTraceList(page, "langfuse", fixedWindow)
+  const toggle = page.getByRole("switch", {
+    name: text("traceLabels.showIOPreview"),
+  })
+  await expect(toggle).not.toBeChecked()
+  await expect(
+    resultRow(page, 1).getByText("***", { exact: true })
+  ).toHaveCount(2)
+  await expect.poll(() => includeIO).toEqual([false])
+
+  await toggle.press("Space")
+  await expect(toggle).toBeChecked()
+  await expect(resultRow(page, 1)).toContainText(
+    "Hydrated input for list-result-1"
+  )
+  expect(includeIO).toEqual([false, true])
+  await page.reload()
+  await expect(toggle).toBeChecked()
+  await expect(resultRow(page, 2)).toContainText(
+    "Hydrated input for list-result-2"
+  )
+})
+
+test("Langfuse Session turns respect the preview switch when expanded or collapsed", async ({
+  page,
+}) => {
+  await openTraceList(page, "langfuse", { view: "session", ...fixedWindow })
+  const input = "Review the order"
+  const output = "The order is ready"
+  await page.route("**/lf/session/list-result-1/detail?**", (route) =>
+    route.fulfill({
+      json: {
+        code: 0,
+        data: {
+          id: "list-result-1",
+          traces: [
+            {
+              id: "order-turn",
+              name: "Order status",
+              timestamp: fixedWindow.from,
+              input,
+              output,
+            },
+          ],
+        },
+      },
+    })
+  )
+  const toggle = page.getByRole("switch", {
+    name: text("traceLabels.showIOPreview"),
+  })
+  const drawer = page.getByRole("dialog")
+  for (const shown of [true, false]) {
+    if (!shown) await toggle.click()
+    await expect(toggle).toBeChecked({ checked: shown })
+    await resultRow(page, 1).click()
+    const turn = drawer.locator("#turn-1")
+    await expect(turn).toBeVisible()
+    if (shown) {
+      await expect(turn.getByText(input, { exact: true })).toBeVisible()
+      await expect(turn.getByText(output, { exact: true })).toBeVisible()
+    } else {
+      await expect(turn.getByText("***", { exact: true })).toHaveCount(2)
+    }
+    await drawer
+      .getByRole("button", {
+        name: text("traceLabels.collapseAll"),
+        exact: true,
+      })
+      .click()
+    await expect(
+      drawer.getByRole("button", {
+        name: text("traceLabels.expandAll"),
+        exact: true,
+      })
+    ).toBeVisible()
+    await expect(turn.getByText(input, { exact: true })).toHaveCount(
+      shown ? 1 : 0
+    )
+    await expect(turn.getByText(output, { exact: true })).toHaveCount(0)
+    await drawer
+      .getByRole("button", { name: text("common.close"), exact: true })
+      .click()
+    await expect(drawer).toBeHidden()
+  }
+})
+
 // The application replaces the current detail URL. Seed two history entries
 // so native back/forward navigation can restore another version of the drawer.
 async function goBackToDetail(page: Page, params: Record<string, string>) {
@@ -1002,6 +1101,13 @@ test("SigNoz content search finishes its watched list request across a timer tic
     keyword: "fixture input",
     page: 1,
   })
+  await expect(page).toHaveURL(
+    (url) => url.searchParams.get("query_search_keyword") === "fixture input"
+  )
+  const refreshNavigations: string[] = []
+  page.on("framenavigated", (frame) => {
+    if (frame === page.mainFrame()) refreshNavigations.push(frame.url())
+  })
 
   await page.clock.fastForward(refreshInterval)
   await expect(dialog).toBeVisible()
@@ -1017,6 +1123,7 @@ test("SigNoz content search finishes its watched list request across a timer tic
     keyword: "fixture input",
     page: 1,
   })
+  expect(refreshNavigations).toEqual([])
 })
 
 test("SigNoz rolling refresh preserves diagnosis choices until the time range changes", async ({
@@ -1163,6 +1270,11 @@ test("Langfuse opening a session keeps the fresh rolling page and its usage", as
   await expect.poll(() => reads.get(id)).toBe(2)
   await page.keyboard.press("Escape")
   await expect(page.getByRole("dialog")).toBeHidden()
+  await expect(page).toHaveURL((url) =>
+    ["sessionId", "session_from", "session_to"].every(
+      (key) => !url.searchParams.has(key)
+    )
+  )
   await expect(tokenCells(2, 101)).toHaveCount(20)
   expect(new URL(page.url()).searchParams.get("range")).toBe("3h")
   expect(listPages).toEqual([1, 2])

@@ -1,4 +1,5 @@
 import { TRACE_COLUMN_LABEL_KEYS } from "@/components/traces/shared/labels"
+import { TraceDisplaySwitch } from "@/components/traces/shared/TraceDisplaySwitch"
 import { TracePagination } from "@/agents/traces/TracePagination"
 import { setAgentProductInSearch } from "@/agents/lib/agentDashboardRoute"
 import { useState, useMemo, useEffect, useRef, useCallback } from "react"
@@ -15,8 +16,6 @@ import {
   Info,
   OctagonAlert,
   SearchX,
-  Eye,
-  EyeOff,
   Play,
   X,
 } from "lucide-react"
@@ -307,7 +306,29 @@ export default function NativeTracePage({
     toast.info(t("traceSearch.traceOnlyFiltersCleared"))
   }, [t])
 
-  // Desensitize & density
+  // List display controls
+  const [showSessionColumn, setShowSessionColumn] = useState(
+    () => localStorage.getItem("trace-show-session-column") === "1"
+  )
+  const revealSessionColumn = useRef(false)
+  const onSessionHeaderMount = useCallback(
+    (header: HTMLTableCellElement | null) => {
+      if (!header || !revealSessionColumn.current) return
+      revealSessionColumn.current = false
+      const viewport = header.closest<HTMLElement>(
+        "[data-trace-table-viewport]"
+      )
+      if (!viewport) return
+      const bounds = viewport.getBoundingClientRect()
+      const column = header.getBoundingClientRect()
+      // Keep the page and keyboard focus in place. Only move the table itself.
+      if (column.left < bounds.left)
+        viewport.scrollLeft += column.left - bounds.left
+      else if (column.right > bounds.right)
+        viewport.scrollLeft += Math.ceil(column.right - bounds.right)
+    },
+    []
+  )
   const [desensitized, setDesensitized] = useState(
     () => localStorage.getItem("trace-desensitized") === "1"
   )
@@ -319,13 +340,6 @@ export default function NativeTracePage({
   })
   const densityConfig = TRACE_ROW_DENSITY_CONFIG[rowDensity]
 
-  const toggleDesensitized = () => {
-    setDesensitized((prev) => {
-      const next = !prev
-      localStorage.setItem("trace-desensitized", next ? "1" : "0")
-      return next
-    })
-  }
   const handleDensityChange = (density: TraceRowDensity) => {
     setRowDensity(density)
     localStorage.setItem("trace-row-density", density)
@@ -1107,6 +1121,7 @@ export default function NativeTracePage({
   const columns = [
     "Timestamp",
     "Name",
+    ...(showSessionColumn ? ["Session ID"] : []),
     "Input",
     "Output",
     "Usage",
@@ -1117,9 +1132,6 @@ export default function NativeTracePage({
   ]
 
   const activeMeta = view === "trace" ? meta : sessionMeta
-  const maskActionLabel = t(
-    desensitized ? "traceLabels.unmaskData" : "traceLabels.maskData"
-  )
   const hasActiveContentSearch =
     (traceSearch.type === "input" || traceSearch.type === "output") &&
     traceSearch.keyword.trim().length > 0
@@ -1296,7 +1308,7 @@ export default function NativeTracePage({
 
       <Card className="overflow-hidden">
         <CardHeader>
-          <div className="flex w-full items-center justify-between gap-2">
+          <div className="flex w-full flex-wrap items-center gap-x-2 gap-y-1">
             <div className="flex-1">
               {typeof activeMeta?.totalItems === "number" ? (
                 <span className="text-sm text-muted-foreground">
@@ -1304,30 +1316,34 @@ export default function NativeTracePage({
                 </span>
               ) : null}
             </div>
-            <div className="flex items-center gap-2">
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    className="size-7"
-                    aria-label={maskActionLabel}
-                    onClick={toggleDesensitized}
-                  >
-                    {desensitized ? (
-                      <EyeOff className="size-4 text-muted-foreground" />
-                    ) : (
-                      <Eye className="size-4 text-muted-foreground" />
-                    )}
-                  </Button>
-                </TooltipTrigger>
-                <TooltipContent side="top">{maskActionLabel}</TooltipContent>
-              </Tooltip>
-              <TraceRowDensityToggle
-                density={rowDensity}
-                onChange={handleDensityChange}
+            <div className="order-last flex w-full flex-wrap items-center gap-x-1 gap-y-0.5 sm:order-none sm:w-auto">
+              {view === "trace" && (
+                <TraceDisplaySwitch
+                  label={t("traceLabels.showSessionIdColumn")}
+                  checked={showSessionColumn}
+                  onCheckedChange={(checked) => {
+                    revealSessionColumn.current = checked
+                    setShowSessionColumn(checked)
+                    localStorage.setItem(
+                      "trace-show-session-column",
+                      checked ? "1" : "0"
+                    )
+                  }}
+                />
+              )}
+              <TraceDisplaySwitch
+                label={t("traceLabels.showIOPreview")}
+                checked={!desensitized}
+                onCheckedChange={(show) => {
+                  setDesensitized(!show)
+                  localStorage.setItem("trace-desensitized", show ? "0" : "1")
+                }}
               />
             </div>
+            <TraceRowDensityToggle
+              density={rowDensity}
+              onChange={handleDensityChange}
+            />
           </div>
 
           {/* 第二行：筛选器 + 搜索框 */}
@@ -1686,7 +1702,7 @@ export default function NativeTracePage({
               )
             ) : (
               <>
-                <div className="overflow-x-auto">
+                <div data-trace-table-viewport className="overflow-x-auto">
                   <table className="w-full border-collapse text-sm">
                     <thead className="sticky top-0 z-10">
                       <tr>
@@ -1706,6 +1722,11 @@ export default function NativeTracePage({
                           return (
                             <th
                               key={col}
+                              ref={
+                                col === "Session ID"
+                                  ? onSessionHeaderMount
+                                  : undefined
+                              }
                               scope="col"
                               className={traceHeaderCellClassName}
                               aria-sort={
@@ -1764,6 +1785,20 @@ export default function NativeTracePage({
                           <TraceRow
                             key={traceId}
                             trace={trace}
+                            onOpenSession={
+                              showSessionColumn
+                                ? (sessionId) =>
+                                    detailNavigation.openFromList({
+                                      kind: "session",
+                                      id: sessionId,
+                                      focusTraceId: traceId,
+                                      timeRange: {
+                                        from: traceIoWindow[0],
+                                        to: traceIoWindow[1],
+                                      },
+                                    })
+                                : undefined
+                            }
                             sortField={sortField}
                             isSelected={traceId === selectedTraceId}
                             diagnosisSelection={
@@ -2109,6 +2144,11 @@ export default function NativeTracePage({
           {selectedSessionId && (
             <NativeSessionDetailPanel
               sessionId={selectedSessionId}
+              focusTraceId={
+                currentDetail?.kind === "session"
+                  ? currentDetail.focusTraceId
+                  : undefined
+              }
               sessionSemantics="canonical-trace-v1"
               matchedTraceIds={
                 currentDetail?.kind === "session"
@@ -2155,6 +2195,7 @@ function TraceRow({
   sortField,
   isSelected,
   onClick,
+  onOpenSession,
   cellPadding,
   textLines,
   desensitized,
@@ -2165,6 +2206,7 @@ function TraceRow({
   sortField: SortField
   isSelected: boolean
   onClick: () => void
+  onOpenSession?: (sessionId: string) => void
   cellPadding: string
   textLines: number
   desensitized: boolean
@@ -2177,6 +2219,7 @@ function TraceRow({
 }) {
   const { t, i18n } = useTranslation()
   const traceId = trace.trace_id
+  const sessionId = trace.session_id
   const inputMessages = trace["attributes.gen_ai.input.messages"] as
     | string
     | undefined
@@ -2259,6 +2302,25 @@ function TraceRow({
           </div>
         )}
       </td>
+      {onOpenSession && (
+        <td className={`px-3 align-top text-muted-foreground ${cellPadding}`}>
+          {typeof sessionId === "string" && sessionId.trim() ? (
+            <button
+              type="button"
+              title={sessionId}
+              className="block max-w-40 truncate rounded-sm font-mono text-xs text-primary underline decoration-primary/35 underline-offset-4 hover:decoration-current focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+              onClick={(event) => {
+                event.stopPropagation()
+                onOpenSession(sessionId)
+              }}
+            >
+              {sessionId}
+            </button>
+          ) : (
+            "-"
+          )}
+        </td>
+      )}
       <td
         className={`max-w-[200px] min-w-40 px-3 align-top text-muted-foreground ${cellPadding}`}
       >

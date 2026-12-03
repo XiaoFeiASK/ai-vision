@@ -24,6 +24,8 @@ INGEST = '/api/public/otel/v1/'
 class SourceOnboardingServer:
     """Exercise the explicit installation grant path without a real account."""
 
+    exchange_path = EXCHANGE
+
     def __init__(self, plugin_root: Path, hook_binary: Path):
         self.space_id = str(uuid4())
         self.agent_uuid = str(uuid4())
@@ -119,7 +121,7 @@ class SourceOnboardingServer:
                     self.send_error(400)
                     return
                 authorization = self.headers.get('Authorization')
-                if path == EXCHANGE:
+                if path == fixture.exchange_path:
                     if (authorization != 'Bearer ' + fixture.installation_token
                             or request != {'agent_uuid': fixture.agent_uuid, 'space_id': fixture.space_id}):
                         self.send_error(403)

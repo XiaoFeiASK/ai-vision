@@ -10,6 +10,7 @@ authors = [
 license = { text = "MIT" }
 
 dependencies = [
+    "ada-url>=4.1.1,<5",
     "django>=5.2.17,<6.1",
     "djangorestframework>=3.18.2,<3.19",
     "djangorestframework-simplejwt>=5.5.1,<6",

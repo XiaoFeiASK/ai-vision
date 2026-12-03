@@ -4,6 +4,7 @@ import { useNavigate } from "react-router-dom"
 import { AppWindow, Info, MinusCircle, Pencil } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
+import { FeatureBetaBadge } from "@/components/FeatureBetaBadge"
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -18,6 +19,7 @@ import {
 } from "@/components/ui/tooltip"
 import { cn } from "@/lib/utils"
 import { resolveAgentDisplayName } from "@/agents/lib/agent-display"
+import { supportsAgentDashboard } from "@/agents/registry/capabilities"
 import {
   buildAgentDashboardUrl,
   buildAgentScopedUrl,
@@ -34,6 +36,7 @@ export interface AgentCardProps {
   agentProduct: string
   agentUuid?: string | null
   displayName: string
+  preview?: boolean
   description: string | null
   icon: string | null | undefined
   theme: AgentCardTheme
@@ -50,6 +53,7 @@ export function AgentCard({
   agentProduct,
   agentUuid,
   displayName,
+  preview,
   description,
   icon,
   theme,
@@ -140,6 +144,7 @@ export function AgentCard({
             <h3 className="truncate text-base font-medium text-foreground">
               {displayName}
             </h3>
+            {preview && <FeatureBetaBadge />}
             {/* Status chip — driven by connection status for every agent.
                 statusText only overrides the label (e.g. langfuse "未接入"). */}
             {(status === 1 || status === 2 || !!statusText) && (
@@ -198,20 +203,22 @@ export function AgentCard({
               )}
             </Button>
           )}
-          <Button
-            variant="outline"
-            size="sm"
-            className="flex-1 bg-background font-normal"
-            onClick={() =>
-              navigate(
-                buildAgentDashboardUrl(agentProduct, {
-                  agentUuid: agentUuid || null,
-                })
-              )
-            }
-          >
-            {t("agentAccess.dashboard")}
-          </Button>
+          {supportsAgentDashboard(agentProduct, capabilities) && (
+            <Button
+              variant="outline"
+              size="sm"
+              className="flex-1 bg-background font-normal"
+              onClick={() =>
+                navigate(
+                  buildAgentDashboardUrl(agentProduct, {
+                    agentUuid: agentUuid || null,
+                  })
+                )
+              }
+            >
+              {t("agentAccess.dashboard")}
+            </Button>
+          )}
           {traceSupported ? (
             <Button
               variant="outline"

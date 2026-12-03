@@ -16,7 +16,11 @@ from apps.core.services.agent_installation import (
     installation_is_authorized,
     market_agents,
 )
-from apps.core.services.plugin_artifacts import public_base_url
+from apps.core.services.plugin_artifacts import (
+    minimax_desktop_authorization,
+    preview_plugin_available,
+    public_base_url,
+)
 
 from .common import error_response, success_response
 from .ingest_tokens import _mint
@@ -28,6 +32,23 @@ def private_response(data):
     return response
 
 
+def desktop_grant_digest(raw):
+    # Bind the purpose to the stored digest. Older clients can keep sending the
+    # original opaque grant to the general exchange without losing its purpose.
+    return AgentInstallation.digest("minimax-desktop:" + raw)
+
+
+def desktop_destination_error(request, agent):
+    if agent.agent_product != "MiniMaxCode":
+        return error_response("INSTALLATION_SURFACE_UNSUPPORTED", 4000, status=400)
+    availability = minimax_desktop_authorization(request)
+    if not availability["available"]:
+        return error_response(
+            "MINIMAX_DESKTOP_DESTINATIONS_UNAVAILABLE", 4090, status=409, data=availability
+        )
+    return None
+
+
 class AgentInstallationTokenView(APIView):
     @transaction.atomic
     def post(self, request, space_id, agent_uuid):
@@ -37,9 +58,16 @@ class AgentInstallationTokenView(APIView):
         agent = (
             market_agents(ctx.space).select_for_update().filter(uuid=agent_uuid).first()
         )
-        if agent is None:
+        if agent is None or not preview_plugin_available(agent.agent_type.config_guide):
             return error_response("Agent not found", 4004, status=404)
+        desktop = isinstance(request.data, dict) and request.data.get("installation_surface") == "desktop"
+        if desktop:
+            error = desktop_destination_error(request, agent)
+            if error is not None:
+                return error
         raw, digest = AgentInstallation.generate_secret(INSTALL_TOKEN_PREFIX)
+        if desktop:
+            digest = desktop_grant_digest(raw)
         expires = timezone.now() + timedelta(minutes=15)
         # Re-generating a command supersedes this user's unused command only;
         # installed machines and other users' installations keep working.
@@ -71,14 +99,15 @@ class AgentInstallationExchangeView(APIView):
     permission_classes = [AllowAny]
 
     @transaction.atomic
-    def post(self, request):
+    def post(self, request, desktop=False):
         header = request.META.get("HTTP_AUTHORIZATION", "")
         raw = header[7:].strip() if header.startswith("Bearer ") else ""
         if not raw.startswith(INSTALL_TOKEN_PREFIX):
             return error_response("INSTALLATION_TOKEN_INVALID", 4001, status=401)
         # Lock the Agent before the grant to serialize against removal/reissue.
+        desktop_digest = desktop_grant_digest(raw)
         grant = AgentInstallation.objects.filter(
-            token_hash=AgentInstallation.digest(raw)
+            token_hash__in=[AgentInstallation.digest(raw), desktop_digest]
         ).first()
         if grant is None:
             return error_response("INSTALLATION_TOKEN_INVALID", 4001, status=401)
@@ -99,6 +128,10 @@ class AgentInstallationExchangeView(APIView):
             or str(request.data.get("space_id")) != grant.space.uuid
         ):
             return error_response("INSTALLATION_SCOPE_MISMATCH", 4003, status=403)
+        if desktop or grant.token_hash == desktop_digest or request.data.get("installation_surface") == "desktop":
+            error = desktop_destination_error(request, grant.agent)
+            if error is not None:
+                return error
         credential, digest = AgentInstallation.generate_secret(AGENT_CREDENTIAL_PREFIX)
         grant.credential_hash = digest
         grant.exchanged_at = timezone.now()

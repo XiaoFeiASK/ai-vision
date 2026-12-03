@@ -76,11 +76,15 @@ class URLAuthenticationBoundaryTests(SimpleTestCase):
             }:
                 self.assertEqual(auth_classes, (AgentIngestAuthentication,))
                 continue
+            grant_exchange = route in {
+                "openapi/v1/agent-installations/exchange",
+                "openapi/v1/agent-installations/desktop/exchange",
+            }
             boundaries = {
                 "sandbox_installation_machine": route
                 in SANDBOX_INSTALLATION_MACHINE_ROUTES,
                 "space_key": route.startswith("openapi/v1/")
-                and route != "openapi/v1/agent-installations/exchange",
+                and not grant_exchange,
                 "native_external_read": route.startswith(
                     (
                         "api/public/projects",
@@ -89,12 +93,11 @@ class URLAuthenticationBoundaryTests(SimpleTestCase):
                         "api/public/observations",
                     )
                 ),
-                "anonymous": public_metadata
+                "anonymous": public_metadata or grant_exchange
                 or route.startswith(
                     (
                         "api/v1/health",
                         "api/v1/ready",
-                        "openapi/v1/agent-installations/exchange",
                         "api/v1/auth/csrf",
                         "api/v1/auth/register",
                         "api/v1/auth/login",

@@ -40,6 +40,12 @@ urlpatterns = [
         name="openapi_agent_installation_exchange",
     ),
     path(
+        "v1/agent-installations/desktop/exchange",
+        AgentInstallationExchangeView.as_view(),
+        {"desktop": True},
+        name="openapi_desktop_agent_installation_exchange",
+    ),
+    path(
         "v1/agents/<uuid:agent_uuid>/installation-complete",
         SpaceKeyAgentInstallationView.as_view(),
         name="openapi_agent_installation_complete",

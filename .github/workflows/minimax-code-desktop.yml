@@ -1,0 +1,94 @@
+name: MiniMax Code Windows desktop
+
+on:
+  workflow_call:
+    inputs:
+      source_sha:
+        type: string
+        required: true
+      artifact_name:
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  desktop:
+    name: Signed Windows x64 Desktop startup
+    if: >-
+      github.event_name == 'pull_request' && github.repository == 'antgroup/ai-vision' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.base.ref == 'develop' && github.event.pull_request.head.sha == inputs.source_sha
+    runs-on: windows-2025
+    timeout-minutes: 16
+    env:
+      SOURCE_SHA: ${{ inputs.source_sha }}
+      ARTIFACT_NAME: ${{ inputs.artifact_name }}
+      PLUGINS_DIR: ai-vision/agent-plugins
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '26.10.0'
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.artifact_name }}
+          path: ${{ runner.temp }}/desktop-dist/minimax-code
+      - name: Verify the official installer and extract its signed application
+        shell: pwsh
+        run: |
+          if ((git rev-parse HEAD) -ne $env:SOURCE_SHA -or
+              $env:ARTIFACT_NAME -notmatch "^minimax-code-preview-$($env:SOURCE_SHA)-[1-9][0-9]*$" -or
+              $env:RUNNER_ARCH -ne 'X64' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
+            throw 'Requires a Windows x64 hosted runner and the exact head candidate.'
+          }
+          $setup = Join-Path $env:RUNNER_TEMP 'MiniMax-Code-3.1.19-x64.exe'
+          $url = 'https://file.cdn.minimax.io/public/minimax-agent-prod/release/MiniMax%20Code%20Setup%203.1.19-x64.exe'
+          curl.exe --fail --location --retry 3 --output $setup $url
+          if ($LASTEXITCODE -ne 0) { throw 'Could not download MiniMax Code Desktop.' }
+          $digest = (Get-FileHash -Algorithm SHA256 -LiteralPath $setup).Hash
+          $signature = Get-AuthenticodeSignature -LiteralPath $setup
+          if ($digest -ne '0c00ecf79929a32ada0ed3eb6f2d02a99957a0f084d6cd91dcfb2d7b7a6dbf31' -or
+              $signature.Status -ne 'Valid' -or
+              $signature.SignerCertificate.GetNameInfo('SimpleName', $false) -ne 'NANONOBLE PTE. LTD.') {
+            throw 'Unexpected MiniMax 3.1.19 installer digest, publisher or Authenticode status.'
+          }
+          $directory = Join-Path $env:RUNNER_TEMP 'minimax-code-desktop'
+          New-Item $directory -ItemType Directory | Out-Null
+          # NSIS exits 0xc0000005 in this hosted image. libarchive can unpack
+          # the embedded 7z directly, preserving the exact vendor program and resources.
+          tar.exe -xf $setup -C $directory
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot extract the signed Desktop distribution.' }
+          $app = Join-Path $directory 'MiniMax Code.exe'
+          $appSignature = Get-AuthenticodeSignature -LiteralPath $app
+          if ((Get-FileHash -Algorithm SHA256 -LiteralPath $app).Hash -ne 'b9b1793c1afaba19208718b476a1a0c091dab72ffa42e2a8f827a0e4615d4435' -or
+              $appSignature.Status -ne 'Valid' -or $appSignature.SignerCertificate.GetNameInfo('SimpleName', $false) -ne 'NANONOBLE PTE. LTD.' -or
+              -not (Test-Path (Join-Path $directory 'resources/app.asar') -PathType Leaf)) {
+            throw 'Unexpected signed application or missing Desktop runtime.'
+          }
+          "DESKTOP_EXE=$app" | Out-File $env:GITHUB_ENV -Append
+          "MiniMax Code Desktop 3.1.19 x64, Authenticode publisher NANONOBLE PTE. LTD., SHA-256 $digest." | Out-File $env:GITHUB_STEP_SUMMARY -Append
+      - name: Verify the signed Desktop opens its sign-in page or Mini App
+        shell: pwsh
+        run: |
+          $tests = "$env:PLUGINS_DIR/tests/native_agent_e2e"
+          python -m pip install -r "$tests/requirements.txt" pywinauto==0.6.9 Pillow
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python "$tests/minimax_windows_desktop.py" --startup-smoke --app "$env:DESKTOP_EXE" --plugins "$env:PLUGINS_DIR" --dist "$env:RUNNER_TEMP/desktop-dist" --work "$env:RUNNER_TEMP/desktop-proof"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: minimax-windows-desktop-${{ inputs.source_sha }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/desktop-proof/desktop.png
+            ${{ runner.temp }}/desktop-proof/result.json
+          if-no-files-found: ignore
+          retention-days: 7

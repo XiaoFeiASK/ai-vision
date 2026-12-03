@@ -777,6 +777,61 @@ class PowerContextServerAcceptanceTests(unittest.TestCase):
             summary["traces"]["capture_content_source"]["traceId"], "trace-capture"
         )
 
+    def test_1_6_ignores_another_scope_before_structural_validation(self):
+        now = datetime.now(timezone.utc)
+        current_calls = _memory_payload()["data"]["servers"][0]["recentCalls"]
+        payload = _memory_payload(
+            calls=[
+                {
+                    "toolName": "prepare_context",
+                    "category": "search",
+                    "hits": 1,
+                    "status": "ok",
+                    "durationMs": 1,
+                    "traceId": "trace-old-incomplete",
+                    "spanId": "prepare_context-transport",
+                },
+                *current_calls,
+            ]
+        )
+        _timestamp_calls(payload, now - timedelta(seconds=3))
+        old_spans = [
+            span
+            for span in _spans(
+                "trace-old-incomplete",
+                "prepare_context",
+                "memory.search",
+                scope_id="scope-old",
+                **{"powercontext.memory.search.result_count": 1},
+            )
+            if span["attributes"]["powercontext.operation.unit"] != "stage"
+        ]
+        fake = FakeServer(
+            memory_payload=payload,
+            spans={
+                "trace-prepare": _spans(
+                    "trace-prepare",
+                    "prepare_context",
+                    "memory.search",
+                    **{"powercontext.memory.search.result_count": 1},
+                ),
+                "trace-capture": _spans(
+                    "trace-capture",
+                    "capture_content_source",
+                    "memory.capture",
+                    **{"powercontext.memory.capture.source_count": 1},
+                ),
+                "trace-old-incomplete": old_spans,
+            },
+        )
+
+        summary = _run(fake, now=lambda: now).run()
+
+        self.assertEqual(summary["memory"]["freshCalls"], 2)
+        self.assertEqual(
+            summary["traces"]["prepare_context"]["traceId"], "trace-prepare"
+        )
+
     def test_1_6_trace_without_scope_id_is_rejected(self):
         fake = FakeServer(
             spans={

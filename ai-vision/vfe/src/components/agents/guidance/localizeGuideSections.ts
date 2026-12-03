@@ -14,6 +14,7 @@ const BUILTIN_PLUGIN_KEYS = new Set([
   "openclaw",
   "pi",
   "dsh",
+  "minimax-code",
 ])
 
 const POWERCONTEXT_SERVER = "powercontext-server"
@@ -22,20 +23,31 @@ function installPlatforms(guide: ConfigGuideV2, section: SetupStepsSection) {
   const platforms = Object.entries(section.platforms)
   if (!BUILTIN_PLUGIN_KEYS.has(guide.plugin_key ?? "")) return platforms
 
+  const windowsCli =
+    guide.plugin_key === "minimax-code" &&
+    (guide.windows_cli_install ?? Boolean(section.platforms.Windows))
+  const isPluginConnect = ({ command }: { command: string }) => {
+    const [cli, action, plugin] = command.trimStart().split(/\s+/, 3)
+    return cli === "aiv" && action === "connect" && plugin === guide.plugin_key
+  }
+  // Older MiniMax guides were seeded with only the macOS/Linux command.
+  // The aiv connect invocation also works in PowerShell. Keep Unix-only steps out.
+  if (windowsCli && !section.platforms.Windows) {
+    const cli = section.platforms["macOS/Linux"]?.modes.cli
+    const steps = cli?.steps.filter(isPluginConnect)
+    if (cli && steps?.length) {
+      platforms.push(["Windows", { modes: { cli: { ...cli, steps } } }])
+    }
+  }
   return platforms.flatMap(([name, config]) => {
-    if (name !== "Windows") return [[name, config] as const]
+    if (name !== "Windows" || windowsCli) {
+      return [[name, config] as const]
+    }
 
     // Remove unsupported CLI steps without discarding other saved instructions.
     const modes = Object.entries(config.modes)
       .map(([key, mode]) => {
-        const steps = mode.steps.filter(({ command }) => {
-          const [cli, action, plugin] = command.trimStart().split(/\s+/, 3)
-          return !(
-            cli === "aiv" &&
-            action === "connect" &&
-            plugin === guide.plugin_key
-          )
-        })
+        const steps = mode.steps.filter((step) => !isPluginConnect(step))
         return [key, { ...mode, steps }] as const
       })
       .filter(([, mode]) => mode.steps.length > 0)
@@ -81,17 +93,24 @@ const GUIDE_TEXT_KEYS = [
   "requirements.agent",
   "requirements.python",
   "requirements.node",
+  "requirements.minimaxCli",
+  "requirements.minimaxNode",
   "requirements.hermes",
   "requirements.sourceLabel",
   "requirements.source",
   "verification.restart",
   "verification.restartCodex",
   "verification.checkData",
+  "verification.minimaxTraces",
   "verification.configDir",
   "verification.restartHermes",
   "verification.checkHermes",
+  "verification.minimaxTask",
+  "verification.minimaxConfig",
+  "verification.minimaxLauncher",
   "setup.installOnHost",
   "setup.nativeMode",
+  "setup.minimaxCli",
   "setup.runCommand",
   "setup.installProduction",
   "setup.sourceMode",
@@ -174,6 +193,12 @@ export function localizeGuideSections(
   for (const [source, key] of PUBLISHED_SOURCE_ALIASES) {
     keysBySource.set(source.replace("{{name}}", agentName ?? ""), key)
   }
+  if (guide.plugin_key === "minimax-code") {
+    keysBySource.set(
+      t("agentAccess.guide.verification.checkData", { lng: "zh-CN" }),
+      "agentAccess.guide.verification.minimaxTraces"
+    )
+  }
   const translate = (text: string) => {
     const key = keysBySource.get(text)
     return key ? t(key, { name: agentName ?? "", defaultValue: text }) : text
@@ -188,7 +213,13 @@ export function localizeGuideSections(
           items: section.items.map((item) => ({
             ...item,
             label: translate(item.label),
-            value: translate(item.value),
+            value:
+              guide.plugin_key === "minimax-code" &&
+              item.label === "Node.js" &&
+              keysBySource.get(item.value) ===
+                "agentAccess.guide.requirements.node"
+                ? t("agentAccess.guide.requirements.minimaxNode")
+                : translate(item.value),
           })),
         }
       case "verification":

@@ -2,8 +2,13 @@
 import { readFileSync } from "node:fs";
 const tokens = /* @__PURE__ */ new Map();
 const pending = /* @__PURE__ */ new Map();
-async function getToken(filename, endpoint) {
-  const source = readFileSync(filename, "utf8");
+function canonicalEndpoint(value) {
+  // Match the URL the HTTP client will use, including its origin and full path.
+  const url = new URL(value);
+  return url.href.replace(/\/$/, "");
+}
+async function getToken(filename, endpoint, configSource) {
+  const source = configSource ?? readFileSync(filename, "utf8");
   const config = JSON.parse(source);
   const baseEndpoint = config.endpoint.replace(/\/$/, "").replace(/\/v1\/(traces|logs|metrics)$/, "");
   if (!["traces", "logs", "metrics"].some((signal) => endpoint === `${baseEndpoint}/v1/${signal}`)) {
@@ -29,7 +34,8 @@ async function getToken(filename, endpoint) {
       if (!response.ok) throw new Error("AI Vision ingest authentication failed");
       const payload = await response.json();
       const data = payload.data;
-      if (payload.code !== 0 || !data?.token || data.space_id !== config.space_id || data.agent_uuid !== config.agent_uuid || data.endpoint.replace(/\/$/, "") !== config.endpoint.replace(/\/$/, "")) {
+      if (payload.code !== 0 || !data?.token || data.space_id !== config.space_id ||
+          data.agent_uuid !== config.agent_uuid || canonicalEndpoint(data.endpoint) !== canonicalEndpoint(config.endpoint)) {
         throw new Error("AI Vision ingest configuration changed; reinstall to reconnect");
       }
       tokens.set(filename, { token: data.token, expiresAt: Date.now() + data.expires_in * 1e3, config: source });
@@ -44,9 +50,9 @@ async function getToken(filename, endpoint) {
   pending.set(requestKey, request);
   return request;
 }
-function ingestHeaders(filename, endpoint, fallback = {}) {
+function ingestHeaders(filename, endpoint, fallback = {}, configSource) {
   if (!filename) return fallback;
-  return async () => ({ Authorization: `Bearer ${await getToken(filename, endpoint)}` });
+  return async () => ({ Authorization: `Bearer ${await getToken(filename, endpoint, configSource)}` });
 }
 export {
   ingestHeaders

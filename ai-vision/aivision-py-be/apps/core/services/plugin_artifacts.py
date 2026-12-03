@@ -4,8 +4,11 @@ from __future__ import annotations
 import json
 import hashlib
 import re
+from ipaddress import IPv4Address, IPv6Address
 from pathlib import Path
+from urllib.parse import urlsplit
 
+from ada_url import idna_to_ascii, idna_to_unicode
 from django.conf import settings
 
 SUPPORT_FILES = {
@@ -63,6 +66,43 @@ def public_base_url(request) -> str:
     return (settings.AIVISION_PUBLIC_BASE_URL or request.build_absolute_uri("/")).rstrip("/")
 
 
+def _minimax_desktop_url(value) -> bool:
+    """Desktop accepts HTTPS or HTTP on its three loopback hosts."""
+    if not isinstance(value, str) or re.search(r"[\x00-\x20\x7f\\?#]", value):
+        return False
+    try:
+        parsed = urlsplit(value)
+        host = parsed.hostname
+        if not host or parsed.username is not None or parsed.password is not None:
+            return False
+        # Accessing port also rejects malformed and out-of-range values.
+        _ = parsed.port
+        if parsed.netloc.startswith("["):
+            if not re.fullmatch(r"\[[0-9a-fA-F:.]+\](?::[0-9]*)?", parsed.netloc):
+                return False
+            host = str(IPv6Address(host))
+        else:
+            # Use the same non-transitional UTS #46 mapping as the Mini App's URL parser.
+            host = idna_to_ascii(host).decode("ascii")
+            # ToASCII can pass ASCII straight through. ToUnicode leaves an invalid
+            # A-label unchanged; a valid A-label decodes to its Unicode label.
+            if any(label.startswith("xn--") and idna_to_unicode(label).isascii() for label in host.split(".")):
+                return False
+            if not re.fullmatch(r"[A-Za-z0-9._-]+", host):
+                return False
+            if re.fullmatch(r"(?:[0-9]+|0[xX][0-9a-fA-F]*)", host.rstrip(".").split(".")[-1]):
+                host = str(IPv4Address(host.rstrip(".")))
+        return parsed.scheme == "https" or (parsed.scheme == "http" and host in {"localhost", "127.0.0.1", "::1"})
+    except (ValueError, UnicodeError):
+        return False
+
+
+def minimax_desktop_authorization(request) -> dict:
+    destinations = {"base_url": public_base_url(request), "endpoint": settings.AIVISION_OTLP_INGEST_ENDPOINT}
+    invalid = [field for field, url in destinations.items() if not _minimax_desktop_url(url)]
+    return {"available": not invalid, "invalid_fields": invalid}
+
+
 def safe_component(value: str) -> bool:
     return len(value) <= 255 and ".." not in value and bool(
         re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", value)
@@ -78,6 +118,8 @@ def _artifact_names(plugin: dict, version: str):
                 yield f"{binary}-{version}-{system}-{arch}{extension}"
     elif package := plugin.get("package"):
         yield f"{package}-{version}.tgz"
+        if plugin["key"] == "minimax-code":
+            yield f"aivision-minimax-{version}.zip"
 
 
 def artifact_path(key: str, version: str, filename: str) -> Path | None:
@@ -134,6 +176,54 @@ def latest_plugin(plugin: dict, base: str) -> dict:
             })
         if result["downloads"]:
             result["version"] = version
+            desktop = manifest.get("desktop_download")
+            if key == "minimax-code" and isinstance(desktop, dict):
+                filename = f"aivision-minimax-{version}.zip"
+                if (desktop.get("filename") == filename
+                        and re.fullmatch(r"[a-f0-9]{64}", str(desktop.get("sha256", "")))
+                        and artifact_path(key, version, filename)):
+                    result["desktop_download"] = {"url": f"{prefix}/{version}/{filename}", "sha256": desktop["sha256"]}
     except (OSError, ValueError, KeyError, TypeError):
         pass
     return result
+
+
+def _preview_artifact(guide):
+    try:
+        for plugin in plugin_catalog():
+            if plugin.get("preview") and plugin["key"] == guide.get("plugin_key"):
+                return latest_plugin(plugin, "")
+    except (OSError, ValueError):
+        pass
+    return {}
+
+
+def preview_plugin_available(guide) -> bool:
+    if not isinstance(guide, dict) or guide.get("preview") is not True:
+        return True
+    return bool(_preview_artifact(guide).get("downloads"))
+
+
+def minimax_windows_cli_available(artifact: dict) -> bool:
+    # Windows x64 aiv uses the source-compatible connect script. Native
+    # installer bundles target macOS and Linux only.
+    if not artifact.get("install_url") or not (plugins_root() / "scripts" / "connect").is_file():
+        return False
+    return any(
+        (item["platform"], item["arch"]) in {("all", "all"), ("windows", "x64")}
+        for item in artifact.get("downloads", [])
+    )
+
+
+def market_display_fields(display_scope, guide, request):
+    # Existing Agent bindings survive withdrawal of one or both preview artifacts.
+    if isinstance(guide, dict) and guide.get("preview") is True:
+        available = _preview_artifact(guide)
+        if not available.get("downloads"):
+            display_scope = "HIDDEN"
+        if guide.get("plugin_key") == "minimax-code":
+            guide = {**guide, "windows_cli_install": minimax_windows_cli_available(available)}
+            guide.pop("minimax_desktop", None)
+            if desktop := available.get("desktop_download"):
+                guide["minimax_desktop"] = {**desktop, "authorization": minimax_desktop_authorization(request)}
+    return {"display_scope": display_scope, "config_guide": guide}

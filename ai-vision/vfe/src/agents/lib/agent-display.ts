@@ -25,6 +25,10 @@ export function resolveAgentDisplayName(
   const matched = agentTypes.find(
     (at) => at.agent_product === agentProduct || at.agent_name === agentProduct
   )
+  // Catalogs saved before the separate maturity badge included this suffix.
+  if (matched?.config_guide?.preview === true && matched.display_name) {
+    return matched.display_name.replace(/ \(Beta\)$/, "")
+  }
   return (
     matched?.display_name ||
     (LEGACY_CLAUDE_PRODUCTS.has(agentProduct) ? "Claude Code" : agentProduct)

@@ -72,10 +72,18 @@ for (const period of [
     })
     await original.click()
     const traceDetail = page.getByTestId("native-trace-detail")
+    const headerAction = traceDetail
+      .getByTestId("native-trace-header")
+      .getByRole("button", {
+        name: uiText("en-US", "traceLabels.viewSession"),
+        exact: true,
+      })
+    await expect(headerAction).toBeInViewport()
     const badge = traceDetail.getByRole("button", {
       name: new RegExp(sessionId),
     })
     if (period === "historical") await badge.click()
+    else if (period === "in range") await headerAction.press("Enter")
     else await badge.press("Enter")
     const session = page.getByRole("dialog", {
       name: uiText("en-US", "traceLabels.sessionDetail"),
