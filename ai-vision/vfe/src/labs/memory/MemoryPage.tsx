@@ -140,6 +140,23 @@ export function MemoryPage() {
   const agentProduct =
     scope === "space" ? "" : (currentAgent?.agent_product ?? "")
   const agentUuid = scope === "space" ? undefined : currentAgent?.uuid
+  const recordCreatedIdentity = (identity: {
+    spaceId: string
+    product: string
+    uuid: string
+    status?: number
+  }) => {
+    setCreatedIdentities((current) => ({
+      ...current,
+      [identity.spaceId]: {
+        ...current[identity.spaceId],
+        [identity.product]: {
+          uuid: identity.uuid,
+          status: identity.status,
+        },
+      },
+    }))
+  }
   const connectService = useMutation({
     mutationFn: ({
       spaceId: targetSpaceId,
@@ -151,13 +168,12 @@ export function MemoryPage() {
     }) => createMemoryServiceIdentity(targetSpaceId, product),
     onSuccess: (created, { spaceId: targetSpaceId, product, token }) => {
       const agentUuid = created.data.agent_uuid
-      setCreatedIdentities((current) => ({
-        ...current,
-        [targetSpaceId]: {
-          ...current[targetSpaceId],
-          [product]: { uuid: agentUuid, status: created.data.status },
-        },
-      }))
+      recordCreatedIdentity({
+        spaceId: targetSpaceId,
+        product,
+        uuid: agentUuid,
+        status: created.data.status,
+      })
       const activeFlow = connectFlow.current
       if (
         activeFlow?.token === token &&
@@ -444,6 +460,7 @@ export function MemoryPage() {
                   agentUuidFallback={
                     createdIdentities[spaceId]?.[agentType.agent_product]?.uuid
                   }
+                  onIdentityConfirmed={recordCreatedIdentity}
                   guideOpen={
                     guideTarget?.spaceId === spaceId &&
                     guideTarget.product === agentType.agent_product

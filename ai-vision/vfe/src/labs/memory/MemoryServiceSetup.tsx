@@ -50,6 +50,12 @@ interface MemoryServiceSetupProps {
   agentUuidFallback?: string
   guideOpen?: boolean
   onGuideOpenChange?: (open: boolean) => void
+  onIdentityConfirmed?: (identity: {
+    spaceId: string
+    product: string
+    uuid: string
+    status?: number
+  }) => void
   onOpenServiceView?: () => void
 }
 
@@ -66,12 +72,13 @@ export function MemoryServiceSetup({
   agentUuidFallback = "",
   guideOpen: controlledGuideOpen,
   onGuideOpenChange,
+  onIdentityConfirmed,
   onOpenServiceView,
 }: MemoryServiceSetupProps) {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
   const { currentSpace } = useSpace()
-  const { refreshAgents } = useAgent()
+  const { agents = [], refreshAgents } = useAgent()
   const spaceId = currentSpace?.id ?? ""
   const [internalGuide, setInternalGuide] = useState<{
     spaceId: string
@@ -203,6 +210,12 @@ export function MemoryServiceSetup({
         uuid: created.data.agent_uuid,
         status: created.data.status,
       })
+      onIdentityConfirmed?.({
+        spaceId: targetSpaceId,
+        product: agentProduct,
+        uuid: created.data.agent_uuid,
+        status: created.data.status,
+      })
       if (targetSpaceId === spaceId) setGuideOpen(true)
       void Promise.allSettled([
         refreshAgents({ silent: true }),
@@ -223,6 +236,9 @@ export function MemoryServiceSetup({
         currentSpace?.type === SpaceType.Business ? currentSpace.id : null
       )
     : ""
+  const inventoryHasConnectedUuid = agents.some(
+    (candidate) => candidate.uuid === connectedUuid
+  )
 
   return (
     <>
@@ -334,7 +350,9 @@ export function MemoryServiceSetup({
               >
                 {t("labs.memory.serviceSetup.viewGuide")}
               </Button>
-              {supportsDashboard && serviceViewHref ? (
+              {supportsDashboard &&
+              serviceViewHref &&
+              inventoryHasConnectedUuid ? (
                 <Button asChild size="sm">
                   <Link
                     to={serviceViewHref}
@@ -346,6 +364,18 @@ export function MemoryServiceSetup({
                       aria-hidden="true"
                     />
                   </Link>
+                </Button>
+              ) : supportsDashboard && connectedUuid ? (
+                <Button
+                  size="sm"
+                  disabled
+                  title={t("labs.memory.serviceSetup.openServiceViewPending")}
+                >
+                  <Loader2
+                    className="mr-1.5 size-3.5 animate-spin"
+                    aria-hidden="true"
+                  />
+                  {t("labs.memory.serviceSetup.openServiceViewPending")}
                 </Button>
               ) : null}
             </>

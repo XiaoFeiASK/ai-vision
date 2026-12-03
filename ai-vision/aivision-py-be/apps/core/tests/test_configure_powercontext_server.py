@@ -49,6 +49,8 @@ class ConfigurePowerContextServerTests(TestCase):
         self.assertEqual(verification["type"], "verification")
         steps = verification["steps"]
         self.assertTrue(any("API Keys" in step for step in steps))
+        self.assertTrue(any("Create query key" in step for step in steps))
+        self.assertFalse(any("Write key" in step for step in steps))
         self.assertTrue(any("OTEL_EXPORTER_OTLP_ENDPOINT" in step for step in steps))
         self.assertTrue(any("/api/public/otel" in step for step in steps))
         self.assertTrue(

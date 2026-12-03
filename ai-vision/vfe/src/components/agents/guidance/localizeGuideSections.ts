@@ -124,6 +124,10 @@ const PUBLISHED_SOURCE_ALIASES = [
   ],
   ["验证 Server 流量", "agentAccess.guide.powerContext.verifyTitle"],
   [
+    "在 Space 设置 → API Keys 中使用已保存的查询 SpaceKey；如需新建，选择 Create query key，并在创建后复制显示的值。",
+    "agentAccess.guide.powerContext.stepSpaceKey",
+  ],
+  [
     "在 Space 设置 → API Keys 中创建或复制当前空间的 SpaceKey（Write key）。",
     "agentAccess.guide.powerContext.stepSpaceKey",
   ],

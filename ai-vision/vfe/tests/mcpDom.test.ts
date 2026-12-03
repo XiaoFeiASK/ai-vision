@@ -4469,7 +4469,7 @@ test("PowerContext setup localizes seeded instructions and exposes the OTLP endp
               type: "verification",
               title: "验证 Server 流量",
               steps: [
-                "在 Space 设置 → API Keys 中创建或复制当前空间的 SpaceKey（Write key）。",
+                "在 Space 设置 → API Keys 中使用已保存的查询 SpaceKey；如需新建，选择 Create query key，并在创建后复制显示的值。",
                 "设置 POWERCONTEXT_SERVER_TRACING_ENABLED=true。",
                 "将 OTEL_EXPORTER_OTLP_ENDPOINT 设为上方复制的 OTLP Endpoint（https://<ai-vision>/api/public/otel）。",
               ],
@@ -4506,8 +4506,10 @@ test("PowerContext setup localizes seeded instructions and exposes the OTLP endp
     assert.match(body, /Credentials/)
     assert.match(body, /Verify Server traffic/)
     assert.match(body, /Space settings → API Keys/)
+    assert.match(body, /Create query key/)
     assert.match(body, /OTLP endpoint/)
     assert.match(body, /https:\/\/vision\.example\/api\/public\/otel/)
+    assert.doesNotMatch(body, /write key/i)
     assert.doesNotMatch(body, /Server 版本/)
     assert.doesNotMatch(body, /Server 空间/)
   } finally {
@@ -4601,6 +4603,173 @@ test("Memory observability offers one setup entry with import and shared-service
       /PowerContext Server setup/
     )
     assert.match(ui.document.body.textContent ?? "", /Agent UUID/)
+  } finally {
+    await ui.cleanup()
+  }
+})
+
+test("a service identity created from the card reopens in the chooser without another POST", async () => {
+  const ui = await fixture(
+    "/labs/memory?spaceId=space-a",
+    false,
+    1,
+    "stub",
+    "en-US",
+    true
+  )
+  const { MemoryPage } = ui.load<{ MemoryPage: ComponentType }>(
+    "labs/memory/MemoryPage.tsx"
+  )
+  const agentType = {
+    agent_name: "POWERCONTEXT_SERVER",
+    agent_product: "powercontext-server",
+    runtime_type: "powercontext-server",
+    display_name: "PowerContext Server",
+    display_scope: "ALL",
+    category: "CUSTOM",
+    description: "Shared Server identity",
+    icon: null,
+    capabilities: { service_identity: true, memory_provider: true },
+    setup_mode: "OTHER",
+    cli_command: null,
+    config_guide: {
+      schema: "v2",
+      sections: [
+        {
+          type: "verification",
+          title: "Verify Server traffic",
+          steps: ["Run the acceptance probe."],
+        },
+      ],
+    },
+  }
+  ui.setAgentResponder(async () => ({
+    agents: [],
+    agent_types: [agentType],
+    disabled_agents: [],
+  }))
+  let createCount = 0
+  ui.setResponder(async (path, init) => {
+    if (path.endsWith("/agents/create") && init?.method === "POST") {
+      createCount += 1
+      return new Response(
+        JSON.stringify({
+          code: 0,
+          message: "success",
+          data: { agent_uuid: "card-service-uuid", status: 2 },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } }
+      )
+    }
+    if (path.endsWith("/signoz/traces/list")) return { meta: { totalItems: 0 } }
+    if (path.includes("/api/public/onboarding/catalog.json"))
+      return { cdn_base: "https://vision.example" }
+    return path.includes("/observations?") ? observation : []
+  })
+  try {
+    await ui.render(createElement(MemoryPage))
+    await ui.click(button(ui.document, "Connect PowerContext Server"))
+    await ui.flush()
+
+    const close = button(ui.document, "Close")
+    assert.ok(close, "expected the auto-opened card guide to close")
+    await ui.click(close)
+
+    await ui.click(button(ui.document, "Connect to Memory Observability"))
+    const chooserRow = ui.document.querySelector(
+      '[data-testid="memory-setup-service-powercontext-server"]'
+    )
+    assert.ok(chooserRow)
+    assert.match(chooserRow.textContent ?? "", /Identity created/)
+    const guide = [...chooserRow.querySelectorAll("button")].find((candidate) =>
+      candidate.textContent?.includes("Setup guide")
+    )
+    assert.ok(guide, "expected the chooser to reuse the confirmed identity")
+    await ui.click(guide)
+    await ui.flush()
+
+    assert.match(ui.document.body.textContent ?? "", /card-service-uuid/)
+    assert.equal(createCount, 1)
+  } finally {
+    await ui.cleanup()
+  }
+})
+
+test("Open service view stays pending until the confirmed identity is in inventory", async () => {
+  const ui = await fixture(
+    "/labs/memory?spaceId=space-a",
+    false,
+    1,
+    "stub",
+    "en-US",
+    true
+  )
+  const { MemoryPage } = ui.load<{ MemoryPage: ComponentType }>(
+    "labs/memory/MemoryPage.tsx"
+  )
+  ui.setAgentResponder(async () => ({
+    agents: [
+      {
+        uuid: "codex-uuid",
+        agent_product: "Codex",
+        agent_name: "Codex",
+        runtime_type: "codex",
+        category: "agent",
+        status: 1,
+      },
+    ],
+    agent_types: [
+      {
+        agent_name: "POWERCONTEXT_SERVER",
+        agent_product: "powercontext-server",
+        runtime_type: "powercontext-server",
+        display_name: "PowerContext Server",
+        display_scope: "ALL",
+        category: "CUSTOM",
+        description: "Shared Server identity",
+        icon: null,
+        capabilities: { service_identity: true, memory_provider: true },
+        setup_mode: "OTHER",
+        cli_command: null,
+        config_guide: null,
+      },
+    ],
+    disabled_agents: [],
+  }))
+  ui.setResponder(async (path, init) => {
+    if (path.endsWith("/agents/create") && init?.method === "POST") {
+      return new Response(
+        JSON.stringify({
+          code: 0,
+          message: "success",
+          data: { agent_uuid: "pending-service-uuid", status: 2 },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } }
+      )
+    }
+    if (path.endsWith("/signoz/traces/list")) return { meta: { totalItems: 0 } }
+    if (path.includes("/api/public/onboarding/catalog.json"))
+      return { cdn_base: "https://vision.example" }
+    return path.includes("/observations?") ? observation : []
+  })
+  try {
+    await ui.render(createElement(MemoryPage))
+    await ui.click(button(ui.document, "Connect PowerContext Server"))
+    await ui.flush()
+
+    const close = button(ui.document, "Close")
+    assert.ok(close)
+    await ui.click(close)
+
+    const pending = button(ui.document, "Waiting for service inventory")
+    assert.ok(pending, "expected a pending service view action")
+    assert.equal(pending.hasAttribute("disabled"), true)
+    assert.equal(
+      [...ui.document.querySelectorAll("a")].some((candidate) =>
+        candidate.textContent?.includes("Open service view")
+      ),
+      false
+    )
   } finally {
     await ui.cleanup()
   }

@@ -411,15 +411,24 @@ class PowerContextServerAcceptance:
             calls.extend(server.get("recentCalls") or [])
         return calls
 
-    def _fresh_memory_calls(self, data, baseline_trace_ids, not_before):
+    def _fresh_memory_calls(
+        self,
+        data,
+        baseline_trace_ids,
+        not_before,
+        request_started_at,
+    ):
         """Select calls that provably belong to this invocation.
 
         1.5.x has no Scope ID, so a delayed export of an older call can appear
-        after the baseline read. Require its recorded timestamp to be at or
-        after this invocation; allow a small tolerance for clock skew.
+        after the baseline read. A timestamp inside the clock-skew allowance
+        but before this invocation is ambiguous: it could be a delayed call
+        from an earlier attempt or a current call whose producer clock is slow.
+        Return those separately so the caller can report an inconclusive run.
         """
         require_timestamp = self.expected_version.startswith("1.5")
         fresh = []
+        ambiguous = []
         for call in self._memory_calls(data):
             if str(call.get("traceId") or "") in baseline_trace_ids:
                 continue
@@ -431,8 +440,15 @@ class PowerContextServerAcceptance:
                 continue
             if not_before is not None and recorded_at < not_before:
                 continue
+            if (
+                require_timestamp
+                and request_started_at is not None
+                and recorded_at < request_started_at
+            ):
+                ambiguous.append(call)
+                continue
             fresh.append(call)
-        return fresh
+        return fresh, ambiguous
 
     def _read_memory_data(self, from_time, to_time, *, label):
         payload = self._call(
@@ -454,25 +470,94 @@ class PowerContextServerAcceptance:
             label="AI Vision Memory baseline",
         )
         return {
-            str(call.get("traceId"))
-            for call in self._memory_calls(data)
-            if call.get("traceId")
+            "traceIds": {
+                str(call.get("traceId"))
+                for call in self._memory_calls(data)
+                if call.get("traceId")
+            },
+            "overview": data.get("overview") or {},
         }
 
-    def read_memory(self, from_time, to_time, baseline_trace_ids, not_before):
+    def read_memory(
+        self,
+        from_time,
+        to_time,
+        baseline_trace_ids,
+        not_before,
+        request_started_at,
+        scope_id,
+        baseline_overview,
+    ):
         deadline = self.monotonic() + self.timeout
+        scope_version = not self.expected_version.startswith("1.5")
         while True:
             data = self._read_memory_data(
                 from_time,
                 to_time,
                 label="AI Vision Memory observation read",
             )
-            fresh = self._fresh_memory_calls(data, baseline_trace_ids, not_before)
-            if len(fresh) > 2:
-                raise AcceptanceError(
-                    "more than two new memory calls were recorded for this "
-                    "invocation; run the probe on an isolated Server or quiet window"
+            traces = {}
+            candidates = [
+                call
+                for call in self._memory_calls(data)
+                if str(call.get("traceId") or "") not in baseline_trace_ids
+            ]
+            if scope_version:
+                fresh = []
+                for call in candidates:
+                    operation = call.get("toolName")
+                    if operation not in OPERATIONS:
+                        continue
+                    try:
+                        trace = self.read_trace(
+                            call,
+                            scope_id,
+                            from_time,
+                            to_time,
+                            allow_other_scope=True,
+                        )
+                    except AcceptanceError as error:
+                        if any(
+                            marker in str(error)
+                            for marker in (
+                                "returned no spans",
+                                "lacks native spans",
+                                "returned another trace",
+                                "returned HTTP",
+                                "failed (HTTP",
+                            )
+                        ):
+                            continue
+                        raise
+                    if trace.get("scopeMissing"):
+                        raise AcceptanceError(
+                            f"Trace detail for {operation} did not report a Scope"
+                        )
+                    if trace.get("scopeMismatch"):
+                        continue
+                    fresh.append(call)
+                    traces[operation] = trace
+            else:
+                fresh, ambiguous = self._fresh_memory_calls(
+                    data,
+                    baseline_trace_ids,
+                    not_before,
+                    request_started_at,
                 )
+                if ambiguous:
+                    raise AcceptanceError(
+                        "cannot attribute new memory calls on PowerContext 1.5.x: "
+                        "a call was recorded inside the 2-second clock-skew window "
+                        "before this invocation, so a quick retry or delayed export "
+                        "cannot be distinguished from this run. Use a quiet window "
+                        "or rerun with PowerContext 1.6.0 so Scope ID correlates "
+                        "the calls"
+                    )
+                if len(fresh) > 2:
+                    raise AcceptanceError(
+                        "more than two new memory calls were recorded for this "
+                        "invocation; run the probe on an isolated Server or quiet window"
+                    )
             if len(fresh) == 2:
                 by_operation = {call.get("toolName"): call for call in fresh}
                 prepare = by_operation.get("prepare_context") or {}
@@ -483,12 +568,25 @@ class PowerContextServerAcceptance:
                 ):
                     break
             if self.monotonic() >= deadline:
+                if len(fresh) > 2:
+                    raise AcceptanceError(
+                        "more than two new memory calls matched the current Scope "
+                        "for this invocation; run the probe on an isolated Server "
+                        "or quiet window"
+                    )
                 if len(fresh) == 2:
                     raise AcceptanceError(
                         "two new memory calls arrived but search evidence is "
                         "incomplete; check the Server memory.search stage attributes"
                     )
                 if not fresh:
+                    if scope_version and candidates:
+                        raise AcceptanceError(
+                            "no new memory calls matched the current Scope; "
+                            "previous-Scope calls do not count. Check that the "
+                            "probe used the dedicated Agent credential and that "
+                            "the Server exported this invocation's spans"
+                        )
                     raise AcceptanceError(
                         "no new memory calls were recorded for this invocation; "
                         "previous calls in the overlapping window do not count. "
@@ -548,7 +646,7 @@ class PowerContextServerAcceptance:
             and recent_limit > 0
             and len(all_calls) >= recent_limit
         )
-        expected_overview = {
+        row_totals = {
             "calls": len(all_calls),
             "searchCalls": sum(
                 call.get("category") == "search" for call in all_calls
@@ -563,26 +661,44 @@ class PowerContextServerAcceptance:
                 call.get("status") not in {"ok", "error"} for call in all_calls
             ),
         }
-        for field, expected_value in expected_overview.items():
+        server = servers[0]
+        stats = server.get("stats") or {}
+        memory_stats = server.get("memoryStats") or {}
+        server_totals = {
+            "calls": stats.get("calls"),
+            "searchCalls": memory_stats.get("searchCalls"),
+            "totalHits": memory_stats.get("totalHits"),
+            "errors": stats.get("errors"),
+            "unknownStatusCalls": stats.get("unknownStatusCalls"),
+        }
+        for field, expected_value in server_totals.items():
+            if type(expected_value) is not int or expected_value < 0:
+                raise AcceptanceError(
+                    f"Memory API server totals.{field} is missing or invalid"
+                )
             reported = overview.get(field)
-            if type(reported) is not int or reported < 0:
+            if reported != expected_value:
                 raise AcceptanceError(
-                    f"Memory API overview.{field} is missing or invalid"
+                    f"Memory API overview.{field}={reported!r} does not match "
+                    f"the server total {expected_value}"
                 )
-            if rows_are_complete and reported != expected_value:
-                raise AcceptanceError(
-                    f"Memory API overview.{field}={reported} does not match the "
-                    f"{expected_value} calls returned in the same window"
-                )
-            if not rows_are_complete and reported < expected_value:
-                raise AcceptanceError(
-                    f"Memory API overview.{field}={reported} is smaller than the "
-                    f"{expected_value} calls returned in the same window"
-                )
+        if rows_are_complete:
+            for field, row_value in row_totals.items():
+                if row_value != server_totals[field]:
+                    raise AcceptanceError(
+                        f"Memory API server totals.{field}={server_totals[field]} "
+                        f"does not match the {row_value} calls returned in the "
+                        "same window"
+                    )
 
+        baseline_calls = baseline_overview.get("calls")
         fresh_overview = {
             **overview,
-            "baselineCallCount": len(all_calls) - len(fresh),
+            "baselineCallCount": (
+                baseline_calls
+                if type(baseline_calls) is int and baseline_calls >= 0
+                else None
+            ),
             "freshCalls": len(fresh),
             "freshSearchCalls": sum(
                 call.get("category") == "search" for call in fresh
@@ -603,7 +719,7 @@ class PowerContextServerAcceptance:
             "prepare_context": prepare["durationMs"],
             "capture_content_source": capture["durationMs"],
         }
-        return {"overview": fresh_overview, "calls": by_operation}
+        return {"overview": fresh_overview, "calls": by_operation, "traces": traces}
 
     def _trace_url(self, trace_id, from_time, to_time):
         query = urlencode(
@@ -629,7 +745,15 @@ class PowerContextServerAcceptance:
             and _scope_name(span) == "powercontext.server"
         ]
 
-    def read_trace(self, call, scope_id, from_time, to_time):
+    def read_trace(
+        self,
+        call,
+        scope_id,
+        from_time,
+        to_time,
+        *,
+        allow_other_scope=False,
+    ):
         operation = call["toolName"]
         trace_id = call["traceId"]
         payload = self._call(
@@ -701,6 +825,28 @@ class PowerContextServerAcceptance:
                 raise AcceptanceError(f"Trace detail for {operation} has a wrong unit")
             if _outcome(span) != "success":
                 raise AcceptanceError(f"Trace detail for {operation} did not report success")
+        reported_scopes = {
+            _scope_id(span) for span in (*application, *stage) if _scope_id(span)
+        }
+        if reported_scopes and reported_scopes != {scope_id}:
+            if allow_other_scope:
+                return {
+                    "traceId": trace_id,
+                    "spans": spans,
+                    "scopeMismatch": True,
+                }
+            raise AcceptanceError(f"Trace detail for {operation} has another Scope")
+        if not reported_scopes and self.expected_version.startswith("1.6"):
+            if allow_other_scope:
+                return {
+                    "traceId": trace_id,
+                    "spans": spans,
+                    "scopeMismatch": True,
+                    "scopeMissing": True,
+                }
+            raise AcceptanceError(
+                f"Trace detail for {operation} did not report a Scope"
+            )
         for span in (*application, *stage):
             reported_scope = _scope_id(span)
             if reported_scope and reported_scope != scope_id:
@@ -796,7 +942,7 @@ class PowerContextServerAcceptance:
         ai_vision = self.check_ai_vision()
         server = self.check_server()
         from_time = self.now() - timedelta(seconds=30)
-        baseline_trace_ids = self.read_memory_baseline(
+        baseline = self.read_memory_baseline(
             from_time,
             self.now() + timedelta(seconds=30),
         )
@@ -813,13 +959,17 @@ class PowerContextServerAcceptance:
         memory = self.read_memory(
             from_time,
             to_time,
-            baseline_trace_ids,
+            baseline["traceIds"],
             request_started_at - timedelta(seconds=2),
+            request_started_at,
+            scope_id,
+            baseline["overview"],
         )
-        prepare_trace = self.read_trace(
+        traces = memory.get("traces") or {}
+        prepare_trace = traces.get("prepare_context") or self.read_trace(
             memory["calls"]["prepare_context"], scope_id, from_time, to_time
         )
-        capture_trace = self.read_trace(
+        capture_trace = traces.get("capture_content_source") or self.read_trace(
             memory["calls"]["capture_content_source"], scope_id, from_time, to_time
         )
 

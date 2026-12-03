@@ -43,7 +43,7 @@ CONFIG_GUIDE = {
             "type": "verification",
             "title": "验证 Server 流量",
             "steps": [
-                "在 Space 设置 → API Keys 中创建或复制当前空间的 SpaceKey（Write key）。",
+                "在 Space 设置 → API Keys 中使用已保存的查询 SpaceKey；如需新建，选择 Create query key，并在创建后复制显示的值。",
                 "设置 POWERCONTEXT_SERVER_TRACING_ENABLED=true。",
                 "将 OTEL_EXPORTER_OTLP_ENDPOINT 设为上方复制的 OTLP Endpoint"
                 "（https://<ai-vision>/api/public/otel）。",

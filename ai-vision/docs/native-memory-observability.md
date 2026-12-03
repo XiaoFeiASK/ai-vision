@@ -38,7 +38,7 @@ Idempotent. Creates/restores `POWERCONTEXT_SERVER` (`agent_product=powercontext-
 - UI: **Memory observability → Shared memory services → Connect PowerContext Server**. The card reports recent trace activity from the selected service identity in the last 30 minutes and starts rapid verification only while its setup guide is open.
 - API: `POST /api/v1/spaces/<space-id>/agents/create` with `{"agent_product":"powercontext-server"}`.
 
-Record the **Agent UUID** and **SpaceKey** (Space settings → API Keys, write key). The identity is the global type; the Agent is the concrete instance in that Space.
+Record the **Agent UUID** and a query **SpaceKey** (use a saved query key, or in Space settings → API Keys select Create query key and copy the value when it is shown). The separate Write key row is not valid for the OTLP exporter. The identity is the global type; the Agent is the concrete instance in that Space.
 
 ### 3. Configure the Server
 
@@ -83,7 +83,7 @@ python3 powercontext_server_acceptance.py \
   --agent-uuid '<agent-uuid>'
 ```
 
-**Pass criteria**: PowerContext 1.6.0; exactly 2 new memory calls for this invocation; 1 search with 1 hit; both calls `ok` with duration; Trace has `canonical -> optional transport -> application -> stage` with the same span IDs; public Trace has the same chain. The Memory overview totals must match the calls returned in the same window. The probe snapshots existing trace IDs before sending its calls and, on 1.5.x, also requires new call timestamps at or after this invocation (allow 2 seconds of clock skew), so an overlapping lookback window cannot satisfy the run with a previous invocation's traces. A SpaceKey (`--space-key` or `AIVISION_SPACE_KEY`) is required for the public check; `--skip-public-trace` records `publicTraceChecked: false` and must not be reported as a full pass. The summary records the AI Vision build, SigNoz version and PowerContext version, the observed overview, and the fresh-call delta.
+**Pass criteria**: PowerContext 1.6.0; exactly 2 new memory calls for this invocation; 1 search with 1 hit; both calls `ok` with duration; Trace has `canonical -> optional transport -> application -> stage` with the same span IDs; public Trace has the same chain. The Memory overview totals must match the independent server totals, not the bounded `recentCalls` preview. The probe snapshots existing trace IDs before sending its calls. On 1.6.0 it selects candidates by the current Scope ID before applying the two-call limit, so a previous Scope or a slow producer clock cannot satisfy or abort the run; timestamp ordering is not used. On 1.5.x, which has no Scope ID, calls are accepted only at or after this invocation; a call inside the 2-second clock-skew allowance but before the invocation is reported as inconclusive instead of passing, because a quick retry cannot be distinguished from a delayed export. A SpaceKey (`--space-key` or `AIVISION_SPACE_KEY`) is required for the public check; `--skip-public-trace` records `publicTraceChecked: false` and must not be reported as a full pass. The summary records the AI Vision build, SigNoz version and PowerContext version, the observed overview, and the fresh-call delta.
 
 **Notes**
 
