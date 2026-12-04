@@ -57,6 +57,7 @@ interface SpaceKeyCreateResponse {
 interface UnifiedKeysSectionProps {
   writeKey?: CredentialInfo | null
   readKey?: CredentialInfo | null
+  canCreateKey?: boolean
   canManageKey?: boolean
   canRevealKey?: boolean
   onReveal?: (credentialId: number, title: string) => void
@@ -67,6 +68,7 @@ interface UnifiedKeysSectionProps {
 export default function UnifiedKeysSection({
   writeKey,
   readKey,
+  canCreateKey,
   canManageKey = false,
   canRevealKey = false,
   onReveal,
@@ -77,6 +79,7 @@ export default function UnifiedKeysSection({
   const { currentSpace } = useSpace()
   const queryClient = useQueryClient()
   const spaceId = currentSpace?.id ?? ""
+  const canCreateSpaceKey = canCreateKey ?? canManageKey
 
   const [createOpen, setCreateOpen] = useState(false)
   const [keyName, setKeyName] = useState("")
@@ -219,7 +222,7 @@ export default function UnifiedKeysSection({
   }
 
   const handleCreate = () => {
-    if (!canManageKey) return
+    if (!canCreateSpaceKey) return
     createMutation.mutate(keyName)
   }
 
@@ -271,7 +274,7 @@ export default function UnifiedKeysSection({
                   <span>
                     <Button
                       size="sm"
-                      disabled={!canManageKey}
+                      disabled={!canCreateSpaceKey}
                       onClick={() => {
                         setCreatedKey(null)
                         setKeyName("")
@@ -283,7 +286,7 @@ export default function UnifiedKeysSection({
                     </Button>
                   </span>
                 </TooltipTrigger>
-                {!canManageKey && (
+                {!canCreateSpaceKey && (
                   <TooltipContent>
                     <p>{t("spaceSettings.keys.adminCreateOnly")}</p>
                   </TooltipContent>
@@ -514,7 +517,7 @@ export default function UnifiedKeysSection({
 
       {/* Create dialog */}
       <Dialog
-        open={createOpen && canManageKey}
+        open={createOpen && canCreateSpaceKey}
         onOpenChange={(open) => !open && handleCloseCreate()}
       >
         <DialogContent size="form">
@@ -573,7 +576,7 @@ export default function UnifiedKeysSection({
                 </Button>
                 <Button
                   onClick={handleCreate}
-                  disabled={!canManageKey || createMutation.isPending}
+                  disabled={!canCreateSpaceKey || createMutation.isPending}
                 >
                   {createMutation.isPending
                     ? t("spaceSettings.keys.creating")

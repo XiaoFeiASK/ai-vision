@@ -4707,17 +4707,29 @@ test("Open service view stays pending until the confirmed identity is in invento
   const { MemoryPage } = ui.load<{ MemoryPage: ComponentType }>(
     "labs/memory/MemoryPage.tsx"
   )
+  let inventoryReady = false
   ui.setAgentResponder(async () => ({
-    agents: [
-      {
-        uuid: "codex-uuid",
-        agent_product: "Codex",
-        agent_name: "Codex",
-        runtime_type: "codex",
-        category: "agent",
-        status: 1,
-      },
-    ],
+    agents: inventoryReady
+      ? [
+          {
+            uuid: "pending-service-uuid",
+            agent_product: "powercontext-server",
+            agent_name: "POWERCONTEXT_SERVER",
+            runtime_type: "powercontext-server",
+            category: "CUSTOM",
+            status: 2,
+          },
+        ]
+      : [
+          {
+            uuid: "codex-uuid",
+            agent_product: "Codex",
+            agent_name: "Codex",
+            runtime_type: "codex",
+            category: "agent",
+            status: 1,
+          },
+        ],
     agent_types: [
       {
         agent_name: "POWERCONTEXT_SERVER",
@@ -4769,6 +4781,21 @@ test("Open service view stays pending until the confirmed identity is in invento
         candidate.textContent?.includes("Open service view")
       ),
       false
+    )
+
+    inventoryReady = true
+    await ui.click(button(ui.document, "Retry inventory"))
+    await ui.flush()
+    const serviceView = [...ui.document.querySelectorAll("a")].find(
+      (candidate) => candidate.textContent?.includes("Open service view")
+    )
+    assert.ok(serviceView, "expected retry to recover the confirmed identity")
+    assert.equal(
+      new URL(
+        serviceView.getAttribute("href")!,
+        "https://fixture.test"
+      ).searchParams.get("agent_uuid"),
+      "pending-service-uuid"
     )
   } finally {
     await ui.cleanup()

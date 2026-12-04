@@ -10,7 +10,9 @@ from apps.core.management.commands.configure_powercontext_server import (
     AGENT_PRODUCT,
     CONFIG_GUIDE,
 )
-from apps.core.models import AgentTypeConfig, DataSource
+from apps.core.models import AgentTypeConfig, DataSource, Space
+from apps.core.tests.helpers import create_local_user, create_test_agent
+from apps.core.trace_query.routing import resolve_trace_route
 
 
 class ConfigurePowerContextServerTests(TestCase):
@@ -26,7 +28,7 @@ class ConfigurePowerContextServerTests(TestCase):
         return output.getvalue()
 
     @patch.dict("os.environ", {"SIGNOZ_API_KEY": "test-key"}, clear=False)
-    def test_creates_dedicated_identity_and_three_default_routes(self):
+    def test_creates_dedicated_identity_and_three_service_routes(self):
         self.configure()
 
         identity = AgentTypeConfig.objects.get(agent_name=AGENT_NAME)
@@ -66,11 +68,67 @@ class ConfigurePowerContextServerTests(TestCase):
         )
         for route in routes:
             self.assertEqual(route.enabled, 1)
-            self.assertEqual(route.is_default, 1)
+            self.assertEqual(route.is_default, 0)
             self.assertIsNone(route.gmt_deleted)
             self.assertEqual(route.config["endpoint"], self.endpoint)
             self.assertEqual(route.config["agent_product_filter"], AGENT_PRODUCT)
             self.assertEqual(route.config["api_key"], "test-key")
+
+    @patch.dict("os.environ", {"SIGNOZ_API_KEY": "test-key"}, clear=False)
+    def test_keeps_the_existing_space_default_route_for_whole_space_queries(self):
+        owner = create_local_user("powercontext-route-owner")
+        space = Space.objects.create(
+            name="PowerContext Route Space",
+            type=2,
+            scope=1,
+            creator=owner,
+            status=1,
+        )
+        codex = AgentTypeConfig.objects.create(
+            agent_name="CODEX",
+            agent_product="Codex",
+            runtime_type="codex",
+            status=1,
+        )
+        codex_route = DataSource.objects.create(
+            agent_type=codex,
+            datasource_type="traces",
+            source_system="signoz",
+            enabled=1,
+            is_default=0,
+            config={
+                "endpoint": "http://codex-query",
+                "agent_product_filter": "Codex",
+                "api_key": "codex-key",
+            },
+        )
+        create_test_agent(
+            space=space,
+            agent_type=codex,
+            agent_product=codex.agent_product,
+            name="Codex",
+            status=1,
+        )
+        self.assertEqual(resolve_trace_route(space)[1], codex_route)
+
+        self.configure()
+
+        identity = AgentTypeConfig.objects.get(agent_name=AGENT_NAME)
+        create_test_agent(
+            space=space,
+            agent_type=identity,
+            agent_product=AGENT_PRODUCT,
+            name=identity.display_name,
+            status=2,
+        )
+        service_route = DataSource.objects.get(
+            agent_type=identity,
+            datasource_type="traces",
+            source_system="signoz",
+        )
+
+        self.assertEqual(service_route.is_default, 0)
+        self.assertEqual(resolve_trace_route(space), ("signoz", codex_route))
 
     @patch.dict("os.environ", {"SIGNOZ_API_KEY": "test-key"}, clear=False)
     def test_is_idempotent(self):

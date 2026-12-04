@@ -188,6 +188,8 @@ class FakeServer:
         prepare_status="ready",
         spans=None,
         public_spans=None,
+        quiet_memory_payload=None,
+        trace_sequences=None,
     ):
         self.version = version
         self.memory_status = memory_status
@@ -204,6 +206,9 @@ class FakeServer:
         self.baseline_memory_payload = baseline_memory_payload
         self.memory_reads = 0
         self.prepare_status = prepare_status
+        self.quiet_memory_payload = quiet_memory_payload or _memory_payload(calls=[])
+        self.trace_sequences = trace_sequences or {}
+        self.trace_reads = {}
         self.spans = spans or {
             "trace-prepare": _spans(
                 "trace-prepare",
@@ -292,14 +297,23 @@ class FakeServer:
             self.memory_reads += 1
             if self.memory_reads == 1:
                 return self.baseline_memory_status, self.baseline_memory_payload
+            if self.version.startswith("1.5") and self.memory_reads == 2:
+                return 200, self.quiet_memory_payload
             return self.memory_status, self.memory_payload
         if path.startswith("/api/v1/spaces/space-1/signoz/trace/"):
             trace_id = path.split("/trace/", 1)[1].removesuffix("/detail")
-            if trace_id not in self.spans:
+            sequence = self.trace_sequences.get(trace_id)
+            if sequence:
+                read_index = self.trace_reads.get(trace_id, 0)
+                self.trace_reads[trace_id] = read_index + 1
+                spans = sequence[min(read_index, len(sequence) - 1)]
+            else:
+                spans = self.spans.get(trace_id)
+            if spans is None:
                 return 404, {"detail": "trace not found"}
             return 200, {
                 "code": 0,
-                "data": {"traceId": trace_id, "spans": self.spans[trace_id]},
+                "data": {"traceId": trace_id, "spans": spans},
             }
         if path.startswith("/api/public/traces/"):
             trace_id = path.rsplit("/", 1)[-1]
@@ -432,6 +446,62 @@ class PowerContextServerAcceptanceTests(unittest.TestCase):
         with self.assertRaisesRegex(
             probe.AcceptanceError,
             "overview.calls=999 does not match the server total 200",
+        ):
+            _run(fake).run()
+
+    def test_capped_preview_rejects_totals_below_the_returned_rows(self):
+        previous_calls = []
+        for index in range(198):
+            prepare = index % 2 == 0
+            previous_calls.append(
+                {
+                    "toolName": (
+                        "prepare_context" if prepare else "capture_content_source"
+                    ),
+                    "category": "search" if prepare else None,
+                    "hits": 1 if prepare else None,
+                    "status": "ok",
+                    "durationMs": 1,
+                    "traceId": f"trace-previous-{index}",
+                    "spanId": f"previous-{index}",
+                }
+            )
+        calls = [
+            *previous_calls,
+            *_memory_payload()["data"]["servers"][0]["recentCalls"],
+        ]
+        payload = _memory_payload(
+            calls=calls,
+            overview={
+                "calls": 2,
+                "searchCalls": 1,
+                "totalHits": 1,
+                "errors": 0,
+                "unknownStatusCalls": 0,
+            },
+            servers=[
+                {
+                    "serverId": "powercontext",
+                    "stats": {
+                        "calls": 2,
+                        "durationSamples": 2,
+                        "errors": 0,
+                        "unknownStatusCalls": 0,
+                    },
+                    "memoryStats": {
+                        "searchCalls": 1,
+                        "totalHits": 1,
+                    },
+                    "recentCalls": calls,
+                }
+            ],
+        )
+        payload["data"]["limits"] = {"recentCalls": 200}
+        fake = FakeServer(memory_payload=payload)
+
+        with self.assertRaisesRegex(
+            probe.AcceptanceError,
+            "server totals.calls=2 is below the 200 calls returned",
         ):
             _run(fake).run()
 
@@ -608,7 +678,7 @@ class PowerContextServerAcceptanceTests(unittest.TestCase):
         fake = FakeServer(
             version="1.5.0",
             memory_payload=_timestamp_calls(
-                _memory_payload(), now
+                _memory_payload(), now + timedelta(seconds=3)
             ),
             spans={
                 "trace-prepare": _spans(
@@ -682,15 +752,6 @@ class PowerContextServerAcceptanceTests(unittest.TestCase):
             call["timestamp"] = (
                 now + timedelta(seconds=1 + index * 0.12)
             ).isoformat().replace("+00:00", "Z")
-        clock = [
-            now,
-            now,
-            now + timedelta(seconds=2),
-            now + timedelta(seconds=2),
-        ]
-
-        def tick():
-            return clock.pop(0) if len(clock) > 1 else clock[0]
 
         fake = FakeServer(
             version="1.5.0",
@@ -720,7 +781,29 @@ class PowerContextServerAcceptanceTests(unittest.TestCase):
             _run(
                 fake,
                 expected_version="1.5.0",
-                now=tick,
+                now=lambda: now,
+            ).run()
+
+    def test_1_5_fast_retry_without_index_wait_stays_inconclusive(self):
+        now = datetime.now(timezone.utc)
+        previous = _memory_payload()
+        for index, call in enumerate(
+            previous["data"]["servers"][0]["recentCalls"]
+        ):
+            call["timestamp"] = (
+                now + timedelta(seconds=1.5 + index * 0.12)
+            ).isoformat().replace("+00:00", "Z")
+        fake = FakeServer(version="1.5.0", memory_payload=previous)
+
+        with self.assertRaisesRegex(
+            probe.AcceptanceError,
+            "cannot attribute.*clock-skew.*quick retry.*quiet window",
+        ):
+            _run(
+                fake,
+                expected_version="1.5.0",
+                memory_index_wait=0,
+                now=lambda: now,
             ).run()
 
     def test_1_6_selects_the_current_scope_before_the_two_call_limit(self):
@@ -826,6 +909,93 @@ class PowerContextServerAcceptanceTests(unittest.TestCase):
         )
 
         summary = _run(fake, now=lambda: now).run()
+
+        self.assertEqual(summary["memory"]["freshCalls"], 2)
+        self.assertEqual(
+            summary["traces"]["prepare_context"]["traceId"], "trace-prepare"
+        )
+
+    def test_1_6_waits_for_a_current_scope_stage_to_appear(self):
+        capture_spans = _spans(
+            "trace-capture",
+            "capture_content_source",
+            "memory.capture",
+            **{"powercontext.memory.capture.source_count": 1},
+        )
+        incomplete_capture = [
+            span
+            for span in capture_spans
+            if span["attributes"]["powercontext.operation.unit"] != "stage"
+        ]
+        elapsed = [0.0]
+
+        def monotonic():
+            return elapsed[0]
+
+        def sleep(seconds):
+            elapsed[0] += seconds
+
+        fake = FakeServer(
+            trace_sequences={
+                "trace-capture": [incomplete_capture, capture_spans],
+            }
+        )
+
+        summary = _run(
+            fake,
+            timeout=2,
+            monotonic=monotonic,
+            sleep=sleep,
+        ).run()
+
+        self.assertEqual(summary["memory"]["freshCalls"], 2)
+        self.assertEqual(
+            summary["traces"]["capture_content_source"]["traceId"],
+            "trace-capture",
+        )
+
+    def test_1_6_current_pair_survives_an_uncorrelated_missing_scope_trace(self):
+        current_calls = _memory_payload()["data"]["servers"][0]["recentCalls"]
+        payload = _memory_payload(
+            calls=[
+                {
+                    "toolName": "prepare_context",
+                    "category": "search",
+                    "hits": 1,
+                    "status": "ok",
+                    "durationMs": 1,
+                    "traceId": "trace-pre-upgrade",
+                    "spanId": "prepare_context-transport",
+                },
+                *current_calls,
+            ]
+        )
+        fake = FakeServer(
+            memory_payload=payload,
+            spans={
+                "trace-prepare": _spans(
+                    "trace-prepare",
+                    "prepare_context",
+                    "memory.search",
+                    **{"powercontext.memory.search.result_count": 1},
+                ),
+                "trace-capture": _spans(
+                    "trace-capture",
+                    "capture_content_source",
+                    "memory.capture",
+                    **{"powercontext.memory.capture.source_count": 1},
+                ),
+                "trace-pre-upgrade": _spans(
+                    "trace-pre-upgrade",
+                    "prepare_context",
+                    "memory.search",
+                    include_scope=False,
+                    **{"powercontext.memory.search.result_count": 1},
+                ),
+            },
+        )
+
+        summary = _run(fake).run()
 
         self.assertEqual(summary["memory"]["freshCalls"], 2)
         self.assertEqual(

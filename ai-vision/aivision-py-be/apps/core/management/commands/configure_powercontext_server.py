@@ -135,7 +135,7 @@ class Command(BaseCommand):
             agent_product=AGENT_PRODUCT,
             agent_product_filter=AGENT_PRODUCT,
             endpoint=endpoint,
-            make_default=True,
+            make_default=False,
             stdout=self.stdout,
         )
 
@@ -147,6 +147,14 @@ class Command(BaseCommand):
                 gmt_deleted__isnull=True,
             )
         )
+        # This is a service-scoped route. A pending PowerContext identity must
+        # not replace the Space's existing default trace destination before it
+        # has any telemetry. Service-scoped queries still resolve a single
+        # non-default route for this Agent type.
+        for route in routes:
+            if route.is_default:
+                route.is_default = 0
+                route.save(update_fields=["is_default", "gmt_modified"])
         configured = {route.datasource_type: route for route in routes}
         if len(routes) != len(DATASOURCE_TYPES) or len(configured) != len(routes):
             raise CommandError(
@@ -160,10 +168,10 @@ class Command(BaseCommand):
             )
         for datasource_type in DATASOURCE_TYPES:
             route = configured[datasource_type]
-            if route.enabled != 1 or route.is_default != 1:
+            if route.enabled != 1:
                 raise CommandError(
                     f"SigNoz {datasource_type} route for PowerContext Server "
-                    "must be enabled and default"
+                    "must be enabled"
                 )
             if route.config.get("agent_product_filter") != AGENT_PRODUCT:
                 raise CommandError(

@@ -8,8 +8,9 @@ the same Trace chain. Run it against a quiet, dedicated Server identity so the
 two-call assertion is meaningful.
 
 The default target is 1.6.0. Pass --expected-version 1.5.0 for the regression
-baseline; 1.5.x does not emit powercontext.scope.id, so the probe verifies the
-isolated marker and parent chain instead of that attribute.
+baseline; 1.5.x does not emit powercontext.scope.id, so the probe requires a
+quiet period, then verifies the isolated marker and parent chain instead of
+that attribute.
 
 Credentials are read from options or environment variables and never printed.
 Memory content and raw query text are not written to the summary.
@@ -33,6 +34,7 @@ from urllib.request import Request, urlopen
 AGENT_PRODUCT = "powercontext-server"
 DEFAULT_VERSION = "1.6.0"
 DEFAULT_MEMORY_INDEX_WAIT = 2.0
+QUIET_PERIOD_SECONDS = 2.0
 OPERATIONS = ("prepare_context", "capture_content_source")
 LAYER_RANK = {"dependency": 0, "transport": 1, "application": 2}
 
@@ -478,6 +480,40 @@ class PowerContextServerAcceptance:
             "overview": data.get("overview") or {},
         }
 
+    def confirm_quiet_before_request(
+        self, from_time, to_time, baseline_trace_ids
+    ):
+        """Require an enforceable quiet window for versions without Scope IDs.
+
+        A delayed export from an earlier retry can only be attributed from its
+        timestamp on 1.5.x. Waiting here and confirming that no unseen call
+        appeared keeps a previous invocation out of the clock-skew allowance.
+        """
+        quiet_started_at = self.now()
+        self.sleep(QUIET_PERIOD_SECONDS)
+        data = self._read_memory_data(
+            from_time,
+            to_time,
+            label="AI Vision Memory quiet-period check",
+        )
+        unexpected = [
+            call
+            for call in self._memory_calls(data)
+            if str(call.get("traceId") or "") not in baseline_trace_ids
+        ]
+        if unexpected:
+            raise AcceptanceError(
+                "cannot attribute new memory calls on PowerContext 1.5.x: "
+                "a previously unseen call appeared during the required "
+                f"{QUIET_PERIOD_SECONDS:g}-second quiet period. Use a quiet "
+                "window or rerun with PowerContext 1.6.0 so Scope ID correlates "
+                "the calls"
+            )
+        return max(
+            self.now(),
+            quiet_started_at + timedelta(seconds=QUIET_PERIOD_SECONDS),
+        )
+
     def read_memory(
         self,
         from_time,
@@ -504,6 +540,9 @@ class PowerContextServerAcceptance:
             ]
             if scope_version:
                 fresh = []
+                current_candidates = 0
+                unresolved = []
+                missing_scope_candidates = 0
                 for call in candidates:
                     operation = call.get("toolName")
                     if operation not in OPERATIONS:
@@ -515,28 +554,27 @@ class PowerContextServerAcceptance:
                             from_time,
                             to_time,
                             allow_other_scope=True,
+                            defer_validation=True,
                         )
                     except AcceptanceError as error:
-                        if any(
-                            marker in str(error)
-                            for marker in (
-                                "returned no spans",
-                                "lacks native spans",
-                                "returned another trace",
-                                "returned HTTP",
-                                "failed (HTTP",
-                            )
-                        ):
-                            continue
-                        raise
-                    if trace.get("scopeMissing"):
-                        raise AcceptanceError(
-                            f"Trace detail for {operation} did not report a Scope"
-                        )
-                    if trace.get("scopeMismatch"):
+                        unresolved.append((call, str(error)))
+                        continue
+                    if trace.get("scopeMismatch") or trace.get("scopeMissing"):
+                        if trace.get("scopeMissing"):
+                            missing_scope_candidates += 1
+                        continue
+                    current_candidates += 1
+                    if trace.get("unresolved"):
+                        unresolved.append((call, trace["unresolved"]))
                         continue
                     fresh.append(call)
                     traces[operation] = trace
+                if current_candidates > 2:
+                    raise AcceptanceError(
+                        "more than two new memory calls matched the current Scope "
+                        "for this invocation; run the probe on an isolated Server "
+                        "or quiet window"
+                    )
             else:
                 fresh, ambiguous = self._fresh_memory_calls(
                     data,
@@ -568,12 +606,20 @@ class PowerContextServerAcceptance:
                 ):
                     break
             if self.monotonic() >= deadline:
-                if len(fresh) > 2:
-                    raise AcceptanceError(
-                        "more than two new memory calls matched the current Scope "
-                        "for this invocation; run the probe on an isolated Server "
-                        "or quiet window"
-                    )
+                if scope_version:
+                    if current_candidates > 2:
+                        raise AcceptanceError(
+                            "more than two new memory calls matched the current Scope "
+                            "for this invocation; run the probe on an isolated Server "
+                            "or quiet window"
+                        )
+                    if unresolved:
+                        candidate, detail = unresolved[-1]
+                        raise AcceptanceError(
+                            f"Trace evidence for current-Scope "
+                            f"{candidate.get('toolName') or 'memory call'} did not "
+                            f"become complete within the polling budget: {detail}"
+                        )
                 if len(fresh) == 2:
                     raise AcceptanceError(
                         "two new memory calls arrived but search evidence is "
@@ -581,6 +627,13 @@ class PowerContextServerAcceptance:
                     )
                 if not fresh:
                     if scope_version and candidates:
+                        if missing_scope_candidates:
+                            raise AcceptanceError(
+                                "no new memory calls matched the current Scope; "
+                                "current-era traces did not report a Scope. Check "
+                                "that the Server exports this invocation with "
+                                "powercontext.scope.id"
+                            )
                         raise AcceptanceError(
                             "no new memory calls matched the current Scope; "
                             "previous-Scope calls do not count. Check that the "
@@ -690,6 +743,14 @@ class PowerContextServerAcceptance:
                         f"does not match the {row_value} calls returned in the "
                         "same window"
                     )
+        else:
+            for field, row_value in row_totals.items():
+                if server_totals[field] < row_value:
+                    raise AcceptanceError(
+                        f"Memory API server totals.{field}={server_totals[field]} "
+                        f"is below the {row_value} calls returned in the bounded "
+                        "preview"
+                    )
 
         baseline_calls = baseline_overview.get("calls")
         fresh_overview = {
@@ -753,6 +814,7 @@ class PowerContextServerAcceptance:
         to_time,
         *,
         allow_other_scope=False,
+        defer_validation=False,
     ):
         operation = call["toolName"]
         trace_id = call["traceId"]
@@ -771,15 +833,49 @@ class PowerContextServerAcceptance:
         if stored_trace_id != trace_id:
             raise AcceptanceError(f"Trace detail for {operation} returned another trace")
 
-        if allow_other_scope:
-            reported_scope_ids = {_scope_id(span) for span in spans if _scope_id(span)}
-            if reported_scope_ids and scope_id not in reported_scope_ids:
-                return {
-                    "traceId": trace_id,
-                    "spans": spans,
-                    "scopeMismatch": True,
-                }
+        reported_scope_ids = {_scope_id(span) for span in spans if _scope_id(span)}
+        scope_relation = (
+            "missing"
+            if not reported_scope_ids
+            else ("current" if scope_id in reported_scope_ids else "other")
+        )
+        if allow_other_scope and scope_relation == "other":
+            return {
+                "traceId": trace_id,
+                "spans": spans,
+                "scopeMismatch": True,
+            }
 
+        try:
+            return self._validate_trace(
+                call,
+                scope_id,
+                trace_id,
+                spans,
+                allow_other_scope=allow_other_scope,
+            )
+        except AcceptanceError as error:
+            if not defer_validation:
+                raise
+            return {
+                "traceId": trace_id,
+                "spans": spans,
+                "scopeCurrent": scope_relation == "current",
+                "scopeMissing": scope_relation == "missing",
+                "scopeMismatch": scope_relation == "other",
+                "unresolved": str(error),
+            }
+
+    def _validate_trace(
+        self,
+        call,
+        scope_id,
+        trace_id,
+        spans,
+        *,
+        allow_other_scope,
+    ):
+        operation = call["toolName"]
         candidates = [
             span
             for span in spans
@@ -960,7 +1056,16 @@ class PowerContextServerAcceptance:
         if self.memory_index_wait > 0:
             self.sleep(self.memory_index_wait)
 
+        quiet_until = None
+        if self.expected_version.startswith("1.5"):
+            quiet_until = self.confirm_quiet_before_request(
+                from_time,
+                self.now() + timedelta(seconds=30),
+                baseline["traceIds"],
+            )
         request_started_at = self.now()
+        if quiet_until is not None and request_started_at < quiet_until:
+            request_started_at = quiet_until
         self.prepare_context(scope_id, marker)
         self.capture_content(scope_id, marker)
         to_time = self.now() + timedelta(seconds=30)

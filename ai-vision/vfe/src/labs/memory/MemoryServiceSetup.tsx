@@ -93,6 +93,7 @@ export function MemoryServiceSetup({
     uuid: string
     status?: number
   } | null>(null)
+  const [inventoryRefreshPending, setInventoryRefreshPending] = useState(false)
   const canManage =
     currentSpace?.role === 1 ||
     currentSpace?.permissions?.includes("agent.manage") === true
@@ -224,6 +225,17 @@ export function MemoryServiceSetup({
       ])
     },
   })
+
+  const retryInventory = async () => {
+    if (!connectedUuid || inventoryRefreshPending) return
+    setInventoryRefreshPending(true)
+    try {
+      await refreshAgents({ silent: true })
+      await queryClient.invalidateQueries({ queryKey: ["agents", spaceId] })
+    } finally {
+      setInventoryRefreshPending(false)
+    }
+  }
 
   if (!agent && !canManage) return null
 
@@ -366,17 +378,33 @@ export function MemoryServiceSetup({
                   </Link>
                 </Button>
               ) : supportsDashboard && connectedUuid ? (
-                <Button
-                  size="sm"
-                  disabled
-                  title={t("labs.memory.serviceSetup.openServiceViewPending")}
-                >
-                  <Loader2
-                    className="mr-1.5 size-3.5 animate-spin"
-                    aria-hidden="true"
-                  />
-                  {t("labs.memory.serviceSetup.openServiceViewPending")}
-                </Button>
+                <>
+                  <Button
+                    size="sm"
+                    disabled
+                    title={t("labs.memory.serviceSetup.openServiceViewPending")}
+                  >
+                    <Loader2
+                      className="mr-1.5 size-3.5 animate-spin"
+                      aria-hidden="true"
+                    />
+                    {t("labs.memory.serviceSetup.openServiceViewPending")}
+                  </Button>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={inventoryRefreshPending}
+                    onClick={() => void retryInventory()}
+                  >
+                    {inventoryRefreshPending ? (
+                      <Loader2
+                        className="mr-1.5 size-3.5 animate-spin"
+                        aria-hidden="true"
+                      />
+                    ) : null}
+                    {t("labs.memory.serviceSetup.retryInventory")}
+                  </Button>
+                </>
               ) : null}
             </>
           ) : canManage ? (
