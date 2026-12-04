@@ -921,7 +921,12 @@ for (const source of ["OTel", "Langfuse"] as const) {
       .click()
     await expect
       .poll(() => page.evaluate(() => navigator.clipboard.readText()))
-      .toBe(JSON.stringify(message, null, 2))
+      // Raw mode shows the span's recorded input, not the derived message.
+      .toBe(
+        source === "OTel"
+          ? JSON.stringify(rootInput)
+          : JSON.stringify(message, null, 2)
+      )
   })
 }
 
