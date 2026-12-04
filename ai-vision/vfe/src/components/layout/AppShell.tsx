@@ -107,6 +107,9 @@ import {
   shouldSyncAgentUrl,
 } from "@/agents/lib/agentDashboardRoute"
 import { NotificationBanner } from "@/components/layout/NotificationBanner"
+import { selectUpdate } from "@/features/version-updates/releaseInfo"
+import { useReleaseUpdates } from "@/features/version-updates/useReleaseUpdates"
+import { useVersionObservation } from "@/features/version-updates/useVersionObservation"
 import {
   isDiagnosisPath,
   markDiagnosisNewBadgeSeen,
@@ -169,12 +172,39 @@ function HelpMenu() {
   const guide = useProductGuide()
   const { t } = useTranslation()
   const { currentSpace } = useSpace()
+  const { backend } = useVersionObservation()
+  const { release, ignoredVersion, ignore } = useReleaseUpdates({
+    enabled:
+      backend.status === "ready"
+        ? backend.observation.update_check_enabled !== false
+        : undefined,
+  })
+  const { target } = selectUpdate(
+    backend.observation?.expected ?? null,
+    release
+  )
+  const notify = target && target.version !== ignoredVersion
 
   return (
     <DropdownMenu modal={false}>
       <DropdownMenuTrigger asChild>
-        <Button variant="ghost" size="icon" aria-label={t("about.helpMenu")}>
+        <Button
+          variant="ghost"
+          size="icon"
+          className="relative"
+          aria-label={
+            notify
+              ? t("aboutHelp.available", { version: target.version })
+              : t("about.helpMenu")
+          }
+        >
           <HelpCircle />
+          {notify && (
+            <span
+              aria-hidden="true"
+              className="absolute top-1 right-1 size-2 rounded-full bg-violet-600 ring-2 ring-background dark:bg-violet-400"
+            />
+          )}
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-56">
@@ -214,11 +244,29 @@ function HelpMenu() {
         <MonthlyReviewMenuItem label={t("common.monthlyReview")} />
         <DropdownMenuSeparator />
         <DropdownMenuItem asChild className="font-normal">
-          <NavLink to="/about">
+          <NavLink
+            to={
+              notify
+                ? "/about?release=" + encodeURIComponent(target.version)
+                : "/about"
+            }
+          >
             <Info />
-            {t("about.menu")}
+            <span>
+              {t("about.menu")}
+              {notify && (
+                <span className="block text-xs text-muted-foreground">
+                  {t("aboutHelp.newVersion", { version: target.version })}
+                </span>
+              )}
+            </span>
           </NavLink>
         </DropdownMenuItem>
+        {notify && (
+          <DropdownMenuItem onSelect={() => ignore(target.version)}>
+            {t("aboutHelp.ignore")}
+          </DropdownMenuItem>
+        )}
       </DropdownMenuContent>
     </DropdownMenu>
   )

@@ -4,6 +4,7 @@ import type {
   NativeTraceDetailResponse,
   OTelSpan,
 } from "../../src/components/traces-otel/types"
+import { localVersionObservation } from "./version.fixtures"
 
 const uiResources = Object.fromEntries(
   ["zh-CN", "en-US", "ja-JP"].map((locale) => [
@@ -259,6 +260,8 @@ export async function mcpPage(
         body: request.postDataJSON(),
         csrf: request.headers()["x-csrftoken"],
       })
+    if (path === "/api/v1/version" && method === "GET")
+      return ok(localVersionObservation)
     if (path === "/api/v1/auth/me" || path === "/api/v1/user/me")
       return ok({
         user_uuid: "reviewer",

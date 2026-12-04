@@ -13,6 +13,8 @@ from django.views.decorators.cache import never_cache
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_GET
 
+from aivision_backend.releases import update_check_enabled
+
 BUILD_INFO_PATH = Path(__file__).resolve().with_name("build-info.json")
 MAX_BUILD_INFO_BYTES = 16 * 1024
 IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:+-]{0,127}")
@@ -297,6 +299,7 @@ def version_info(request):
                 .replace("+00:00", "Z"),
                 "scope": "responding_instance",
                 "expected": read_installed_release(),
+                "update_check_enabled": update_check_enabled(),
             },
         }
     )

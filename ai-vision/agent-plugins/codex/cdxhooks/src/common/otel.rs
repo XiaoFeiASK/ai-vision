@@ -1747,10 +1747,11 @@ fn build_skill_invocation_span(
     let duration_ms = end.saturating_sub(start) / 1_000_000;
     let call_id = skill_invocation_call_id(turn, invocation, skill_name);
 
+    let invocation_source = invocation_source_name(invocation.source);
     let arguments = json!({
         "skill": skill_name,
         "invocation": invocation.raw_placeholder,
-        "source": invocation_source_name(invocation.source),
+        "source": invocation_source,
         "byte_range": match (invocation.byte_start, invocation.byte_end) {
             (Some(start), Some(end)) => json!({"start":start,"end":end}),
             _ => Value::Null,
@@ -1790,6 +1791,7 @@ fn build_skill_invocation_span(
         OtelAttribute::string("gen_ai.tool.call.result", &output_text),
         OtelAttribute::string("gen_ai.tool.name", &span_name),
         OtelAttribute::string("gen_ai.tool.call.id", &call_id),
+        OtelAttribute::string("agentic.skill.invocation.source", invocation_source),
         OtelAttribute::string("ant.username", username),
         OtelAttribute::string("user.id", username),
         OtelAttribute::int_as_string("agentic.tool.duration_ms", duration_ms as i64),
@@ -7034,30 +7036,92 @@ mod tests {
     }
 
     #[test]
-    fn test_skill_invocation_privacy_redacts_arguments_and_result() {
-        let mut turn = make_turn();
-        let invocation =
+    fn test_skill_invocation_privacy_keeps_only_safe_source_metadata() {
+        let turn = make_turn();
+        let mut invocation =
             skill_invocation("analyze", 0, "2026-03-28T08:00:01.000Z", Some(0), Some(8));
-        turn.skill_invocations = vec![invocation.clone()];
-        let span = build_skill_invocation_span(
-            "trace",
-            "root",
-            &turn,
-            &invocation,
-            "analyze",
-            &iso_to_nanos(&turn.user_timestamp),
-            &iso_to_nanos(&turn.completion_timestamp),
-            "user",
-            "sess",
-            "chat",
-            true,
-        );
-        let span = serde_json::to_value(span).expect("serialize skill span");
-        let arguments = attr_string(span_attrs(&span), "gen_ai.tool.call.arguments");
-        let result = attr_string(span_attrs(&span), "gen_ai.tool.call.result");
+        for (source, expected) in [
+            (
+                SkillInvocationSource::CodexTextElement,
+                "codex_text_element",
+            ),
+            (
+                SkillInvocationSource::CommandPathFallback,
+                "command_path_fallback",
+            ),
+        ] {
+            invocation.source = source;
+            let span = build_skill_invocation_span(
+                "trace",
+                "root",
+                &turn,
+                &invocation,
+                "analyze",
+                &iso_to_nanos(&turn.user_timestamp),
+                &iso_to_nanos(&turn.completion_timestamp),
+                "user",
+                "sess",
+                "chat",
+                true,
+            );
+            let span = serde_json::to_value(span).expect("serialize skill span");
+            let attributes = span_attrs(&span);
+            assert_eq!(
+                attr_string(attributes, "gen_ai.tool.call.arguments"),
+                Some("[REDACTED]")
+            );
+            assert_eq!(
+                attr_string(attributes, "gen_ai.tool.call.result"),
+                Some("[REDACTED]")
+            );
+            assert_eq!(
+                attr_string(attributes, "agentic.skill.invocation.source"),
+                Some(expected)
+            );
+        }
+    }
 
-        assert_eq!(arguments, Some("[REDACTED]"));
-        assert_eq!(result, Some("[REDACTED]"));
+    #[test]
+    fn test_zero_count_does_not_export_a_physical_skill_read_in_privacy_mode() {
+        let _mode = TestPrivacyModeGuard::set(true);
+        let path = "/private/.codex/skills/deploy/SKILL.md";
+        for (args, derived) in [
+            ("-n 0", false),
+            ("-c0", false),
+            ("--lines=00", false),
+            ("-n 1", true),
+        ] {
+            let lines = vec![
+                json!({"timestamp":"2026-11-27T08:00:00.000Z","type":"event_msg","payload":{"type":"task_started","turn_id":"turn-probe"}}),
+                json!({"timestamp":"2026-11-27T08:00:01.000Z","type":"response_item","payload":{"type":"function_call","name":"exec_command","call_id":"read-probe","arguments":json!({"cmd":format!("tail {args} {path}")}).to_string()}}),
+                json!({"timestamp":"2026-11-27T08:00:02.000Z","type":"response_item","payload":{"type":"function_call_output","call_id":"read-probe","output":"Exit code: 0\nOutput:\n"}}),
+                json!({"timestamp":"2026-11-27T08:00:03.000Z","type":"event_msg","payload":{"type":"task_complete","turn_id":"turn-probe"}}),
+            ];
+            let turns = crate::common::transcript::build_turns(&lines);
+            let body = build_otel_export_request_for_turn(
+                turns.last().unwrap(),
+                1,
+                "sess",
+                "user",
+                "1",
+                None,
+            );
+            let physical = exported_spans(&body)
+                .iter()
+                .find(|span| {
+                    attr_string(span_attrs(span), "gen_ai.tool.call.id") == Some("read-probe")
+                })
+                .expect("shell span remains inspectable");
+            assert_eq!(
+                span_attrs(physical).iter().any(|attribute| {
+                    attribute["key"] == "agentic.tool.derived"
+                        && attribute["value"]["boolValue"] == true
+                }),
+                derived,
+                "tail {args}"
+            );
+            assert!(!body.to_string().contains(path));
+        }
     }
 
     #[test]

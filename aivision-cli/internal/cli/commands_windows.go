@@ -9,7 +9,7 @@ func platformCommand(cmd string, args []string) (bool, error) {
 		return true, err
 	}
 	switch cmd {
-	case "agent", "cast", "connect", "destroy", "forge", "gauge", "gen", "generate", "logs", "plugin", "redeploy", "seed", "status":
+	case "agent", "cast", "connect", "destroy", "forge", "gauge", "gen", "generate", "logs", "plugin", "redeploy", "release", "seed", "status":
 		return true, fmt.Errorf("%s is unavailable in the Windows remote client; use a Linux or macOS CLI for local deployment and Agent installation", cmd)
 	default:
 		return false, nil

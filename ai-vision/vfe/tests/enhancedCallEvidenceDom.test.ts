@@ -4,6 +4,7 @@ import { createRequire } from "node:module"
 import { dirname, resolve } from "node:path"
 import test from "node:test"
 import { fileURLToPath } from "node:url"
+import { hashKey } from "@tanstack/react-query"
 import { act, createElement, type ComponentType } from "react"
 import { createRoot } from "react-dom/client"
 import { JSDOM } from "jsdom"
@@ -50,6 +51,7 @@ function components() {
       }),
     },
     "@tanstack/react-query": {
+      hashKey,
       useQuery: (options: { queryKey: unknown[]; enabled?: boolean }) => {
         queries.push(options)
         const key = options.queryKey.join("/")
@@ -1175,21 +1177,25 @@ test("native cards retain reported status when output is absent from input-only 
               `labs.${kind}.span.title`
           )!
           assert.ok(card)
+          // The Skill card reports its own outcome wording (issue #77): a
+          // completed call versus a result that was not reported.
+          const [ok, unknown] =
+            kind === "skill"
+              ? [
+                  "labs\\.skill\\.span\\.resultlabs\\.skill\\.span\\.completed",
+                  "labs\\.skill\\.span\\.resultlabs\\.skill\\.span\\.unreported",
+                ]
+              : [
+                  `labs\\.${kind}\\.span\\.succeeded`,
+                  "spanContent\\.statusUnknown",
+                ]
           assert.match(
             card.textContent!,
-            new RegExp(
-              code === "OK"
-                ? `labs\\.${kind}\\.span\\.succeeded`
-                : "spanContent\\.statusUnknown"
-            )
+            new RegExp(code === "OK" ? ok : unknown)
           )
           assert.doesNotMatch(
             card.textContent!,
-            new RegExp(
-              code === "OK"
-                ? "spanContent\\.statusUnknown"
-                : `labs\\.${kind}\\.span\\.succeeded`
-            )
+            new RegExp(code === "OK" ? unknown : ok)
           )
         }
       }

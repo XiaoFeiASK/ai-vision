@@ -28,6 +28,7 @@ export type SkillConfigSummary = Omit<SkillConfig, "raw">
 
 export interface SkillCallRef {
   name: string
+  version?: string
   derived: boolean
   traceId: string
   spanId: string
@@ -98,6 +99,7 @@ export interface SkillQueryParams {
   from?: string
   to?: string
   agentUuid?: string
+  sourceSystem?: "signoz"
 }
 
 export type SkillLoadState = "loading" | "error" | "ready"

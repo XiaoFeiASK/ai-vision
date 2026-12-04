@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/golang/snappy"
+	"github.com/klauspost/compress/zstd"
 	"go.opentelemetry.io/collector/component"
 	"go.opentelemetry.io/collector/component/componenttest"
 	"go.opentelemetry.io/collector/config/configauth"
@@ -149,14 +150,21 @@ func TestOTLPHTTPCompressedTrace(t *testing.T) {
 	client := &http.Client{Timeout: 5 * time.Second}
 	t.Cleanup(client.CloseIdleConnections)
 	payload := exportPayload(t, "traces", "json")
-	for _, encoding := range []string{"gzip", "snappy"} {
+	for _, encoding := range []string{"gzip", "snappy", "zstd"} {
 		t.Run(encoding, func(t *testing.T) {
 			var body bytes.Buffer
 			var writer io.WriteCloser
-			if encoding == "gzip" {
+			switch encoding {
+			case "gzip":
 				writer = gzip.NewWriter(&body)
-			} else {
+			case "snappy":
 				writer = snappy.NewBufferedWriter(&body)
+			case "zstd":
+				var err error
+				writer, err = zstd.NewWriter(&body)
+				if err != nil {
+					t.Fatal(err)
+				}
 			}
 			if _, err := writer.Write(payload); err != nil {
 				t.Fatal(err)

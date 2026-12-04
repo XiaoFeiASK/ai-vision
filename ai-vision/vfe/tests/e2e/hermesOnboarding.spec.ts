@@ -1,5 +1,6 @@
 import { expect, test, type Locator, type Page } from "@playwright/test"
 import { prepare, uiText } from "./traceLabs.fixtures"
+import { localVersionObservation } from "./version.fixtures"
 
 const agentUuid = "11111111-1111-4111-8111-111111111111"
 const spaceKey = "synthetic-hermes-ui-fixture-key"
@@ -22,6 +23,8 @@ async function hermesMarket(
     const method = request.method()
     const ok = (data: unknown) =>
       route.fulfill({ json: { code: 0, message: "success", data } })
+    if (path === "/api/v1/version" && method === "GET")
+      return ok(localVersionObservation)
     if (path === "/api/v1/user/me" || path === "/api/v1/auth/me")
       return ok({
         user_uuid: "reviewer",

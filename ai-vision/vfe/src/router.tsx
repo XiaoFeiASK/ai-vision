@@ -58,7 +58,9 @@ const routes: RouteObject[] = [
     path: "/about",
     element: (
       <AuthGuard>
-        <AboutPage />
+        <UserProvider>
+          <AboutPage />
+        </UserProvider>
       </AuthGuard>
     ),
   },

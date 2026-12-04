@@ -363,7 +363,7 @@ fn attached_line_count(token: &str) -> bool {
         },
         None => rest,
     };
-    digits.parse::<i64>().is_ok()
+    digits.parse::<i64>().is_ok_and(|count| count != 0)
 }
 
 fn skill_read_from_argv(arguments: &[&str]) -> Option<String> {
@@ -374,7 +374,7 @@ fn skill_read_from_argv(arguments: &[&str]) -> Option<String> {
         "head" | "tail" => match operands {
             [_] | ["--", _] => operands,
             ["-n" | "-c" | "--lines" | "--bytes", count, path @ ..]
-                if count.parse::<i64>().is_ok() =>
+                if count.parse::<i64>().is_ok_and(|count| count != 0) =>
             {
                 path
             }

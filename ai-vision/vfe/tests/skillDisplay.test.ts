@@ -46,6 +46,10 @@ const {
   nativeSkillName,
   resolveCountedSkillSpans,
   failedSkillReadName,
+  skillConfigVersion,
+  resolveSkillRelatedSpans,
+  resolveSkillReadEvidence,
+  resolveSkillSpanDetail,
   splitSkillFrontmatter,
   stripRepeatedTitleHeading,
 } = load<typeof import("../src/labs/skill/skillDisplay.ts")>(
@@ -53,6 +57,399 @@ const {
 )
 
 const TOOL = { "gen_ai.span.kind": "TOOL" }
+
+test("entry recognition uses complete reader operands, including argv payloads", () => {
+  const path = "skills/.system/deploy/SKILL.md"
+  for (const command of [
+    `cat ${path}.bak`,
+    `cat /tmp/not-${path}`,
+    `cat /tmp/notes # ignored; cat ${path}`,
+    `cat /tmp/notes >${path}`,
+    `grep -F ${path} /tmp/notes`,
+    `grep -e ${path} /tmp/notes`,
+    `sed '${path}' /tmp/notes`,
+    ["grep", "-F", path, "/tmp/notes"],
+  ]) {
+    assert.equal(
+      resolveSkillSpanInfo({
+        ...TOOL,
+        "gen_ai.tool.call.arguments": JSON.stringify({ command }),
+      }),
+      null,
+      JSON.stringify(command)
+    )
+  }
+  for (const command of [`grep -F needle ${path}`, ["cat", path]]) {
+    const fields = resolveSkillDetailFields({
+      ...TOOL,
+      "gen_ai.tool.call.arguments": JSON.stringify({ command }),
+    })
+    assert.equal(fields?.entryReadPath, path)
+  }
+})
+
+test("the Codex static exec wrapper exposes a linked physical reader, not a logical load", () => {
+  const { call, read } = linkedCallFixture()
+  const command = `cmd: "sed -n '1,220p' /Users/test/.agents/skills/data-retention/SKILL.md"`
+  const options = 'yield_time_ms: 10000, "workdir": "/tmp/a,b", tty: false'
+  for (const source of [
+    `const result = await tools.exec_command({${command}, ${options}}); text(result.output);`,
+    `// Read the skill instructions.\n/* Load entry. */\nconst result = await tools.exec_command({${options}, ${command},}); text(result.output);`,
+    `text((await tools.exec_command({${command}})).output);`,
+    `async function main() {\n  return await tools.exec_command({${command}});\n}`,
+    `const {output} = await tools.exec_command({${command}}); text(output);`,
+    `let { output } = await tools.exec_command({${options}, ${command},})\ntext(output)`,
+  ]) {
+    const wrapped = {
+      ...read,
+      attributes: {
+        ...TOOL,
+        "agentic.tool.type": "skill",
+        "agentic.tool.name": "data-retention",
+        "agentic.tool.raw_name": "exec",
+        "agentic.tool.derived": true,
+        "gen_ai.tool.call.arguments": JSON.stringify(source),
+        "gen_ai.tool.call.result": "Exit code: 0\nOutput:\n# Retention",
+      },
+    }
+    assert.equal(
+      resolveSkillDetailFields(wrapped.attributes)?.entryReadPath,
+      "skills/data-retention/SKILL.md"
+    )
+    assert.deepEqual(resolveSkillReadEvidence(wrapped), {
+      read: "ok",
+      call: "ok",
+    })
+    assert.equal(resolveSkillRelatedSpans(call, [call, wrapped]).read, wrapped)
+    assert.equal(resolveSkillRelatedSpans(wrapped, [call, wrapped]).call, call)
+    assert.deepEqual(resolveCountedSkillSpans([wrapped]).counted, [wrapped])
+    const failed = {
+      ...wrapped,
+      attributes: {
+        ...wrapped.attributes,
+        "gen_ai.tool.call.result": JSON.stringify([
+          { type: "input_text", text: "Exit code: 1\nOutput:\n" },
+        ]),
+      },
+    }
+    assert.deepEqual(resolveSkillReadEvidence(failed), {
+      call: "error",
+      read: "error",
+    })
+    assert.deepEqual(resolveCountedSkillSpans([failed]).failedReads, [failed])
+  }
+  for (const source of [
+    '// tools.exec_command({cmd: "cat skills/data-retention/SKILL.md"});',
+    `/* tools.exec_command({${command}}); */`,
+    `text((await tools.exec_command({${command} + suffix})).output);`,
+    `async function main() { return await tools.exec_command({${command} + suffix}); }`,
+    `async function main() { return\nawait tools.exec_command({${command}}); }`,
+    `const {output} = await tools.exec_command({${command} + suffix}); text(output);`,
+    `const {output} = await tools.exec_command({${command}}); await tools.exec_command({cmd: 'true'}); text(output);`,
+    'tools.exec_command({cmd: "cat skills/data-retention/SKILL.md" + suffix});',
+    `tools.exec_command({yield_time_ms: timeout, ${command}});`,
+    `tools.exec_command({...options, ${command}});`,
+    `tools.exec_command({${command}, command: "true"});`,
+    String.raw`tools.exec_command({"c\u006dd": "true", ${command}});`,
+  ]) {
+    assert.equal(
+      resolveSkillDetailFields({
+        ...TOOL,
+        "agentic.tool.raw_name": "exec",
+        "gen_ai.tool.call.arguments": JSON.stringify(source),
+      }),
+      null
+    )
+  }
+})
+
+test("OpenCode native read records the observed file and counts as usage", () => {
+  const span = {
+    ...skillRead("opencode-read", "data-retention", 0, 30),
+    name: "read",
+    resource: { "ant.agent.product": "OpenCode" },
+    attributes: {
+      ...TOOL,
+      "gen_ai.tool.call.name": "read",
+      "gen_ai.tool.call.arguments": JSON.stringify({
+        filePath: "/project/.agents/skills/data-retention/SKILL.md",
+      }),
+      "gen_ai.tool.call.result":
+        "# Troubleshooting\n3: cat: /project/.agents/skills/data-retention/SKILL.md: No such file or directory",
+    },
+    status: { code: "OK", message: "" },
+  }
+  assert.equal(
+    resolveSkillDetailFields(span.attributes)?.entryReadPath,
+    "skills/data-retention/SKILL.md"
+  )
+  assert.deepEqual(resolveSkillReadEvidence(span), { call: "ok", read: "ok" })
+  assert.deepEqual(resolveCountedSkillSpans([span]).counted, [span])
+  const failed = { ...span, status: { code: "ERROR", message: "Denied" } }
+  assert.deepEqual(resolveCountedSkillSpans([failed]).failedReads, [failed])
+})
+
+test("OpenCode Bash uses the reported exit code without trusting aggregate success", () => {
+  const command = "cat skills/data-retention/SKILL.md"
+  for (const [args, exitCode, status, read] of [
+    [command, undefined, "OK", "unknown"],
+    [command, 0, "OK", "ok"],
+    [command, "0", "UNSET", "ok"],
+    [command, false, "OK", "unknown"],
+    [command, -1, "OK", "error"],
+    [command, 0, "ERROR", "error"],
+    [`set -e; ${command}`, 0, "OK", "ok"],
+    [`set -e\n${command}`, 0, "OK", "ok"],
+    [`set -e; ${command}`, undefined, "OK", "unknown"],
+    [`set -e; ${command} || true`, 0, "OK", "unknown"],
+    [`set -e; true || ${command}`, 0, "OK", "unknown"],
+    [`set -e; ${command}; true`, 0, "OK", "unknown"],
+    [`set --; ${command}`, 0, "OK", "unknown"],
+    [`true || ${command}`, 0, "OK", "unknown"],
+  ] as const) {
+    const span = {
+      ...skillRead("bash", "data-retention", 0, 30),
+      status: { code: status, message: "" },
+      attributes: {
+        ...TOOL,
+        "gen_ai.tool.name": "bash",
+        "gen_ai.tool.call.arguments": JSON.stringify({ command: args }),
+        "gen_ai.tool.call.result": "# Retention",
+        "code.tool.exit_code": exitCode,
+      },
+    }
+    assert.equal(resolveSkillReadEvidence(span).read, read)
+    const { counted, failedReads } = resolveCountedSkillSpans([span])
+    assert.deepEqual(counted, read === "ok" ? [span] : [])
+    assert.deepEqual(failedReads, read === "error" ? [span] : [])
+  }
+})
+
+test("OpenCode keeps redacted failures only when the result belongs to the entry reader", () => {
+  const reader = "cat skills/data-retention/SKILL.md 2>/dev/null"
+  for (const [command, read] of [
+    [reader, "error"],
+    [`set -e; ${reader}`, "error"],
+    [`set -e\n${reader}`, "error"],
+    [`set -e && ${reader}`, "error"],
+    [`sh -c 'set -e; ${reader}'`, "error"],
+    [`set -e; sh -c 'set -e; ${reader}'`, "error"],
+    [`set -e; false; ${reader}`, "unknown"],
+    [`cd /missing && ${reader}`, "unknown"],
+    [`set -e; cd /missing && ${reader}`, "unknown"],
+    [`cd /missing && sh -c 'set -e; ${reader}'`, "unknown"],
+    [`set -e; ${reader} || false`, "unknown"],
+    [`set -e; ${reader}; false`, "unknown"],
+  ] as const) {
+    const span = {
+      ...skillRead("physical-read", "data-retention", 0, 30),
+      status: { code: "ERROR", message: "" },
+      attributes: {
+        ...TOOL,
+        "gen_ai.tool.name": "bash",
+        "gen_ai.tool.call.arguments": JSON.stringify({ command }),
+        "gen_ai.tool.call.result": "[REDACTED]",
+        "code.tool.exit_code": 1,
+      },
+    }
+    assert.equal(resolveSkillReadEvidence(span).read, read, command)
+    const { counted, failedReads } = resolveCountedSkillSpans([span])
+    assert.deepEqual(counted, [])
+    assert.deepEqual(failedReads, read === "error" ? [span] : [])
+  }
+})
+
+test("zero-line or zero-byte readers do not establish entry use", () => {
+  const path = "skills/data-retention/SKILL.md"
+  for (const [command, read] of [
+    [`tail -n 0 ${path}`, "unknown"],
+    [`tail -c0 ${path}`, "unknown"],
+    [`cd . && head --bytes=00 ${path}`, "unknown"],
+    [["tail", "-0", path], "unknown"],
+    [`tail -n 1 ${path}`, "ok"],
+  ] as const) {
+    const span = {
+      ...skillRead("reader", "data-retention", 0, 30),
+      attributes: {
+        ...TOOL,
+        "gen_ai.tool.name": "exec_command",
+        "gen_ai.tool.call.arguments": JSON.stringify({ command }),
+        "gen_ai.tool.call.result": '{"exit_code":0}',
+      },
+    }
+    assert.equal(resolveSkillReadEvidence(span).read, read)
+    assert.deepEqual(
+      resolveCountedSkillSpans([span]).counted,
+      read === "ok" ? [span] : []
+    )
+  }
+})
+
+test("an exit-zero standalone or final && reader does not mistake file content for stderr", () => {
+  const path = "skills/data-retention/SKILL.md"
+  const diagnostic = `cat: ${path}: No such file or directory`
+  const captured = `Chunk ID: test\nWall time: 0.01 seconds\nProcess exited with code 0\nFinal output:\n# Troubleshooting\n${diagnostic}`
+  const span = {
+    ...skillRead("read", "data-retention", 0, 30),
+    status: { code: "UNSET", message: "" },
+  }
+  for (const [command, output, call, read] of [
+    [`cat ${path}`, captured, "ok", "ok"],
+    [
+      `cat ${path}`,
+      { exit_code: 0, output: JSON.stringify({ message: diagnostic }) },
+      "ok",
+      "ok",
+    ],
+    [`cd . && cat ${path}`, captured, "ok", "ok"],
+    [`cd . && cat ${path};`, captured, "ok", "ok"],
+    [`cat ${path};`, captured, "ok", "ok"],
+    [`cd . && cat ${path}; # done`, captured, "ok", "ok"],
+    [`# prepare\ncd . && cat ${path};\n# done`, captured, "ok", "ok"],
+    [`cd . && cat ${path} 2>/dev/null`, captured, "ok", "ok"],
+    [
+      `cat ${path} 2>/dev/null; true`,
+      { exit_code: 0, stdout: "", stderr: "" },
+      "ok",
+      "unknown",
+    ],
+    [`cat ${path} 2>/dev/null &`, { exit_code: 0 }, "ok", "unknown"],
+    [`cat ${path}; true`, { exit_code: 0 }, "ok", "unknown"],
+    [`cat ${path}`, { status: "completed" }, "ok", "unknown"],
+    [`cd . && cat ${path};;`, { exit_code: 0 }, "ok", "unknown"],
+    [`cd . && cat ${path}; true`, { exit_code: 0 }, "ok", "unknown"],
+    [`cd '.' && cat ${path}`, captured, "ok", "ok"],
+    [`cd "project with spaces" && cat ${path}`, captured, "ok", "ok"],
+    [`cd . && cat ${path} # read entry`, captured, "ok", "ok"],
+    [`bash -c 'cd . && cat ${path}'`, captured, "ok", "ok"],
+    [`bash -c "cd . && cat ${path}"`, captured, "ok", "ok"],
+    [`cd . && # read entry\n\ncat ${path}`, captured, "ok", "ok"],
+    [["/bin/zsh", "-lc", `cd . && cat ${path}`], captured, "ok", "ok"],
+    [`cd . && cat ${path}`, { exit_code: 0 }, "ok", "ok"],
+    [`cd . && cat ${path}`, { status: "completed" }, "ok", "unknown"],
+    [`cd . && cat ${path}`, { exit_code: 1 }, "error", "unknown"],
+    [`exit 0 && cat ${path}`, { exit_code: 0 }, "ok", "unknown"],
+    [`cd . && cat ${path} || true`, { exit_code: 0 }, "ok", "unknown"],
+    [`false && cat ${path}; true`, { exit_code: 0 }, "ok", "unknown"],
+    [`cd . && cat ${path} | true`, { exit_code: 0 }, "ok", "unknown"],
+    [`bash -c 'true || cat ${path}'`, { exit_code: 0 }, "ok", "unknown"],
+    [`bash -c "cd . && cat ${path} $extra"`, { exit_code: 0 }, "ok", "unknown"],
+    [
+      `cat ${path} || true`,
+      `Exit code: 0\nOutput:\n${diagnostic}`,
+      "ok",
+      "error",
+    ],
+    [
+      `cat ${path} || true`,
+      [{ type: "input_text", text: `Exit code: 0\nOutput:\n${diagnostic}` }],
+      "ok",
+      "error",
+    ],
+    [`cat ${path}`, [{ type: "input_text", text: captured }], "ok", "ok"],
+    [
+      `cd . && cat ${path}`,
+      { exit_code: 0, stderr: diagnostic },
+      "ok",
+      "error",
+    ],
+  ] as const) {
+    const physicalRead = {
+      ...span,
+      attributes: {
+        ...TOOL,
+        "agentic.tool.raw_name": "exec_command",
+        "gen_ai.tool.call.arguments": JSON.stringify({ cmd: command }),
+        "gen_ai.tool.call.result": JSON.stringify(output),
+      },
+    }
+    assert.deepEqual(
+      resolveSkillReadEvidence(physicalRead),
+      { call, read },
+      JSON.stringify(command)
+    )
+    const usage = resolveCountedSkillSpans([physicalRead])
+    assert.deepEqual(usage.counted, read === "ok" ? [physicalRead] : [])
+    assert.deepEqual(usage.failedReads, read === "error" ? [physicalRead] : [])
+  }
+})
+
+test("a shell's successful exit cannot mask a file error or imply a conditional read ran", () => {
+  const path = "/skills/deploy/SKILL.md"
+  for (const [command, stderr, result] of [
+    [`cat ${path} || true`, `cat: ${path}: No such file or directory`, "error"],
+    [`cat ${path}; true`, `cat: ${path}: No such file or directory`, "error"],
+    [`true || cat ${path}`, "", "unknown"],
+    [`bash -lc 'false &&\ncat ${path}'`, "", "unknown"],
+  ]) {
+    const span = {
+      ...skillRead("conditional", "deploy", 0, 30),
+      status: { code: "OK", message: "" },
+      attributes: {
+        ...TOOL,
+        "agentic.tool.raw_name": "exec_command",
+        "gen_ai.tool.call.arguments": JSON.stringify({ cmd: command }),
+        "gen_ai.tool.call.result": JSON.stringify({ exit_code: 0, stderr }),
+      },
+    }
+    assert.deepEqual(
+      resolveSkillReadEvidence(span),
+      { call: "ok", read: result },
+      command
+    )
+    const usage = resolveCountedSkillSpans([span])
+    assert.equal(usage.counted.length, 0, command)
+    assert.equal(usage.failedReads.length, result === "error" ? 1 : 0, command)
+  }
+})
+
+test("linked entry reads survive redaction and custom roots without creating another call", () => {
+  const { call, read, reference } = linkedCallFixture()
+  reference.attributes["gen_ai.skill.name"] = "calendar"
+  const reported = {
+    ...read,
+    attributes: {
+      ...read.attributes,
+      "gen_ai.tool.call.arguments": "[REDACTED]",
+    },
+  }
+  const syntheticCall = {
+    ...call,
+    attributes: {
+      ...call.attributes,
+      "agentic.tool.derived": true,
+      "gen_ai.tool.call.id": "skill-load-call-02",
+    },
+  }
+  const customRoot = {
+    ...read,
+    name: "read",
+    attributes: {
+      ...TOOL,
+      "gen_ai.tool.name": "read",
+      "gen_ai.tool.call.id": "call-02",
+      "gen_ai.tool.call.arguments":
+        '{"path":"/opt/team/automation/data-retention/SKILL.md"}',
+    },
+  }
+  for (const [anchor, entry] of [
+    [call, reported],
+    [syntheticCall, customRoot],
+  ] as const) {
+    const spans = [anchor, entry, reference]
+    assert.equal(
+      resolveSkillSpanDetail(entry, spans)?.info.name,
+      "data-retention"
+    )
+    assert.equal(resolveSkillRelatedSpans(entry, spans).call, anchor)
+    assert.equal(resolveSkillRelatedSpans(anchor, spans).read, entry)
+    assert.deepEqual(
+      resolveSkillRelatedSpans(anchor, spans).files.map((file) => file.path),
+      ["SKILL.md"]
+    )
+    assert.deepEqual(resolveCountedSkillSpans(spans).counted, [anchor])
+  }
+})
 
 // --- Recognition: native, shape-derived and the negative space ------------
 
@@ -72,6 +469,41 @@ test("native plugin report wins (codex skill tool)", () => {
   })
 })
 
+test("redaction retains Codex invocation source without counting fallback or shell attribution", () => {
+  const { call } = linkedCallFixture()
+  const redacted = {
+    ...call,
+    attributes: {
+      ...call.attributes,
+      ...TOOL,
+      "agentic.tool.raw_name": "Skill",
+      "gen_ai.tool.call.arguments": "[REDACTED]",
+      "gen_ai.tool.call.result": "[REDACTED]",
+    },
+  }
+  for (const [source, counted] of [
+    ["command_path_fallback", false],
+    ["codex_text_element", true],
+  ] as const) {
+    const span = {
+      ...redacted,
+      attributes: {
+        ...redacted.attributes,
+        "agentic.skill.invocation.source": source,
+      },
+    }
+    assert.deepEqual(
+      resolveCountedSkillSpans([span]).counted,
+      counted ? [span] : []
+    )
+  }
+  const shell = {
+    ...redacted,
+    attributes: { ...redacted.attributes, "agentic.tool.raw_name": "Bash" },
+  }
+  assert.deepEqual(resolveCountedSkillSpans([shell]).counted, [])
+})
+
 test("native report falls back to agentic.skill.name for the title", () => {
   const info = resolveSkillSpanInfo({
     "agentic.tool.type": "skill",
@@ -79,6 +511,29 @@ test("native report falls back to agentic.skill.name for the title", () => {
   })
   assert.equal(info?.name, "code-review")
   assert.equal(info?.derived, false)
+})
+
+test("a native report reads gen_ai.skill.name before the legacy column", () => {
+  const attrs = {
+    ...TOOL,
+    "agentic.tool.type": "skill",
+    "gen_ai.skill.name": "code-review",
+    "agentic.skill.name": "legacy-name",
+  }
+  assert.equal(resolveSkillSpanInfo(attrs)?.name, "code-review")
+  assert.equal(nativeSkillName(attrs), "code-review")
+})
+
+test("a physical span attributed to a loaded Skill is a related file, not a call", () => {
+  // File-attribution spans carry gen_ai.skill.name with a builtin tool type.
+  const attrs = {
+    ...TOOL,
+    "gen_ai.skill.name": "data-retention",
+    "gen_ai.skill.resource.name": "references/retention-policy.md",
+    "agentic.skill.file.action": "read",
+  }
+  assert.equal(resolveSkillSpanInfo(attrs), null)
+  assert.equal(nativeSkillName(attrs), null)
 })
 
 test("aicoder storage columns report natively without tool type", () => {
@@ -98,17 +553,110 @@ test("derived exec shape (codex cat SKILL.md) matches the path", () => {
   assert.deepEqual(info, { name: "visualize", id: null, derived: true })
 })
 
-test("derived read_file shape (deepagents) parses the JSON payload", () => {
-  const info = resolveSkillSpanInfo({
-    ...TOOL,
-    "gen_ai.tool.call.arguments": '{"file_path":"/skills/blog-post/SKILL.md"}',
+test("framework execute_tool spans support reads, failures and source links without a TOOL kind", () => {
+  const { call, read } = linkedCallFixture()
+  const frameworkRead = {
+    ...read,
+    attributes: {
+      "gen_ai.operation.name": "execute_tool",
+      "gen_ai.tool.name": "read_file",
+      "gen_ai.tool.call.arguments":
+        '{"file_path":"/skills/data-retention/SKILL.md"}',
+    },
+  }
+  assert.deepEqual(resolveSkillReadEvidence(frameworkRead), {
+    call: "ok",
+    read: "ok",
   })
-  assert.deepEqual(info, { name: "blog-post", id: null, derived: true })
+  assert.deepEqual(resolveCountedSkillSpans([frameworkRead]).counted, [
+    frameworkRead,
+  ])
+  assert.equal(
+    resolveSkillRelatedSpans(call, [call, frameworkRead]).read,
+    frameworkRead
+  )
+  assert.equal(
+    resolveSkillRelatedSpans(frameworkRead, [call, frameworkRead]).call,
+    call
+  )
+  const failed = {
+    ...frameworkRead,
+    status: { code: "ERROR", message: "Denied" },
+  }
+  assert.deepEqual(resolveCountedSkillSpans([failed]).failedReads, [failed])
+  for (const status of ["success", "error"]) {
+    const relay = {
+      ...frameworkRead,
+      status: { code: "UNSET", message: "" },
+      attributes: {
+        ...frameworkRead.attributes,
+        "gen_ai.tool.call.result": JSON.stringify({
+          __nv_pydantic__: "langchain_core.messages.tool.ToolMessage",
+          data: { status, content: "# Data retention" },
+        }),
+      },
+    }
+    const outcome = status === "success" ? "ok" : "error"
+    assert.deepEqual(resolveSkillReadEvidence(relay), {
+      call: outcome,
+      read: outcome,
+    })
+    const langfuse = {
+      ...relay,
+      attributes: {
+        ...relay.attributes,
+        "gen_ai.tool.call.result": "Raw content",
+        "output.value": JSON.stringify({
+          type: "tool",
+          data: { status, content: "Raw content" },
+        }),
+      },
+    }
+    assert.deepEqual(resolveSkillReadEvidence(langfuse), {
+      call: outcome,
+      read: outcome,
+    })
+    const counts = resolveCountedSkillSpans([langfuse])
+    assert.deepEqual(counts.counted, outcome === "ok" ? [langfuse] : [])
+    assert.deepEqual(counts.failedReads, outcome === "error" ? [langfuse] : [])
+  }
+  const unconfirmed = {
+    ...frameworkRead,
+    status: { code: "UNSET", message: "" },
+  }
+  assert.deepEqual(resolveCountedSkillSpans([unconfirmed]).counted, [])
+})
+
+test("path arguments require a reader and a tool span, not metadata or middleware", () => {
+  for (const attrs of [
+    { ...TOOL, "gen_ai.tool.call.name": "stat" },
+    { ...TOOL },
+    {
+      "gen_ai.operation.name": "execute_tool",
+      "gen_ai.tool.call.name": "write_file",
+    },
+    {
+      "gen_ai.operation.name": "execute_tool",
+      "gen_ai.tool.call.name": "read_file",
+      "agentic.skill.file.action": "execute",
+    },
+    { "gen_ai.tool.call.name": "read_file", "gen_ai.span.kind": "CHAIN" },
+  ]) {
+    assert.equal(
+      resolveSkillSpanInfo({
+        ...attrs,
+        "gen_ai.tool.call.arguments":
+          '{"filePath":"/skills/blog-post/SKILL.md"}',
+      }),
+      null
+    )
+  }
 })
 
 test("escaped path separators still match (double-encoded payloads)", () => {
   const info = resolveSkillSpanInfo({
     ...TOOL,
+    "gen_ai.tool.call.name": "read_file",
     "gen_ai.tool.call.arguments": String.raw`{"file_path":"\/skills\/writer\/SKILL.md"}`,
   })
   assert.equal(info?.name, "writer")
@@ -223,6 +771,7 @@ test("middleware narration never matches without the TOOL gate", () => {
 test("the TOOL gate is case-insensitive", () => {
   const info = resolveSkillSpanInfo({
     "gen_ai.span.kind": "tool",
+    "gen_ai.tool.call.name": "read_file",
     "gen_ai.tool.call.arguments": '{"file_path":"/skills/t/SKILL.md"}',
   })
   assert.equal(info?.name, "t")
@@ -465,6 +1014,345 @@ test("input and output text surface from the observed columns", () => {
   assert.equal(fields?.output, "271")
 })
 
+// --- Detail card relations: entry read, call, and the files both anchor ----
+
+test("an imported configuration version is read from the front matter or manifest entry", () => {
+  assert.equal(skillConfigVersion({ raw: { version: " 1.3.0 " } }), "1.3.0")
+  assert.equal(
+    skillConfigVersion({ raw: { entry: { version: "2.0.0" } } }),
+    "2.0.0"
+  )
+  assert.equal(skillConfigVersion({ raw: { version: 3 } }), null)
+  assert.equal(skillConfigVersion({ raw: { version: "   " } }), null)
+  assert.equal(skillConfigVersion({ raw: null }), null)
+  assert.equal(skillConfigVersion(null), null)
+})
+
+// The issue #77 mockup: a reported call, its entry-file read, a reference
+// read and a script run, all linked from the call.
+function linkedCallFixture() {
+  const call = {
+    trace_id: "trace-a",
+    span_id: "span-call-02",
+    name: "Skill",
+    status: { code: "OK", message: "" },
+    attributes: {
+      "agentic.tool.type": "skill",
+      "agentic.tool.name": "data-retention",
+      "gen_ai.skill.name": "data-retention",
+      "gen_ai.tool.call.id": "call-02",
+      "gen_ai.skill.description": "Apply the retention policy.",
+      "agentic.skill.entry_path": "skills/data-retention/SKILL.md",
+      "gen_ai.skill.version": "1.4.0",
+    },
+    links: [
+      { trace_id: "trace-a", span_id: "span-read-01" },
+      { trace_id: "trace-a", span_id: "span-ref-03" },
+      { trace_id: "trace-a", span_id: "span-run-04" },
+    ],
+  }
+  const read = {
+    trace_id: "trace-a",
+    span_id: "span-read-01",
+    name: "exec_command",
+    status: { code: "OK", message: "" },
+    attributes: {
+      ...TOOL,
+      "gen_ai.tool.name": "exec_command",
+      "gen_ai.tool.call.id": "call-02",
+      "gen_ai.tool.call.arguments": "cat skills/data-retention/SKILL.md",
+      "gen_ai.tool.call.result": '{"exit_code":0}',
+      "gen_ai.skill.name": "data-retention",
+      "gen_ai.skill.resource.name": "SKILL.md",
+      "agentic.skill.entry_path": "skills/data-retention/SKILL.md",
+      "agentic.skill.file.action": "read",
+    },
+    links: [{ trace_id: "trace-a", span_id: "span-call-02" }],
+  }
+  const reference = {
+    trace_id: "trace-a",
+    span_id: "span-ref-03",
+    name: "read_file",
+    status: { code: "OK", message: "" },
+    attributes: {
+      ...TOOL,
+      "gen_ai.tool.name": "read_file",
+      "gen_ai.skill.name": "data-retention",
+      "gen_ai.skill.resource.name": "references/retention-policy.md",
+      "agentic.skill.file.action": "read",
+    },
+  }
+  const script = {
+    trace_id: "trace-a",
+    span_id: "span-run-04",
+    name: "exec_command",
+    status: { code: "ERROR", message: "exit 1" },
+    attributes: {
+      ...TOOL,
+      "gen_ai.tool.name": "exec_command",
+      "gen_ai.skill.name": "data-retention",
+      "gen_ai.skill.resource.name": "scripts/check-capacity.py",
+      "agentic.skill.file.action": "execute",
+    },
+  }
+  const unlinked = {
+    trace_id: "trace-a",
+    span_id: "span-other-09",
+    name: "read_file",
+    status: { code: "OK", message: "" },
+    attributes: {
+      ...TOOL,
+      "gen_ai.skill.name": "data-retention",
+      "gen_ai.skill.resource.name": "references/encryption.md",
+      "agentic.skill.file.action": "read",
+    },
+  }
+  return { call, read, reference, script, unlinked }
+}
+
+test("detail rows read description, version and fingerprint from the gen_ai contract", () => {
+  const { call } = linkedCallFixture()
+  const fields = resolveSkillDetailFields(call.attributes)
+  assert.equal(fields?.description, "Apply the retention policy.")
+  assert.equal(fields?.version, "1.4.0")
+  assert.equal(fields?.entryPath, "skills/data-retention/SKILL.md")
+  assert.equal(fields?.fingerprint, null)
+  // The fingerprint is a file identity for Skills without a declared version.
+  const unversioned = resolveSkillDetailFields({
+    ...TOOL,
+    "agentic.tool.type": "skill",
+    "agentic.tool.name": "data-retention",
+    "agentic.skill.fingerprint": "sha256:9f2c1a7b4d6e",
+  })
+  assert.equal(unversioned?.version, null)
+  assert.equal(unversioned?.fingerprint, "sha256:9f2c1a7b4d6e")
+  // Malformed values are dropped rather than shown.
+  for (const value of [
+    "sha256:xyz",
+    "9f2c1a7b4d6e",
+    "sha256:9f2c1a7b4d6e12345",
+  ]) {
+    assert.equal(
+      resolveSkillDetailFields({
+        ...TOOL,
+        "agentic.tool.type": "skill",
+        "agentic.tool.name": "data-retention",
+        "agentic.skill.fingerprint": value,
+      })?.fingerprint,
+      null,
+      value
+    )
+  }
+})
+
+test("a reported Skill call lists its linked entry read and files with relative paths and outcomes", () => {
+  const { call, read, reference, script, unlinked } = linkedCallFixture()
+  const related = resolveSkillRelatedSpans(call, [
+    call,
+    read,
+    reference,
+    script,
+    unlinked,
+  ])
+  assert.equal(related.call, null)
+  assert.equal(related.read, read)
+  assert.deepEqual(
+    related.files.map((file) => [
+      file.path,
+      file.action,
+      file.result,
+      file.entry,
+      file.current,
+    ]),
+    [
+      ["SKILL.md", "read", "ok", true, false],
+      ["references/retention-policy.md", "read", "ok", false, false],
+      ["scripts/check-capacity.py", "execute", "error", false, false],
+    ]
+  )
+})
+
+test("a linked shell read keeps its navigation but needs evidence for its own outcome", () => {
+  const { call, read } = linkedCallFixture()
+  const path = "skills/data-retention/SKILL.md"
+  const diagnostic = `cat: ${path}: No such file or directory`
+  for (const [command, output, result] of [
+    [`cat ${path}`, { exit_code: 0 }, "ok"],
+    [`cat ${path}`, undefined, "unknown"],
+    [`true || cat ${path}`, { exit_code: 0 }, "unknown"],
+    [`cat ${path} || true`, { exit_code: 0, stderr: diagnostic }, "error"],
+    ["[REDACTED]", { exit_code: 0 }, "unknown"],
+  ] as const) {
+    const linked = {
+      ...read,
+      attributes: {
+        ...read.attributes,
+        "gen_ai.tool.call.arguments": command,
+        "gen_ai.tool.call.result": output,
+      },
+    }
+    const spans = [call, linked]
+    const related = resolveSkillRelatedSpans(call, spans)
+    assert.equal(related.read, linked)
+    assert.equal(related.files[0]?.result, result)
+    const reverse = resolveSkillRelatedSpans(linked, spans)
+    assert.equal(reverse.call, call)
+    assert.equal(reverse.files[0]?.result, result)
+    assert.deepEqual(resolveCountedSkillSpans(spans).counted, [call])
+  }
+})
+
+test("a reported relative resource path keeps nested directories named like the Skill", () => {
+  const { call, reference } = linkedCallFixture()
+  reference.attributes["gen_ai.skill.resource.name"] =
+    "references/data-retention/SKILL.md"
+  const { files } = resolveSkillRelatedSpans(call, [call, reference])
+  assert.deepEqual(
+    files.map(({ path, action, entry, result }) => [
+      path,
+      action,
+      entry,
+      result,
+    ]),
+    [["references/data-retention/SKILL.md", "read", false, "ok"]]
+  )
+})
+
+test("an entry-file read shows itself as the current file and borrows the linked call's files", () => {
+  const { call, read, reference, script, unlinked } = linkedCallFixture()
+  const related = resolveSkillRelatedSpans(read, [
+    call,
+    read,
+    reference,
+    script,
+    unlinked,
+  ])
+  assert.equal(related.call, call)
+  assert.equal(related.read, null)
+  assert.deepEqual(
+    related.files.map((file) => [
+      file.span.span_id,
+      file.path,
+      file.entry,
+      file.current,
+    ]),
+    [
+      ["span-read-01", "SKILL.md", true, true],
+      ["span-ref-03", "references/retention-policy.md", false, false],
+      ["span-run-04", "scripts/check-capacity.py", false, false],
+    ]
+  )
+})
+
+test("legacy derived Skill reports link to the physical read without fabricating a file operation", () => {
+  const fixture = linkedCallFixture()
+  const read = {
+    ...fixture.read,
+    name: "read",
+    links: [],
+    attributes: {
+      ...TOOL,
+      "agentic.tool.type": "builtin",
+      "gen_ai.tool.name": "read",
+      "gen_ai.tool.call.id": "call-02",
+      "gen_ai.tool.call.arguments":
+        '{"path":"/home/user/.config/skills/data-retention/SKILL.md"}',
+    },
+  }
+  const call = {
+    ...fixture.call,
+    links: [{ trace_id: read.trace_id, span_id: read.span_id }],
+    attributes: {
+      ...TOOL,
+      "agentic.tool.type": "skill",
+      "agentic.tool.name": "data-retention",
+      "agentic.tool.derived": true,
+      "gen_ai.tool.call.id": "skill-load-call-02",
+      "agentic.tool.duration_ms": 0,
+    },
+  }
+  const related = resolveSkillRelatedSpans(call, [call, read, fixture.unlinked])
+  assert.equal(related.read, read)
+  assert.deepEqual(
+    related.files.map((file) => [file.span.span_id, file.path, file.current]),
+    [[read.span_id, "SKILL.md", false]]
+  )
+  assert.equal(resolveSkillRelatedSpans(read, [call, read]).call, call)
+  assert.deepEqual(
+    resolveSkillRelatedSpans(
+      {
+        ...call,
+        attributes: {
+          ...call.attributes,
+          "agentic.skill.entry_path": "skills/data-retention/SKILL.md",
+        },
+      },
+      []
+    ).files,
+    []
+  )
+})
+
+test("a file span without a reported or derivable path, or with an unsafe one, is not a related file", () => {
+  const { call } = linkedCallFixture()
+  const unpathed = {
+    trace_id: "trace-a",
+    span_id: "span-x",
+    name: "read_file",
+    attributes: { ...TOOL, "agentic.skill.file.action": "read" },
+  }
+  const absolute = {
+    ...unpathed,
+    span_id: "span-y",
+    attributes: {
+      ...TOOL,
+      "gen_ai.skill.resource.name": "/home/me/skills/data-retention/SKILL.md",
+      "agentic.skill.file.action": "read",
+    },
+  }
+  const actionless = {
+    ...unpathed,
+    span_id: "span-z",
+    attributes: {
+      ...TOOL,
+      "gen_ai.skill.resource.name": "skills/data-retention/SKILL.md",
+    },
+  }
+  const anchored = {
+    ...call,
+    links: [
+      { trace_id: "trace-a", span_id: "span-x" },
+      { trace_id: "trace-a", span_id: "span-y" },
+      { trace_id: "trace-a", span_id: "span-z" },
+    ],
+  }
+  const related = resolveSkillRelatedSpans(anchored, [
+    anchored,
+    unpathed,
+    absolute,
+    actionless,
+  ])
+  assert.deepEqual(related.files, [])
+})
+
+test("spans of another trace, or merely sharing the trace, never relate", () => {
+  const { call, read, reference } = linkedCallFixture()
+  // Same span id in another trace: link targets must match the trace too.
+  const foreignTrace = { ...read, trace_id: "trace-b", span_id: "span-foreign" }
+  const anchored = {
+    ...call,
+    links: [
+      { trace_id: "trace-b", span_id: "span-foreign" },
+      { trace_id: "trace-a", span_id: "span-absent" },
+    ],
+  }
+  // Present in the trace list but never linked: not evidence.
+  assert.deepEqual(
+    resolveSkillRelatedSpans(anchored, [anchored, foreignTrace, reference]),
+    { files: [], call: null, read: null }
+  )
+})
+
 // --- Usage merge: reads count, a covered native period does not ------------
 
 const WINDOW_START = 1_792_108_800_000_000_000
@@ -499,8 +1387,10 @@ function skillRead(
     span_id: spanId,
     start_time_unix_nano: String(start),
     end_time_unix_nano: String(start + durationMs * 1_000_000),
+    status: { code: "OK", message: "" },
     attributes: {
       "gen_ai.span.kind": "TOOL",
+      "gen_ai.tool.call.name": "read_file",
       "agentic.tool.call.arguments": `{"file_path":"/skills/${name}/SKILL.md"}`,
     },
   }
@@ -613,7 +1503,7 @@ test("Codex exit evidence marks a legacy file read as failed", () => {
     ...span,
     attributes: { ...span.attributes, "agentic.tool.name": "other-skill" },
   }
-  assert.deepEqual(resolveCountedSkillSpans([unrelated]).counted, [unrelated])
+  assert.deepEqual(resolveCountedSkillSpans([unrelated]).counted, [])
   const successful = {
     ...span,
     attributes: {
@@ -684,9 +1574,7 @@ test("an explicitly failed Codex read stays visible when its arguments were omit
         "gen_ai.tool.call.arguments": argumentsValue,
       },
     }
-    assert.deepEqual(resolveCountedSkillSpans([contradictory]).counted, [
-      contradictory,
-    ])
+    assert.deepEqual(resolveCountedSkillSpans([contradictory]).counted, [])
   }
 })
 
@@ -719,7 +1607,7 @@ test("a Codex command failure is not attributed to a Skill read with other opera
     for (const testSpan of [span, legacy]) {
       const result = resolveCountedSkillSpans([testSpan])
       assert.deepEqual(result.failedReads, [], command)
-      assert.deepEqual(result.counted, [testSpan], command)
+      assert.deepEqual(result.counted, [], command)
     }
   }
 })
@@ -772,13 +1660,12 @@ test("attached head/tail counts and .system paths keep their read failure", () =
         "agentic.tool.call.arguments": JSON.stringify({ cmd: command }),
       },
     }
-    assert.deepEqual(resolveCountedSkillSpans([span]).counted, [span], command)
+    assert.deepEqual(resolveCountedSkillSpans([span]).counted, [], command)
   }
 })
 
 test("a shell failure binds to the read only through the file, for any agent", () => {
-  // Claude Code Bash: the read succeeded and only the trailing step failed.
-  // The file content mentions its own path without an error line.
+  // Combined output does not establish which step succeeded or failed.
   const existing = "/skills/deploy/SKILL.md"
   const succeeded = {
     ...skillRead("succeeded", "deploy", 0, 30),
@@ -792,7 +1679,7 @@ test("a shell failure binds to the read only through the file, for any agent", (
       "gen_ai.tool.call.result": `# deploy\nNote: see ${existing} for details.`,
     },
   }
-  assert.deepEqual(resolveCountedSkillSpans([succeeded]).counted, [succeeded])
+  assert.deepEqual(resolveCountedSkillSpans([succeeded]).counted, [])
 
   // A non-shell reader tool still fails as a whole read.
   const reader = {
@@ -1010,6 +1897,7 @@ test("native trace search finds the visible Skill name and original tool title",
     { ...TOOL, "agentic.tool.type": "skill", "agentic.tool.name": "deploy" },
     {
       ...TOOL,
+      "gen_ai.tool.call.name": "read_file",
       "agentic.tool.call.arguments": '{"file_path":"/skills/deploy/SKILL.md"}',
     },
   ]) {

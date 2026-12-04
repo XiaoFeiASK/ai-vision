@@ -115,6 +115,23 @@ def ports():
             sock.close()
 
 
+def handle_termination():
+    def interrupted(signum, _frame):
+        raise InterruptedError(f'interrupted by signal {signum}')
+    signal.signal(signal.SIGTERM, interrupted)
+
+
+def deployment_values(namespace, backend, database):
+    values = dict(ports(), **database, NAMESPACE=namespace, OB_BACKEND=backend, OB_MANAGED='true', IMAGE_PULL='missing',
+                  DOCKER_NETWORK=namespace + '-net', BIND_ADDR='127.0.0.1', PUBLIC_HOST='127.0.0.1',
+                  SIGNOZ_ROOT_EMAIL=namespace + '@example.invalid', SIGNOZ_ROOT_ORG_NAME=namespace,
+                  AIVISION_NATIVE_TRACE_HISTORY_START=datetime.now(timezone.utc).strftime('%Y-%m-%dT00:00:00Z'))
+    values.update({key: namespace + '-' + component for key, component in zip(CONTAINER_VARS, COMPONENTS)})
+    values.update({key: secrets.token_hex(24) for key in SECRET_VARS})
+    values['SIGNOZ_USER_ROOT_PASSWORD'] = 'Ci-9' + secrets.token_hex(24) + '!'
+    return values
+
+
 def private_vars(path, values):
     # JSON string scalars are valid YAML; no PyYAML dependency is required.
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -422,6 +439,9 @@ class TraceCanary:
         self.smoke.private.append(self.ingest_token)
         self.basic = base64.b64encode((agent['agent_uuid'] + ':' + key).encode()).decode()
         self.smoke.private.append(self.basic)
+        self.write_trace(span_count)
+
+    def write_trace(self, span_count=1):
         started = time.time_ns() - 2_000_000_000
         attributes = {
             'gen_ai.span.kind': 'CHAT', 'gen_ai.operation.name': 'invoke_agent',
@@ -887,9 +907,7 @@ def main(argv=None, *, local_images=None, live_check=None):
                                     or args.source_baseline_legacy_health or not args.aiv
                                     or not args.aiv.is_file() or not os.access(args.aiv, os.X_OK)):
         parser.error('local candidate requires a packaged CLI and the product deployment path')
-    def interrupted(signum, _frame):
-        raise InterruptedError(f'interrupted by signal {signum}')
-    signal.signal(signal.SIGTERM, interrupted)
+    handle_termination()
     cli_source = Path(__file__).resolve().parents[2] / 'aivision-cli'
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=True)
@@ -912,13 +930,7 @@ def main(argv=None, *, local_images=None, live_check=None):
             parser.error('OpenShell artifact acceptance requires --aiv pointing to the supplied packaged CLI')
     except ValueError as error:
         parser.error(str(error))
-    values = dict(ports(), **database, NAMESPACE=namespace, OB_BACKEND=args.backend, OB_MANAGED='true', IMAGE_PULL='missing',
-                  DOCKER_NETWORK=namespace + '-net', BIND_ADDR='127.0.0.1', PUBLIC_HOST='127.0.0.1',
-                  SIGNOZ_ROOT_EMAIL=namespace + '@example.invalid', SIGNOZ_ROOT_ORG_NAME=namespace,
-                  AIVISION_NATIVE_TRACE_HISTORY_START=datetime.now(timezone.utc).strftime('%Y-%m-%dT00:00:00Z'))
-    values.update({key: namespace + '-' + component for key, component in zip(CONTAINER_VARS, COMPONENTS)})
-    values.update({key: secrets.token_hex(24) for key in SECRET_VARS})
-    values['SIGNOZ_USER_ROOT_PASSWORD'] = 'Ci-9' + secrets.token_hex(24) + '!'
+    values = deployment_values(namespace, args.backend, database)
     values.update({IMAGE_VARS[key]: image for key, image in raw_images.items()})
     values.update(metadata_values)
     runtime = Path(tempfile.mkdtemp(prefix=namespace + '-', dir=args.runtime_base)).resolve()

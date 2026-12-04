@@ -167,6 +167,45 @@ cp "$FIXTURE/${url##*/}" "$output"
                 self.assertFalse((root / 'dollar-pwned').exists())
                 self.assertFalse((root / 'backtick-pwned').exists())
 
+    def test_installed_cli_precedes_an_older_binary_in_new_and_existing_terminals(self):
+        for shell in ['/bin/bash', '/bin/zsh']:
+            if not Path(shell).exists():
+                continue
+            with self.subTest(shell=shell), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp).resolve()
+                home, released, env = self.path_fixture(root, shell)
+                destination = home / '.local/bin'
+                older = root / 'older'
+                older.mkdir()
+                old_cli = older / 'aiv'
+                old_cli.write_text('#!/bin/sh\necho "aiv old"\n')
+                old_cli.chmod(0o755)
+                env['PATH'] = f'{older}:{destination}:{env["PATH"]}'
+                result = subprocess.run(['/bin/sh', str(released)], env=env, cwd=root,
+                                        capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                export, = [line for line in result.stdout.splitlines() if line.startswith('export PATH=')]
+                terminal = subprocess.run(['/bin/sh', '-c', export + '\ncommand -v aiv && aiv --version'],
+                                          env=env, cwd=root, capture_output=True, text=True)
+                self.assertEqual(terminal.stdout.splitlines(), [str(destination / 'aiv'), 'aiv test-version'])
+                self.assert_fresh_shell_finds_cli(root, shell, env, destination)
+
+    def test_failed_download_names_the_missing_asset_and_preserves_the_existing_cli(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            home, released, env = self.path_fixture(root, '/bin/bash')
+            destination = home / '.local/bin/aiv'
+            destination.parent.mkdir(parents=True)
+            destination.write_text('previous CLI')
+            (root / 'SHA256SUMS').unlink()
+            result = subprocess.run(['/bin/sh', str(released), '--version', '1.2.3'], env=env,
+                                    cwd=root, capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('Could not download SHA256SUMS from https://github.com/example/aiv/releases/download/v1.2.3',
+                          result.stderr)
+            self.assertEqual(destination.read_text(), 'previous CLI')
+            self.assertFalse((home / '.bashrc').exists())
+
     def test_repeated_install_and_changed_directory_keep_one_effective_path_entry(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp).resolve()
@@ -273,7 +312,9 @@ cp "$FIXTURE/${url##*/}" "$output"
                 root = Path(temp)
                 tools = root / 'tools'
                 tools.mkdir()
-                executable = b'#!/bin/sh\nprintf "aiv test-version\\n"\n'
+                version = {'linux-x64': '1.2.3', 'linux-arm64': '1.2.3-rc.2',
+                           'darwin-x64': '1.2.3-daily.20261202.2', 'darwin-arm64': '1.2.3'}[target]
+                executable = f'#!/bin/sh\necho "aiv {version}"\n'.encode()
                 archive = root / f'aiv-{target}.tar.gz'
                 with tarfile.open(archive, 'w:gz') as package:
                     info = tarfile.TarInfo('aiv')
@@ -304,11 +345,11 @@ cp "$FIXTURE/${url##*/}" "$output"
                 released = root / 'install-aiv.sh'
                 released.write_text(installer.read_text().replace('__AIV_RELEASE_REPOSITORY__', 'example/aiv'))
                 destination = root / '.local/bin/aiv'
-                for version, path in [('latest', 'latest/download'), ('dev', 'download/dev'),
-                                      ('1.2.3', 'download/v1.2.3'), ('v1.2.3', 'download/v1.2.3')]:
-                    with self.subTest(version=version):
+                for selected, path in [('latest', 'latest/download'), ('dev', 'download/dev'),
+                                       (version, f'download/v{version}'), (f'v{version}', f'download/v{version}')]:
+                    with self.subTest(version=selected):
                         (root / 'requests').write_text('')
-                        cmd = ['sh', str(released), '--version', version]
+                        cmd = ['sh', str(released), '--version', selected]
                         result = subprocess.run(cmd, env=env, capture_output=True, text=True)
                         self.assertEqual(result.returncode, 0, result.stderr)
                         self.assertEqual(destination.read_bytes(), executable)
@@ -316,6 +357,11 @@ cp "$FIXTURE/${url##*/}" "$output"
                         self.assertEqual((root / 'requests').read_text().splitlines(),
                                          [f'{base}/{archive.name}', f'{base}/SHA256SUMS'])
                 destination.write_text('preserve previous executable')
+                wrong = subprocess.run(['sh', str(released), '--version', 'v2.3.4'],
+                                       env=env, capture_output=True, text=True)
+                self.assertNotEqual(wrong.returncode, 0)
+                self.assertIn('Version mismatch for v2.3.4', wrong.stderr)
+                self.assertEqual(destination.read_text(), 'preserve previous executable')
                 sums.write_text(f'{"0" * 64}  {archive.name}\n')
                 result = subprocess.run(cmd, env=env, capture_output=True, text=True)
                 self.assertNotEqual(result.returncode, 0)

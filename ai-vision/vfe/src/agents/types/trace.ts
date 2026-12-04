@@ -40,10 +40,18 @@ export interface TracePageContext {
     traceId: string,
     startMs?: number,
     endMs?: number | null,
-    sourceWindow?: TraceQueryTimeRange | null
+    sourceWindow?: TraceQueryTimeRange | null,
+    focusSpanId?: string
   ) => void
   onTraceDeselect?: () => void
 }
+
+export type NavigateToTraceSpan = (
+  traceId: string,
+  spanId?: string,
+  createdAt?: string | null,
+  sourceWindow?: TraceQueryTimeRange
+) => void
 
 // ---------------------------------------------------------------------------
 // Column definitions

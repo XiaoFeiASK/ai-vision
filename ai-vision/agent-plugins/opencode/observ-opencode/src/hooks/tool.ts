@@ -277,10 +277,15 @@ export async function handleToolExecuteAfter(
     const metadataHasError = output.metadata && typeof output.metadata === 'object' && 'error' in output.metadata;
     const isInvalidTool = toolName === 'invalid';
     const argsHasError = input.args && typeof input.args === 'object' && 'error' in (input.args as Record<string, unknown>);
-    const hasNonZeroExit = output.metadata && typeof output.metadata === 'object'
-      && 'exit' in output.metadata && typeof (output.metadata as Record<string, unknown>).exit === 'number'
-      && ((output.metadata as { exit: number }).exit > 0);
+    const reportedExit = output.metadata && typeof output.metadata === 'object' && 'exit' in output.metadata
+      ? output.metadata.exit
+      : undefined;
+    const exitCode = typeof reportedExit === 'number' && Number.isInteger(reportedExit) ? reportedExit : undefined;
+    const hasNonZeroExit = exitCode !== undefined && exitCode !== 0;
     const hasError = metadataHasError || isInvalidTool || argsHasError || hasNonZeroExit;
+    if (exitCode !== undefined) {
+      toolSpan.setAttribute('code.tool.exit_code', exitCode);
+    }
 
     // Classify error type for Rule 7 dual-channel
     const errorType = isInvalidTool ? 'invalid_tool'
@@ -290,7 +295,7 @@ export async function handleToolExecuteAfter(
     if (hasError) {
       const rawErrorMessage = String(
         metadataHasError ? (output.metadata as { error: unknown }).error
-          : hasNonZeroExit ? `exit code ${(output.metadata as { exit: number }).exit}`
+          : hasNonZeroExit ? `exit code ${exitCode}`
             : argsHasError ? (input.args as { error: unknown }).error
               : output.output || 'unknown error',
       );
@@ -299,9 +304,6 @@ export async function handleToolExecuteAfter(
       toolSpan.setStatus({ code: SpanStatusCode.ERROR, message: errorMessage });
       toolSpan.setAttribute('error.type', errorType);
       turn.hasError = true; // C1.6: propagate to turn span
-      if (hasNonZeroExit) {
-        toolSpan.setAttribute('code.tool.exit_code', (output.metadata as { exit: number }).exit);
-      }
     } else {
       toolSpan.setStatus({ code: SpanStatusCode.OK });
     }

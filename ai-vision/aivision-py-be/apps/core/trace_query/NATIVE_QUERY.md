@@ -162,26 +162,94 @@ changed totals, and incomplete pages fail the scan. Narrow the time range when
 the candidate limit is exceeded. These checks do not provide a storage snapshot
 across page requests; concurrent replacement with unchanged counts remains a
 limitation. Explicit `agentic.tool.derived` values remain distinct from direct
-Skill reports.
+Skill reports. A path argument is evidence only for a known file reader
+(`read`, `read_file`, or `readfile`). The standard `execute_tool` operation
+identifies tool spans when the legacy `gen_ai.span.kind` attribute is absent.
 
 Confirmed failures of inferred `SKILL.md` reads increment `failedReads` and
 appear in Skill history with `failedRead: true` and the original Trace and
 Span IDs. Skill call counts, status rates, duration statistics, relations and
 Trace Skill tags use the counted calls. Native Skill calls retain their
-reported outcomes.
+reported outcomes. An inferred path alone never contributes a call or a tag.
+The original span stays inspectable when its read outcome is unknown.
 
 A shell exit code belongs to the whole command, whichever agent ran it. It
 marks the read as failed only when the command reads that `SKILL.md` alone
 (single-file `cat`, `head`, `tail` and `sed` forms, including the `.system/`
-bundled-skill directory), when the tool's error output names the file
+bundled-skill directory) or after only literal `set -e` setup, when the tool's
+error output names the file
 (`cat: <path>/SKILL.md: No such file or directory`), or when the collector
 marked the span `agentic.tool.derived` and redacted the arguments. A reader tool
-with a single path argument fails as a whole read.
+with a single path argument fails as a whole read; on explicit success, returned
+file text is not treated as stderr. A read is confirmed by explicit success from
+a direct reader tool, or by exit zero for a supported single-file shell reader
+running alone or as the final step after literal setup. Supported setup includes
+`cd . &&` and `set -e` followed by `&&`, a semicolon, or a newline. A final
+semicolon, standalone comments, and discarding stderr to `/dev/null` do not
+change that proof. A nonzero exit after `cd … &&` does not establish that the
+reader ran: the setup may have failed first. Likewise, the aggregate exit of
+`set -e; false; cat …` does not identify a failed read.
+Success of a subsequent command, background process, pipeline, or
+zero-line/zero-byte reader does not establish the file was read. OpenCode
+preserves the runtime's `code.tool.exit_code`, including zero. A collector-marked
+physical read with missing or redacted arguments retains its explicit outcome.
+The Codex static `exec` wrapper can pass the wrapped call's output to `text`
+through direct access or the single `{output}` destructuring form. The command
+must still be literal, with no additional tool calls in the wrapper.
+Codex also keeps the `agentic.skill.invocation.source` classification outside
+the redacted payload. A known `command_path_fallback` alone cannot establish
+usage or retain a collector-generated Skill tag. Older redacted synthetic
+invocations without a source marker cannot be distinguished from native reports.
+Existing Trace read models with the previous tag semantics must be reprojected.
 
 `relations` contains only ancestor links established by the recalled candidates.
 An ordinary intermediate span is not recalled by this endpoint, so its missing
 ancestry cannot establish a Skill relation. The current Skill UI does not render
 a relation graph; this field must not be described as a complete dependency graph.
+
+Skill details read the optional runtime attributes `gen_ai.skill.description`,
+`agentic.skill.entry_path`, and `gen_ai.skill.version` (the Skill name is
+read from `agentic.tool.name`, then `gen_ai.skill.name`). The enhanced entry path
+must be a safe relative path. For an existing reader-gated entry-file match the
+UI can show the observed suffix starting at `skills/`, including `.system/`
+when present, without the host prefix. A same-trace OTel span link can
+identify a related entry read or a file operation with
+`gen_ai.skill.resource.name` (already relative to the Skill directory) and
+`agentic.skill.file.action` (`read` or `execute`). A link locates the source span;
+it does not make shell command success evidence that the entry read succeeded.
+Entry recognition matches a complete file operand, not a
+backup filename, search pattern, or output target. Native reader arguments
+can name the path as `path`, `file_path`, or `filePath`. A shell's aggregate exit
+status is generally not proof of a compound command's entry read. Exit zero
+does confirm a single-file reader at the end of a simple `&&` chain with only
+literal setup commands such as `cd .`. Quoted directory paths, shell comments
+and a literal `bash -c` wrapper do not change that proof. A reader behind `||`
+can still be skipped. After a confirmed read, combined output can contain file
+content, including JSON, and does not establish a read error. File-specific
+stderr still counts as a failed read even if a later command masks the shell
+exit. Files whose source spans are missing, whose correlation is not recorded,
+or whose reported Skill name disagrees with the linked call are omitted.
+
+Existing Agent plugins do not need an upgrade for this view. Imported
+configuration can supply a labelled configuration description, but never a
+runtime version. The card omits missing paths, versions, and files. A legacy
+derived load may link to a physical entry read; the derived span is not itself
+a file operation. Explicit entry-file metadata and linked Pi/OpenClaw reads
+can provide reverse navigation without a conventional `skills/` path or an
+additional usage record. Recognition evidence is shown for derived recognition or
+conflicting names, without changing which name the platform recognizes.
+
+Authenticated details can request `history_versions=true` together with
+`history_skill` on the existing Skill observations endpoint. In this mode
+the response pages the latest traceable observation per explicitly reported
+version within the scoped Agent and time window, newest first. It uses the
+original reporting span even when that span overlaps a read and is merged
+away for usage counting. It does not infer a version from the imported
+configuration. Native trace details pass their selected `source_system` to
+the observations endpoint. Without the selector the endpoint uses the existing
+Space/Agent routing; unsupported providers return an error. The trace link
+preserves the reporting span and scan time bounds. Shared trace views do not
+query this endpoint.
 
 ## Storage trace pagination
 

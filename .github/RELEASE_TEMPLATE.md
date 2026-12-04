@@ -20,6 +20,8 @@ This template is not a published release record. See CONTRIBUTING.md#recognition
 
 ### Upgrade notes
 
+[Upgrade an existing installation](https://github.com/antgroup/ai-vision/blob/develop/docs/version-info.md#upgrade-an-existing-installation)
+
 <!-- State supported starting versions, steps, and configuration/data migrations. Say explicitly when no additional action is needed. -->
 
 ### Known issues
@@ -37,6 +39,8 @@ This template is not a published release record. See CONTRIBUTING.md#recognition
 <!-- 只列本次变更的组件及其影响；独立发行包保留真实的原生版本号。 -->
 
 ### 升级提醒
+
+[从已安装的版本升级](https://github.com/antgroup/ai-vision/blob/develop/docs/version-info.md#upgrade-an-existing-installation)
 
 <!-- 说明支持的升级来源、操作步骤，以及配置或数据迁移要求；无需额外操作时明确说明。 -->
 

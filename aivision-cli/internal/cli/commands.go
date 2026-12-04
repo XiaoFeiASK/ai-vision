@@ -42,6 +42,8 @@ func platformCommand(cmd string, args []string) (bool, error) {
 		err = cmdSimple("forge", args, func(a *runtime.App) error { return a.Forge() })
 	case "cast":
 		err = cmdCast(args)
+	case "release":
+		err = cmdRelease(args)
 	case "generate":
 		err = cmdGenerate(args)
 	case "destroy":
@@ -294,8 +296,12 @@ func loadVarsFile(path string) (map[string]string, error) {
 	if err := yaml.Unmarshal(raw, &m); err != nil {
 		return nil, fmt.Errorf("parse vars file %s: %w", path, err)
 	}
+	return scalarVars(path, m)
+}
+
+func scalarVars(path string, values map[string]any) (map[string]string, error) {
 	out := map[string]string{}
-	for k, v := range m {
+	for k, v := range values {
 		switch t := v.(type) {
 		case nil:
 			out[k] = ""
@@ -761,6 +767,7 @@ Query (AI Vision OpenAPI; uses the current space's SpaceKey and Agent context):
   query metadata  Space/agent metadata       (aiv query metadata events)
 
 Deploy:
+  release     Download and verify a versioned release for an upgrade
   plugin      Install/status/logs/remove an optional OpenShell Sandbox plugin
   gauge       Validate the selected target's prerequisites and configuration
   forge       Docker: clone/update repos and build declared source artifacts

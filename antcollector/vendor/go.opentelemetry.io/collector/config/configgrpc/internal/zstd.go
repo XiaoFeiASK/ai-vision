@@ -7,6 +7,7 @@ package internal // import "go.opentelemetry.io/collector/config/configgrpc/inte
 import (
 	"io"
 	"sync"
+	"sync/atomic"
 
 	"github.com/klauspost/compress/zstd"
 	"google.golang.org/grpc/encoding"
@@ -14,8 +15,26 @@ import (
 
 const ZstdName = "zstd"
 
+var zstdDecoderWindowLimit atomic.Uint64
+
 func init() {
+	// Preserve compatibility with default streaming encoders.
+	zstdDecoderWindowLimit.Store(8 << 20)
 	encoding.RegisterCompressor(NewZstdCodec())
+}
+
+// RaiseZstdDecoderWindowLimit applies the largest configured receive limit
+// because gRPC registers the codec once for the whole process.
+func RaiseZstdDecoderWindowLimit(maxRecvBytes int) {
+	if maxRecvBytes <= 0 {
+		return
+	}
+	limit := min(uint64(maxRecvBytes), uint64(zstd.MaxWindowSize))
+	for current := zstdDecoderWindowLimit.Load(); limit > current; current = zstdDecoderWindowLimit.Load() {
+		if zstdDecoderWindowLimit.CompareAndSwap(current, limit) {
+			return
+		}
+	}
 }
 
 type writer struct {
@@ -43,24 +62,32 @@ func (z *writer) Close() error {
 	return z.Encoder.Close()
 }
 
+type pooledDecoder struct {
+	*zstd.Decoder
+	window uint64
+}
+
 type reader struct {
-	decoder *zstd.Decoder
+	decoder *pooledDecoder
 	pool    *sync.Pool
 }
 
 func (c *compressor) Decompress(input io.Reader) (io.Reader, error) {
-	decoder, _ := c.poolDecompressor.Get().(*zstd.Decoder)
-	var err error
+	window := zstdDecoderWindowLimit.Load()
+	decoder, _ := c.poolDecompressor.Get().(*pooledDecoder)
+	if decoder != nil && decoder.window != window {
+		decoder.Close()
+		decoder = nil
+	}
 	if decoder == nil {
 		// Keep decoding synchronous, as in the previous gateway codec.
-		decoder, err = zstd.NewReader(input, zstd.WithDecoderConcurrency(1))
-	} else {
-		err = decoder.Reset(input)
-	}
-	if err != nil {
-		if decoder != nil {
-			decoder.Close()
+		newDecoder, err := zstd.NewReader(input, zstd.WithDecoderConcurrency(1), zstd.WithDecoderMaxWindow(window))
+		if err != nil {
+			return nil, err
 		}
+		decoder = &pooledDecoder{Decoder: newDecoder, window: window}
+	} else if err := decoder.Reset(input); err != nil {
+		decoder.Close()
 		return nil, err
 	}
 	return &reader{decoder: decoder, pool: &c.poolDecompressor}, nil

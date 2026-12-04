@@ -103,6 +103,12 @@ the configured limit also applies during that path. The gRPC Zstd codec keeps
 its decoder synchronous and releases it when gRPC finishes reading.
 [OpenTelemetry Collector change #10289](https://github.com/open-telemetry/opentelemetry-collector/pull/10289)
 
+The HTTP and gRPC Zstd decoders bound the history window by the configured
+request or receive size, with an 8 MiB minimum for default encoders and the
+library maximum as a ceiling. The process-wide gRPC codec uses the largest
+configured receive limit. Preserve this backport when refreshing vendor.
+[OpenTelemetry Collector change #16281](https://github.com/open-telemetry/opentelemetry-collector/pull/16281)
+
 The gateway uses OpenTelemetry Collector's built-in receiver and exporter
 self-telemetry. Its vendored exporter modules come from upstream `v0.102.1`,
 with the trace request limit applied in the `exporter/boundedotlphttpexporter`

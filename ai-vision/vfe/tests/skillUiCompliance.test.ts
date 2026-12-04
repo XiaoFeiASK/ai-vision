@@ -524,6 +524,282 @@ test("Skill evidence offers two-line expansion and exact input/output copy", asy
   }
 })
 
+/** `<dt>` label -> sibling `<dd>` text, in document order. */
+function detailRows(scope: Element) {
+  return Object.fromEntries(
+    [...scope.querySelectorAll("dt")].map((dt) => [
+      dt.textContent,
+      dt.nextElementSibling?.textContent,
+    ])
+  )
+}
+
+test("Skill span card follows the issue #77 layout for a call and an entry-file read", async () => {
+  const ui = await fixture()
+  const { SkillSpanCard } = ui.load<{
+    SkillSpanCard: ComponentType<Record<string, unknown>>
+  }>("labs/skill/SkillSpanCard.tsx")
+  const call = {
+    trace_id: "trace-a",
+    span_id: "span-call-02",
+    name: "Skill",
+    status: { code: "OK", message: "" },
+    attributes: {
+      "agentic.tool.type": "skill",
+      "agentic.tool.name": "data-retention",
+      "gen_ai.tool.call.id": "call-02",
+      "gen_ai.skill.description": "Apply the retention policy.",
+      "agentic.skill.entry_path": "skills/data-retention/SKILL.md",
+      "gen_ai.skill.version": "1.4.0",
+      "agentic.skill.input": '{"skill":"data-retention"}',
+      "agentic.skill.output": "ok",
+    },
+    links: [
+      { trace_id: "trace-a", span_id: "span-read-01" },
+      { trace_id: "trace-a", span_id: "span-ref-03" },
+    ],
+  }
+  const read = {
+    trace_id: "trace-a",
+    span_id: "span-read-01",
+    name: "exec_command",
+    status: { code: "OK", message: "" },
+    attributes: {
+      "gen_ai.span.kind": "TOOL",
+      "gen_ai.tool.call.name": "exec_command",
+      "gen_ai.tool.call.id": "call-02",
+      "gen_ai.tool.call.arguments":
+        "cat /Users/dev/.codex/skills/.system/data-retention/SKILL.md",
+      "gen_ai.tool.call.result": "Exit code: 0\nOutput:\n# Retention",
+      "agentic.tool.type": "skill",
+      "agentic.tool.name": "data-retention",
+      "agentic.tool.derived": true,
+    },
+    links: [{ trace_id: "trace-a", span_id: "span-call-02" }],
+  }
+  const reference = {
+    trace_id: "trace-a",
+    span_id: "span-ref-03",
+    name: "read_file",
+    status: { code: "ERROR", message: "denied" },
+    attributes: {
+      "gen_ai.span.kind": "TOOL",
+      "gen_ai.skill.name": "data-retention",
+      "gen_ai.skill.resource.name": "references/retention-policy.md",
+      "agentic.skill.file.action": "read",
+    },
+  }
+  const traceSpans = [call, read, reference]
+  const selected: string[] = []
+  const render = (span: Record<string, unknown>, spans = traceSpans) =>
+    ui.renderNode(
+      createElement(SkillSpanCard, {
+        span,
+        traceSpans: spans,
+        spaceId: "space-a",
+        labsApi: false,
+        overviewLinks: false,
+        detailHeader: true,
+        onSelectSpan: (id: string) => selected.push(id),
+      })
+    )
+  const sections = () => [...ui.document.querySelectorAll("details")]
+  const fileRows = (section: Element) =>
+    [...section.querySelectorAll("ul li")].map((li) => li.textContent)
+  try {
+    await render(call)
+    assert.deepEqual(detailRows(ui.document.querySelector("dl")!), {
+      "labs.skill.span.name": "data-retention",
+      "labs.skill.span.description": "Apply the retention policy.",
+      "labs.skill.span.entryPath": "skills/data-retention/SKILL.md",
+      "labs.skill.span.result": "labs.skill.span.completed",
+    })
+    const [callInfo, versions] = sections()
+    assert.deepEqual(
+      sections().map((section) => section.open),
+      [true, true]
+    )
+    const info = detailRows(callInfo.querySelector("dl")!)
+    assert.equal(info["labs.skill.span.rawName"], "Skill")
+    assert.equal(info["labs.skill.span.callId"], "call-02")
+    assert.equal(info["labs.skill.span.description"], undefined)
+    assert.equal(
+      callInfo.querySelector("[data-trace-text-content] pre")?.textContent,
+      '{"skill":"data-retention"}'
+    )
+    assert.deepEqual(detailRows(versions.querySelector("dl")!), {
+      "labs.skill.span.currentRunVersion":
+        "1.4.0 · labs.skill.span.runtimeReported",
+    })
+    assert.deepEqual(fileRows(versions), [
+      "SKILL.md · labs.skill.span.entryReadSucceeded",
+      "references/retention-policy.md · labs.skill.span.fileReadFailed",
+    ])
+    assert.ok(
+      !versions.textContent?.includes("labs.skill.span.unverifiedFiles")
+    )
+    // A related file row navigates to its span in the trace.
+    await act(async () =>
+      versions.querySelector<HTMLButtonElement>("ul li button")!.click()
+    )
+    assert.deepEqual(selected, ["span-read-01"])
+
+    // Entry-file read: read outcome and the path-rule evidence.
+    // The description is borrowed from the linked call.
+    await render(read)
+    assert.deepEqual(detailRows(ui.document.querySelector("dl")!), {
+      "labs.skill.span.name": "data-retention",
+      "labs.skill.span.description": "Apply the retention policy.",
+      "labs.skill.span.entryPath": "skills/.system/data-retention/SKILL.md",
+      "labs.skill.span.result": "labs.skill.span.readSucceeded",
+    })
+    const [, readEvidence, readVersions] = sections()
+    assert.equal(
+      readEvidence.querySelector("p")?.textContent,
+      "labs.skill.span.pathEvidence"
+    )
+    assert.equal(
+      readEvidence.querySelector("button")?.textContent,
+      "labs.skill.span.relatedCall"
+    )
+    assert.equal(readVersions.querySelector("dl"), null)
+    // The current row is plain text; the call's file remains reachable.
+    assert.equal(
+      readVersions.querySelector("ul li")?.firstElementChild?.tagName,
+      "SPAN"
+    )
+    assert.equal(readVersions.querySelectorAll("ul li button").length, 1)
+
+    // Without links the read stands alone and says so.
+    await render(read, [read])
+    assert.equal(
+      detailRows(ui.document.querySelector("dl")!)[
+        "labs.skill.span.description"
+      ],
+      "labs.skill.span.unreported"
+    )
+    assert.deepEqual(fileRows(sections()[2]), [
+      "SKILL.md · labs.skill.span.entryReadSucceeded",
+    ])
+    assert.ok(
+      sections()[2]
+        .querySelector("p.text-muted-foreground")
+        ?.textContent?.includes("labs.skill.span.unverifiedFiles")
+    )
+
+    const compound = {
+      ...read,
+      status: { code: "ERROR", message: "exit 1" },
+      attributes: {
+        ...read.attributes,
+        "gen_ai.tool.call.arguments":
+          "cat /skills/data-retention/SKILL.md; false",
+        "gen_ai.tool.call.result": "---\nname: data-retention\n---\nFile body",
+      },
+    }
+    await render(compound, [call, compound])
+    const [compoundInfo, compoundEvidence, compoundFiles] = sections()
+    assert.equal(
+      detailRows(ui.document.querySelector("dl")!)["labs.skill.span.result"],
+      "labs.skill.span.unreported"
+    )
+    assert.equal(
+      detailRows(compoundInfo)["labs.skill.span.toolCallResult"],
+      "labs.skill.span.failed"
+    )
+    assert.match(
+      compoundEvidence.textContent ?? "",
+      /labs\.skill\.span\.pathEvidence/
+    )
+    assert.deepEqual(fileRows(compoundFiles), [
+      "SKILL.md · labs.skill.span.entryReadUnknown",
+    ])
+
+    const load = {
+      ...call,
+      attributes: {
+        "gen_ai.span.kind": "TOOL",
+        "gen_ai.tool.name": "Skill",
+        "gen_ai.tool.call.id": "skill-load-call-02",
+        "gen_ai.tool.call.arguments": '{"skill":"data-retention"}',
+        "agentic.tool.type": "skill",
+        "agentic.tool.name": "data-retention",
+        "agentic.tool.raw_name": "read",
+        "agentic.tool.derived": true,
+      },
+    }
+    await render(load, [load, read])
+    const [, loadEvidence, loadFiles] = sections()
+    assert.equal(
+      detailRows(ui.document.querySelector("dl")!)["labs.skill.span.result"],
+      "labs.skill.span.completed"
+    )
+    assert.equal(
+      loadEvidence.querySelector("p")?.textContent,
+      "labs.skill.span.derivedLoadEvidence"
+    )
+    assert.deepEqual(fileRows(loadFiles), [
+      "SKILL.md · labs.skill.span.entryReadSucceeded",
+    ])
+    await act(async () =>
+      loadEvidence.querySelector<HTMLButtonElement>("button")!.click()
+    )
+    assert.deepEqual(selected, ["span-read-01", "span-read-01"])
+
+    await render(
+      {
+        ...call,
+        attributes: {
+          ...call.attributes,
+          "agentic.skill.entry_path": " ",
+          "gen_ai.skill.version": undefined,
+          "agentic.skill.fingerprint": "sha256:9f2c1a7b4d6e",
+        },
+      },
+      [call]
+    )
+    assert.equal(
+      detailRows(ui.document.querySelector("dl")!)["labs.skill.span.entryPath"],
+      undefined
+    )
+    assert.deepEqual(
+      sections().map(
+        (section) => section.querySelector("summary")?.textContent
+      ),
+      ["traceLabels.callInfo"]
+    )
+
+    for (const conflict of [
+      { "gen_ai.skill.name": "different-skill" },
+      {
+        "gen_ai.span.kind": "TOOL",
+        "gen_ai.tool.call.name": "exec_command",
+        "gen_ai.tool.call.arguments": "cat skills/different-skill/SKILL.md",
+      },
+    ]) {
+      await render(
+        { ...call, attributes: { ...call.attributes, ...conflict } },
+        [call]
+      )
+      const [, evidence] = sections()
+      assert.equal(
+        evidence.querySelector("summary")?.textContent,
+        "labs.skill.span.evidence"
+      )
+      assert.equal(
+        evidence.querySelector("p")?.textContent,
+        "labs.skill.span.nameConflict"
+      )
+      assert.equal(
+        detailRows(ui.document.querySelector("dl")!)["labs.skill.span.name"],
+        "data-retention"
+      )
+    }
+  } finally {
+    await ui.cleanup()
+  }
+})
+
 test("expanding a Skill description keeps its summary row and selection unchanged", async () => {
   const ui = await fixture([
     {

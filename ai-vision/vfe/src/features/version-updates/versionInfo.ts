@@ -21,6 +21,7 @@ export interface InstalledRelease {
 }
 
 export interface VersionObservation {
+  update_check_enabled?: boolean
   backend: BuildInfo
   observed_at: string
   scope: "responding_instance"
@@ -210,6 +211,10 @@ export function parseVersionObservation(value: unknown): VersionObservation {
     observed_at: observedAt,
     scope: "responding_instance",
     expected: parseInstalledRelease(data.expected),
+    update_check_enabled:
+      data.update_check_enabled === undefined
+        ? undefined
+        : data.update_check_enabled === true,
   }
 }
 

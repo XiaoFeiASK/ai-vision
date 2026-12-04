@@ -22,8 +22,9 @@ from ..services.trace_query_service import (
 )
 from ..trace_query.semantics.normalizers import coerce_datetime
 from ..trace_query.semantics.skill_recognition import (
-    _failed_skill_read,
+    _is_codex_shell,
     _native_skill_name,
+    _skill_read_outcome,
     _skill_span_info,
 )
 from .common import check_space_access_or_error, error_response, success_response
@@ -99,7 +100,9 @@ def _skill_call(
     attributes = span.get("attributes") or {}
     span_status = span.get("status") if isinstance(span.get("status"), dict) else {}
     status_message = str(span_status.get("message") or "")
-    outcome = "error" if failed_read else tool_span_outcome(span)
+    outcome = "error" if failed_read else tool_span_outcome(
+        span, codex_shell=_is_codex_shell(span, attributes, agent_product)
+    )
 
     start_time = coerce_datetime(span.get("start_time_unix_nano"))
     end_time = coerce_datetime(span.get("end_time_unix_nano"))
@@ -114,8 +117,11 @@ def _skill_call(
             pass
     if duration_ms is None and start_time is not None and end_time is not None and end_time >= start_time:
         duration_ms = (end_time - start_time).total_seconds() * 1000
+    reported_version = attributes.get("gen_ai.skill.version")
+    version = reported_version.strip() if isinstance(reported_version, str) else ""
     return {
         "name": name,
+        **({"version": version} if version and not failed_read else {}),
         "derived": derived or failed_read,
         "failedRead": failed_read,
         "traceId": str(span.get("trace_id") or trace_id or ""),
@@ -134,6 +140,34 @@ def _call_time_key(call: dict, *, newest: bool = True) -> tuple:
     timestamp = coerce_datetime(call.get("timestamp"))
     value = timestamp.timestamp() if timestamp is not None else 0.0
     return (timestamp is None, -value if newest else value, call["traceId"], call["spanId"])
+
+
+def _skill_version_observations(spans: list, agent_product: str, name: str) -> list[dict]:
+    """Collect explicit version reports independently of the usage merge."""
+    calls = []
+    for span in spans:
+        if not isinstance(span, dict):
+            continue
+        attributes = span.get("attributes")
+        if not isinstance(attributes, dict):
+            continue
+        version = attributes.get("gen_ai.skill.version")
+        if not isinstance(version, str) or not version.strip():
+            continue
+        if not span.get("trace_id") or not span.get("span_id"):
+            continue
+        info = _skill_span_info(span)
+        if not info or info[0] != name:
+            continue
+        if _skill_read_outcome(
+            span,
+            info,
+            reported=_native_skill_name(attributes) is not None,
+            agent_product=agent_product,
+        ) in {"error", "unknown"}:
+            continue
+        calls.append(_skill_call(span, agent_product, "", info))
+    return calls
 
 
 def _percentile(values: list[int], percentile: float) -> int | None:
@@ -190,9 +224,12 @@ def _scan_skill_window(
             if not info or not info[0]:
                 continue
             reported = _native_skill_name(span["attributes"]) is not None
-            failed_read = _failed_skill_read(
+            read = _skill_read_outcome(
                 span, info, reported=reported, agent_product=agent_product
             )
+            if read == "unknown":
+                continue
+            failed_read = read == "error"
             recognized.append((span, info, reported, failed_read))
             if failed_read:
                 continue
@@ -347,10 +384,15 @@ def _span_total(scan: object) -> int:
     return 0
 
 
-def _collect_skill_spans(service, *, space, user, query_params: dict) -> dict:
+def _collect_skill_spans(service, *, space, user, query_params: dict, source_system: str | None = None) -> dict:
     """Read a complete bounded candidate window, refusing inconsistent pages."""
+    def fetch_page(**kwargs):
+        if source_system:
+            kwargs["source_system_override"] = source_system
+        return service.list_skill_spans(**kwargs)
+
     return collect_span_window(
-        service.list_skill_spans,
+        fetch_page,
         space=space,
         user=user,
         query_params=query_params,
@@ -598,6 +640,9 @@ class SkillObservabilityView(APIView):
         if not from_ts or not to_ts:
             return error_response("fromTimestamp and toTimestamp are required", 3101)
         agent_product = str(request.query_params.get("agent_product", "")).strip()
+        source_system = request.query_params.get("source_system")
+        if source_system and source_system not in {"signoz", "langfuse"}:
+            return error_response("Invalid source_system", 3101)
 
         history_skill = request.query_params.get("history_skill")
         history_options = None
@@ -619,6 +664,7 @@ class SkillObservabilityView(APIView):
                 get_default_trace_query_service(),
                 space=space,
                 user=request.user,
+                source_system=source_system,
                 query_params={
                     "from": from_ts,
                     "to": to_ts,
@@ -636,19 +682,33 @@ class SkillObservabilityView(APIView):
             return error_response("Failed to scan skill traces", 3111)
 
         spans = scan["spans"]
-        result = _scan_skill_window(
-            _group_spans_by_trace(spans),
-            agent_product,
-            recent_limit=None if history_options else 200,
-            summary=not history_options and request.query_params.get("view") == "summary",
+        versions_only = (
+            history_options is not None
+            and request.query_params.get("history_versions") == "true"
         )
+        if versions_only:
+            calls = _skill_version_observations(spans, agent_product, history_skill)
+        else:
+            result = _scan_skill_window(
+                _group_spans_by_trace(spans),
+                agent_product,
+                recent_limit=None if history_options else 200,
+                summary=not history_options and request.query_params.get("view") == "summary",
+            )
         if history_options:
             page, limit, status, provenance, order = history_options
-            skill = next((skill for skill in result["skills"] if skill["name"] == history_skill), None)
-            calls = skill["recentCalls"] if skill else []
+            if not versions_only:
+                skill = next((skill for skill in result["skills"] if skill["name"] == history_skill), None)
+                calls = skill["recentCalls"] if skill else []
             unfiltered_total = len(calls)
             calls = [call for call in calls if (status == "all" or call["status"] == status) and (provenance == "all" or call["derived"] == (provenance == "inferred"))]
-            if order == "oldest":
+            if versions_only:
+                by_version = {}
+                for call in sorted(calls, key=_call_time_key):
+                    by_version.setdefault(call["version"], call)
+                calls = list(by_version.values())
+                unfiltered_total = len(calls)
+            elif order == "oldest":
                 calls.sort(key=lambda call: _call_time_key(call, newest=False))
             elif order == "duration_desc":
                 calls.sort(key=lambda call: (call["durationMs"] is None, -(call["durationMs"] or 0), *_call_time_key(call)))

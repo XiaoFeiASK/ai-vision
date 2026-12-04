@@ -114,7 +114,8 @@ class BuildInfoHTTPTests(SimpleTestCase):
         self.assertEqual(payload["code"], 0)
         self.assertEqual(payload["message"], "success")
         self.assertEqual(
-            set(payload["data"]), {"backend", "observed_at", "scope", "expected"}
+            set(payload["data"]),
+            {"backend", "observed_at", "scope", "expected", "update_check_enabled"},
         )
         self.assertEqual(payload["data"]["scope"], "responding_instance")
         self.assertIsNone(payload["data"]["expected"])

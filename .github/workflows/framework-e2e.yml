@@ -192,7 +192,7 @@ jobs:
           name: frontend-fixture-${{ github.run_id }}-${{ github.sha }}
           path: ai-vision/dist
       - name: Trace Labs browser regressions (API fixtures)
-        run: pnpm exec playwright test --shard=${{ matrix.shard }}/4
+        run: pnpm exec playwright test --shard=${{ matrix.shard }}/4 --global-timeout=720000
       - name: Preserve browser failure evidence
         if: failure()
         uses: actions/upload-artifact@v4

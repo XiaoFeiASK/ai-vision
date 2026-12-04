@@ -72,6 +72,7 @@ export async function listSkillStats(
 ): Promise<SkillObservabilityResult> {
   const search = new URLSearchParams({
     agent_product: params.agentProduct,
+    ...(params.sourceSystem ? { source_system: params.sourceSystem } : {}),
     ...resolveScanWindow(params),
     ...(params.agentUuid ? { agent_uuid: params.agentUuid } : {}),
     ...(view ? { view } : {}),
@@ -257,12 +258,15 @@ export async function fetchRegistrySkill(
 export async function listSkillCallHistory(
   params: SkillQueryParams,
   name: string,
-  filters: SkillHistoryFilters
+  filters: SkillHistoryFilters,
+  versionsOnly = false
 ): Promise<SkillHistoryPage> {
   const search = new URLSearchParams({
     agent_product: params.agentProduct,
+    ...(params.sourceSystem ? { source_system: params.sourceSystem } : {}),
     ...resolveScanWindow(params),
     history_skill: name,
+    ...(versionsOnly ? { history_versions: "true" } : {}),
     page: String(filters.page),
     limit: String(filters.limit),
     status: filters.status,

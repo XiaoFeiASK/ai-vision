@@ -2,6 +2,11 @@ name: seekdb CLI deployment
 
 on:
   workflow_dispatch:
+    inputs:
+      retained_release_upgrade:
+        description: Upgrade the published v0.6.0 Docker installation to v0.6.1 and verify retained data
+        type: boolean
+        default: false
   workflow_call:
     inputs:
       public_platform_images:
@@ -31,6 +36,7 @@ jobs:
       DOCKER_DEFAULT_PLATFORM: linux/amd64
     steps:
       - name: Require all five pinned service images
+        if: ${{ !inputs.retained_release_upgrade }}
         run: |
           set -euo pipefail
           if ! images=$(jq -ce 'del(.oceanbase) |
@@ -52,10 +58,30 @@ jobs:
       - name: Verify Linux amd64 runner
         run: test "$(uname -s)/$(uname -m)" = Linux/x86_64
       - name: Deploy, recast and probe external seekdb
+        if: ${{ !inputs.retained_release_upgrade }}
         run: |
           set -euo pipefail
           python deploy/tests/seekdb_deploy_smoke.py \
             --runtime-base "$RUNNER_TEMP" \
+            --out "$RUNNER_TEMP/seekdb-deploy-evidence"
+      - uses: actions/setup-node@v4
+        if: inputs.retained_release_upgrade
+        with:
+          node-version: '24'
+      - name: Upgrade a retained installation between published releases
+        if: inputs.retained_release_upgrade
+        working-directory: aivision-cli
+        run: |
+          set -euo pipefail
+          go build -mod=vendor -o "$RUNNER_TEMP/prepare-cli" .
+          for tag in v0.6.0 v0.6.1; do
+            "$RUNNER_TEMP/prepare-cli" release prepare --version "$tag" --database seekdb --output "$RUNNER_TEMP/$tag"
+          done
+          node ../ai-vision/vfe/tests/exportUpgradeSmokeCommands.mjs "$RUNNER_TEMP/version-page-commands"
+          python ../deploy/tests/release_upgrade_smoke.py \
+            --guide-dir "$RUNNER_TEMP/version-page-commands" \
+            --baseline-dir "$RUNNER_TEMP/v0.6.0" \
+            --target-dir "$RUNNER_TEMP/v0.6.1" \
             --out "$RUNNER_TEMP/seekdb-deploy-evidence"
       - name: Preserve sanitized deployment evidence
         if: always()

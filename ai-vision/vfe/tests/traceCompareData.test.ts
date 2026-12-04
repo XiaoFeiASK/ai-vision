@@ -464,6 +464,8 @@ test("skill spans are recognized and sorted by offset", () => {
           "agentic.skill.description": "Create a visualization",
           "gen_ai.tool.call.arguments":
             '{"cmd":"cat skills/visualize/SKILL.md"}',
+          "agentic.tool.raw_name": "exec_command",
+          "gen_ai.tool.call.result": "Exit code: 0\nOutput:\n# Visualize",
         },
       }),
       mkSpan({ spanId: "s1", startMs: 1_000 }),
@@ -472,13 +474,14 @@ test("skill spans are recognized and sorted by offset", () => {
     {}
   )
   assert.equal(model.sideA.calls[0].group, "skill")
+  assert.equal(model.sideA.calls[0].status, "ok")
   assert.equal(model.sideA.calls[0].tool, "visualize")
   assert.equal(model.sideA.calls[0].description, "Create a visualization")
   assert.equal(model.sideA.calls[0].command, "cat skills/visualize/SKILL.md")
   assert.ok(model.sideA.calls[0].offsetMs >= 0)
 })
 
-test("a failed file read is excluded from Trace comparison Skill calls", () => {
+test("failed or unconfirmed file reads are excluded from Trace comparison Skill calls", () => {
   const model = buildCompareModel(
     mkDetail([
       mkSpan({
@@ -488,6 +491,16 @@ test("a failed file read is excluded from Trace comparison Skill calls", () => {
           "gen_ai.span.kind": "TOOL",
           "gen_ai.tool.call.arguments": '{"cmd":"cat skills/review/SKILL.md"}',
           "gen_ai.tool.call.result": { exit_code: 1 },
+        },
+      }),
+      mkSpan({
+        spanId: "unconfirmed-read",
+        startMs: 300,
+        attrs: {
+          "gen_ai.span.kind": "TOOL",
+          "gen_ai.tool.call.arguments":
+            '{"cmd":"cat skills/review/SKILL.md 2>/dev/null; true"}',
+          "gen_ai.tool.call.result": { exit_code: 0, stderr: "" },
         },
       }),
     ]),

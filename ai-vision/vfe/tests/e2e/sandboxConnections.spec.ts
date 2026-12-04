@@ -5,6 +5,7 @@ import type {
   InstallationDiagnostic,
   InstallationSession,
 } from "../../src/features/plugins/installationTypes"
+import { localVersionObservation } from "./version.fixtures"
 
 // Synthetic API fixtures verify browser behavior, not a deployed provider/backend.
 async function setup(
@@ -53,6 +54,8 @@ async function setup(
         status: 404,
         json: { code: 1, data: { error_key: "SPACE_NOT_FOUND" } },
       })
+    if (path === "/api/v1/version" && method === "GET")
+      return ok(localVersionObservation)
     if (path === "/api/v1/auth/me" || path === "/api/v1/user/me")
       return ok({
         user_uuid: "reviewer",

@@ -104,7 +104,7 @@ Turn root 不写 aggregate token，避免与单次 LLM 调用 token 双计数。
 | `agentic.tool.input.truncated` / `.input.original_length` | bool/int | args snapshot 截断时 | 输入截断元数据 | 内容规模 |
 | `agentic.tool.output.truncated` / `.output.original_length` | bool/int | output 截断时 | 输出截断元数据 | 内容规模 |
 | `agentic.tool.parallel_group` | string | 并发 tool 检测到时 | 同一 response 内并发分组 | 关联键 |
-| `code.tool.exit_code` | int | command metadata exit 可用 | 非零 exit code | 运行状态 |
+| `code.tool.exit_code` | int | command metadata exit 可用 | 实际退出码（含 `0`） | 运行状态 |
 | `gen_ai.agent.id` / `.name` | string | `task` subagent | SyncAgent id/name | 子任务关联 |
 | `agentic.subagent.mode` / `.depth` / `.parent_thread_id` / `.call_id` / `.status` / `.duration_ms` / `.name` | string/int/number | `task` subagent | 同步子 agent 元数据 | 名称/状态可能暴露任务语义 |
 | `agentic.compaction.trigger` / `.sequence` | string/int | compaction close | compaction 触发与序号 | 低风险 |

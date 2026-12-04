@@ -1714,6 +1714,13 @@ groups:
         brief: "Tags associated with the detected skill invocation."
         examples: [["code-review", "security"]]
 
+      - id: agentic.skill.invocation.source
+        type: string
+        stability: experimental
+        requirement_level: opt_in
+        brief: "Runtime evidence that originated a Skill invocation. Safe to retain when arguments are redacted."
+        examples: ["codex_text_element", "command_path_fallback"]
+
       - id: agentic.tool.decision
         type:
           allow_custom_values: false

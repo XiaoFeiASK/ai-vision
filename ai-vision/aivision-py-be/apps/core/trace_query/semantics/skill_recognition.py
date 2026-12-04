@@ -2,14 +2,15 @@
 
 The recognition rules mirror the frontend resolver in
 vfe/src/labs/skill/skillDisplay.ts: native plugin reports are authoritative
-and TOOL spans are shape-derived from SKILL.md read payloads (reader-gated).
+and tool spans are shape-derived from SKILL.md read payloads (reader-gated).
 Kept free of Django imports so the trace projection can use it on hot paths.
 """
 
 import json
 import re
+from typing import Literal
 
-from .tool_outcome import tool_span_outcome
+from .tool_outcome import codex_shell_text, tool_span_outcome
 
 # Span attribute variants written by the plugins, in probe order. Mirrors
 # ARGUMENT_KEYS in the frontend resolver.
@@ -20,7 +21,7 @@ ARGUMENT_KEYS = (
 )
 # Codex keeps its bundled skills below an intermediate .system/ directory,
 # which the collector strips before naming the skill.
-SKILL_MD_PATH = re.compile(r"skills/(?:\.system/)?([A-Za-z0-9._-]+)/SKILL\.md")
+SKILL_MD_PATH = re.compile(r"(?:^|/)skills/(?:\.system/)?([A-Za-z0-9._-]+)/SKILL\.md\Z")
 # Reader-gate allowlists, mirroring the collector side (skill.rs
 # READER_PROGRAMS / WRAPPER_PROGRAMS). A SKILL.md mention only counts as a
 # read when some pipeline segment's first program is a reader.
@@ -41,6 +42,7 @@ SKILL_READER_PROGRAMS = frozenset(
     }
 )
 SKILL_WRAPPER_PROGRAMS = frozenset({"sh", "bash", "zsh", "dash", "ksh"})
+SKILL_PATH_READER_TOOLS = frozenset({"read", "read_file", "readfile"})
 # Native invocations the plugin inferred from command text: their arguments
 # JSON carries only {skill, invocation, source, byte_range} — no command
 # text — so the platform cannot re-judge them. The same event re-enters
@@ -73,29 +75,23 @@ def _attribute_text(attributes: dict, key: str) -> str | None:
     return None
 
 
-def _argument_gate_text(attributes: dict) -> str:
-    """Raw argument values; the JSON-envelope channel needs intact quotes."""
-    parts = []
-    for key in ARGUMENT_KEYS:
-        value = attributes.get(key)
-        if isinstance(value, str) and value.strip():
-            parts.append(value)
-    return "\n".join(parts)
-
-
-def _split_unquoted_operators(text: str) -> list[str]:
+def _split_unquoted_operators(text: str) -> list[tuple[str, bool, str]]:
     """Split on ``; | &`` and newlines outside quotes, so a reader named
     inside an ``echo "..."`` string cannot pass the gate."""
-    segments: list[str] = []
+    segments: list[tuple[str, bool, str]] = []
     start = 0
+    conditional = False
     quote: str | None = None
     escaped = False
+    skip_until = 0
     for index, ch in enumerate(text):
+        if index < skip_until:
+            continue
         if escaped:
             escaped = False
             continue
         if quote is not None:
-            if ch == "\\":
+            if ch == "\\" and quote == '"':
                 escaped = True
             elif ch == quote:
                 quote = None
@@ -106,25 +102,41 @@ def _split_unquoted_operators(text: str) -> list[str]:
         if ch in "\"'":
             quote = ch
             continue
-        if ch in ";|&\n":
-            segments.append(text[start:index])
-            start = index + 1
-    segments.append(text[start:])
+        if ch == "#" and (index == start or text[index - 1].isspace()):
+            segment = text[start:index]
+            newline = text.find("\n", index)
+            segments.append((segment, conditional, "" if newline == -1 else "\n"))
+            if newline == -1:
+                return segments
+            skip_until = start = newline + 1
+            if segment.strip():
+                conditional = False
+        elif ch in ";|&\n":
+            segment = text[start:index]
+            short_circuit = ch in "|&" and text[index + 1:index + 2] == ch
+            segments.append((segment, conditional, ch * 2 if short_circuit else ch))
+            skip_until = start = index + (2 if short_circuit else 1)
+            if short_circuit or segment.strip() or ch != "\n":
+                conditional = short_circuit or (ch == "|" and conditional)
+    segments.append((text[start:], conditional, ""))
     return segments
 
 
-def _shell_tokens(segment: str) -> list[str]:
+def _shell_tokens(segment: str, *, split_redirects: bool = False, require_complete: bool = False) -> list[str]:
     """Whitespace tokens that respect quoting, so ``"cat a; b"`` stays one."""
     tokens: list[str] = []
     start: int | None = None
     quote: str | None = None
     escaped = False
+    skip_until = 0
     for index, ch in enumerate(segment):
+        if index < skip_until:
+            continue
         if escaped:
             escaped = False
             continue
         if quote is not None:
-            if ch == "\\":
+            if ch == "\\" and quote == '"':
                 escaped = True
             elif ch == quote:
                 quote = None
@@ -138,6 +150,15 @@ def _shell_tokens(segment: str) -> list[str]:
             quote = ch
             if start is None:
                 start = index
+            continue
+        if split_redirects and ch in "<>":
+            if start is not None and not segment[start:index].isdigit():
+                tokens.append(segment[start:index])
+            tokens.append(ch)
+            skip_until = index + 1
+            while segment[skip_until:skip_until + 1] == ch:
+                skip_until += 1
+            start = None
             continue
         if ch.isspace():
             if start is not None:
@@ -146,6 +167,8 @@ def _shell_tokens(segment: str) -> list[str]:
             continue
         if start is None:
             start = index
+    if require_complete and (quote is not None or escaped):
+        return []
     if start is not None:
         tokens.append(segment[start:])
     return tokens
@@ -156,30 +179,6 @@ def _unquote(token: str) -> str:
     if len(trimmed) >= 2 and trimmed[0] == trimmed[-1] and trimmed[0] in "\"'":
         return trimmed[1:-1]
     return trimmed
-
-
-def _redirects_onto_skill_md(tokens: list[str]) -> bool:
-    """True when a redirection inside the segment targets the SKILL.md path
-    itself (``cat > x/SKILL.md``) — maintaining the file, not reading it.
-    Handles attached forms (``>>file``, ``2>file``) via the quoted token
-    stream, so a ``>`` inside an echo string never matches."""
-    for position, token in enumerate(tokens):
-        bare = _unquote(token)
-        if bare in {">", ">>"}:
-            if (
-                position + 1 < len(tokens)
-                and SKILL_MD_PATH.search(_unquote(tokens[position + 1]))
-            ):
-                return True
-            continue
-        while bare[:1].isdigit():
-            bare = bare[1:]
-        for operator in (">>", ">"):
-            if bare.startswith(operator) and len(bare) > len(operator):
-                if SKILL_MD_PATH.search(_unquote(bare[len(operator) :])):
-                    return True
-                break
-    return False
 
 
 def _edits_in_place(tokens: list[str]) -> bool:
@@ -195,141 +194,79 @@ def _edits_in_place(tokens: list[str]) -> bool:
     return False
 
 
-def _segment_skill_name(segment: str, depth: int = 0) -> str | None:
-    """Return a skill path read by this segment's reader or shell wrapper.
-
-    The path and reader must belong to the same command: a separate echo
-    mentioning SKILL.md beside ``cat README.md`` is not skill usage.
-    """
-    trimmed = segment.strip()
-    if not trimmed or trimmed.startswith("#") or depth >= 3:
+def _argv_skill_read(argv: list[str], depth: int) -> tuple[str, bool] | None:
+    if not argv or depth >= 3:
         return None
-    tokens = _shell_tokens(trimmed)
-    if not tokens:
-        return None
-    program = tokens[0].rsplit("/", 1)[-1]
+    executable, *operands = argv
+    program = executable.rsplit("/", 1)[-1]
     if program in SKILL_READER_PROGRAMS:
-        # A reader can also maintain the file: redirection onto the path
-        # itself or an in-place edit is not usage.
-        if _redirects_onto_skill_md(tokens) or (
-            program == "sed" and _edits_in_place(tokens)
-        ):
+        if program == "sed" and _edits_in_place(argv):
             return None
-        match = SKILL_MD_PATH.search(ESCAPED_SLASH.sub("/", trimmed))
-        return match.group(1) if match else None
+        needs_expression = program in {"sed", "awk", "grep", "rg"}
+        expression = not needs_expression
+        options = True
+        index = 0
+        while index < len(operands):
+            operand = operands[index]
+            if options and operand == "--":
+                options = False
+            elif options and operand.startswith("-") and operand != "-":
+                if operand in {"--help", "--version"}:
+                    return None
+                if needs_expression and re.match(r"^(?:-[ef]|--(?:regexp|expression|file))(?:=|$)", operand):
+                    expression = True
+                    if "=" not in operand:
+                        index += 1
+                elif needs_expression and re.match(r"^-[ef].+", operand):
+                    expression = True
+                elif (
+                    program in {"head", "tail"} and operand in _HEAD_TAIL_OPTIONS
+                    or program in {"grep", "rg"} and operand in _SEARCH_OPTIONS
+                    or program == "awk" and operand in {"-v", "-F"}
+                ):
+                    index += 1
+            elif not expression:
+                expression = True
+            elif name := _skill_path_name(operand):
+                return name, False
+            index += 1
+        return None
     if program not in SKILL_WRAPPER_PROGRAMS:
         return None
-    for position, token in enumerate(tokens[1:], 1):
-        if _unquote(token) not in {"-c", "-lc"}:
-            continue
-        if position + 1 >= len(tokens):
-            return None
-        inner = tokens[position + 1]
-        if inner.startswith("-"):
-            return None
-        return _shell_skill_name(_unquote(inner), depth + 1)
+    for position, token in enumerate(operands[:-1]):
+        if token in {"-c", "-lc"}:
+            return _shell_skill_read(operands[position + 1], depth + 1)
     return None
 
 
-def _shell_skill_name(text: str, depth: int = 0) -> str | None:
-    for segment in _split_unquoted_operators(text):
-        name = _segment_skill_name(segment, depth)
-        if name:
-            return name
-    return None
-
-
-_JSON_STRING_ESCAPES = {
-    '"': '"',
-    "\\": "\\",
-    "/": "/",
-    "n": "\n",
-    "t": "\t",
-    "r": "\r",
-    "'": "'",
-    "b": "\b",
-    "f": "\f",
-}
-
-
-def _unescape_json_string(text: str) -> str:
-    out: list[str] = []
-    index = 0
-    while index < len(text):
-        ch = text[index]
-        if ch == "\\" and index + 1 < len(text):
-            nxt = text[index + 1]
-            out.append(_JSON_STRING_ESCAPES.get(nxt, "\\" + nxt))
-            index += 2
-            continue
-        out.append(ch)
-        index += 1
-    return "".join(out)
-
-
-def _string_literals(text: str) -> list[str]:
-    """Quoted string contents, escape-aware, so a JSON envelope's values can
-    be re-judged after one unescape round."""
-    literals: list[str] = []
-    index = 0
-    length = len(text)
-    while index < length:
-        ch = text[index]
-        if ch == "\\":
-            index += 2
-            continue
-        if ch in "\"'":
-            quote = ch
-            index += 1
-            start = index
-            while index < length:
-                inner = text[index]
-                if inner == "\\":
-                    index += 2
-                    continue
-                if inner == quote:
-                    break
+def _shell_skill_read(text: str, depth: int = 0) -> tuple[str, bool] | None:
+    possible = None
+    for segment, conditional, _operator in _split_unquoted_operators(text):
+        tokens = _shell_tokens(segment, split_redirects=True)
+        argv = []
+        writes_entry = False
+        index = 0
+        while index < len(tokens):
+            token = tokens[index]
+            if token in {"<", ">"}:
+                if token == ">" and index + 1 < len(tokens) and _skill_path_name(_unquote(tokens[index + 1])):
+                    writes_entry = True
+                index += 2
+            else:
+                argv.append(_unquote(token))
                 index += 1
-            literals.append(text[start:index])
-            index += 1
-            continue
-        index += 1
-    return literals
-
-
-def _is_pure_path_argument(value: str) -> bool:
-    trimmed = value.strip()
-    if not trimmed:
-        return False
-    return not any(ch.isspace() for ch in trimmed) and not any(
-        ch in trimmed for ch in ";|&"
-    )
-
-
-def _read_skill_name(raw_text: str) -> str | None:
-    """Recognize command text, a command in a JSON envelope, or a reader
-    tool's pure-path argument, keeping the name tied to its read evidence."""
-    name = _shell_skill_name(raw_text)
-    if name:
-        return name
-    if not raw_text.lstrip().startswith("{"):
-        return None
-    for literal in _string_literals(raw_text):
-        value = _unescape_json_string(literal)
-        name = _shell_skill_name(value)
-        if name:
-            return name
-        if _is_pure_path_argument(value):
-            match = SKILL_MD_PATH.search(value)
-            if match:
-                return match.group(1)
-    return None
+        if not writes_entry and (entry := _argv_skill_read(argv, depth)):
+            if not conditional and not entry[1]:
+                return entry
+            possible = possible or (entry[0], True)
+    return possible
 
 
 def _is_fallback_invocation(attributes: dict) -> bool:
-    """True when the native span's arguments JSON marks the invocation as
-    plugin-inferred from command text. Missing, unparsable, or redacted
-    payloads mean a semantic signal — cchooks writes no source at all."""
+    """Check the producer's source marker, then legacy arguments."""
+    source = _attribute_text(attributes, "agentic.skill.invocation.source")
+    if source is not None:
+        return source in SKILL_FALLBACK_SOURCES
     for key in ARGUMENT_KEYS:
         value = attributes.get(key)
         if not isinstance(value, str) or not value.strip():
@@ -338,7 +275,11 @@ def _is_fallback_invocation(attributes: dict) -> bool:
             parsed = json.loads(value)
         except ValueError:
             continue
-        if isinstance(parsed, dict) and parsed.get("source") in SKILL_FALLBACK_SOURCES:
+        if (
+            isinstance(parsed, dict)
+            and isinstance(parsed.get("source"), str)
+            and parsed["source"] in SKILL_FALLBACK_SOURCES
+        ):
             return True
     return False
 
@@ -347,8 +288,10 @@ def _skill_span_info(span: dict) -> tuple[str, bool] | None:
     """(name, derived) for a skill call span; None otherwise.
 
     Native attributes are authoritative; the shape branch reads only this
-    span's own arguments, never its result, and is gated to TOOL spans so
-    middleware narration never matches.
+    span's own arguments, never its result, and is gated to tool spans so
+    middleware narration never matches. Physical spans attributed to a loaded
+    Skill carry ``gen_ai.skill.name`` with a builtin tool type and never enter
+    the native branches: they are related files, not Skill calls.
     """
     attributes = span.get("attributes") if isinstance(span, dict) else None
     if not isinstance(attributes, dict):
@@ -358,9 +301,7 @@ def _skill_span_info(span: dict) -> tuple[str, bool] | None:
     if tool_type and tool_type.lower() == "skill":
         if _is_fallback_invocation(attributes):
             return None
-        name = _attribute_text(attributes, "agentic.tool.name") or _attribute_text(
-            attributes, "agentic.skill.name"
-        )
+        name = _reported_skill_name(attributes)
         derived = str(attributes.get("agentic.tool.derived", "")).strip().lower() in {
             "true",
             "1",
@@ -373,9 +314,7 @@ def _skill_span_info(span: dict) -> tuple[str, bool] | None:
             return None
         return stored_name, False
 
-    kind = str(attributes.get("gen_ai.span.kind", "")).upper()
-
-    if kind == "TOOL":
+    if _is_skill_tool_span(attributes):
         tool_name = (
             _attribute_text(attributes, "gen_ai.tool.call.name")
             or _attribute_text(attributes, "agentic.tool.raw_name")
@@ -383,10 +322,10 @@ def _skill_span_info(span: dict) -> tuple[str, bool] | None:
             or _attribute_text(attributes, "gen_ai.tool.name")
             or ""
         ).lower()
-        if tool_name not in SKILL_WRITER_TOOL_NAMES:
-            name = _read_skill_name(_argument_gate_text(attributes))
-            if name:
-                return name, True
+        if tool_name not in SKILL_WRITER_TOOL_NAMES and _raw_tool_name(attributes) not in SKILL_WRITER_TOOL_NAMES:
+            entry = _inferred_skill_read(attributes)
+            if entry:
+                return entry[0], True
 
     return None
 
@@ -396,8 +335,10 @@ def _reported_skill_name(attributes: object) -> str | None:
         return None
     tool_type = _attribute_text(attributes, "agentic.tool.type")
     if tool_type and tool_type.lower() == "skill":
-        return _attribute_text(attributes, "agentic.tool.name") or _attribute_text(
-            attributes, "agentic.skill.name"
+        return (
+            _attribute_text(attributes, "agentic.tool.name")
+            or _attribute_text(attributes, "gen_ai.skill.name")
+            or _attribute_text(attributes, "agentic.skill.name")
         )
     return _attribute_text(attributes, "agentic.skill.name")
 
@@ -408,14 +349,27 @@ def _native_skill_name(attributes: object) -> str | None:
     return name if name is not None and not _is_fallback_invocation(attributes) else None
 
 
-def _is_codex_shell(span: dict, attributes: dict, agent_product: str) -> bool:
-    name = (
+def _raw_tool_name(attributes: dict) -> str:
+    return (
         _attribute_text(attributes, "agentic.tool.raw_name")
         or _attribute_text(attributes, "gen_ai.tool.call.name")
         or _attribute_text(attributes, "gen_ai.tool.name")
         or ""
     ).lower()
+
+
+def _is_skill_tool_span(attributes: dict) -> bool:
+    kind = _attribute_text(attributes, "gen_ai.span.kind")
+    if kind:
+        return kind.upper() == "TOOL"
+    return (_attribute_text(attributes, "gen_ai.operation.name") or "").lower() == "execute_tool"
+
+
+def _is_codex_shell(span: dict, attributes: dict, agent_product: str) -> bool:
+    name = _raw_tool_name(attributes)
     if name == "exec_command":
+        return True
+    if name == "exec":
         return True
     if name not in {"bash", "shell_command"}:
         return False
@@ -432,27 +386,49 @@ def _is_codex_shell(span: dict, attributes: dict, agent_product: str) -> bool:
 # head/tail option forms: -n N / -c N / --lines N / --bytes N split, and
 # -20 / -n20 / -c20 / --lines=20 / --bytes=20 attached to the count.
 _HEAD_TAIL_OPTIONS = frozenset({"-n", "-c", "--lines", "--bytes"})
-_ATTACHED_COUNT = re.compile(r"-(?:n|c)?[+-]?[0-9]+|--(?:lines|bytes)=[0-9]+")
-
-
-def _single_read_tokens(command: object) -> list[str]:
-    if isinstance(command, list) and all(isinstance(token, str) for token in command):
-        return command
-    if not isinstance(command, str) or re.search(r"[;|&<>\n`]|\$\(", command.strip()):
-        return []
-    return [_unquote(token) for token in _shell_tokens(command)]
+_SEARCH_OPTIONS = frozenset({"-A", "-B", "-C", "-m", "-g", "--glob", "--include", "--exclude", "--exclude-dir"})
+_ATTACHED_COUNT = re.compile(r"-(?:n|c)?([+-]?[0-9]+)|--(?:lines|bytes)=([0-9]+)")
+_ZERO_COUNT = re.compile(r"[+-]?0+")
+_STATIC_EXEC_STRING = r'"(?:[^"\\\r\n]|\\.)*"'
+_STATIC_EXEC_COMMAND_KEY = r'(?:cmd|command|"cmd"|"command")'
+_STATIC_EXEC_OTHER_FIELD = (
+    rf'(?!{_STATIC_EXEC_COMMAND_KEY}\s*:)(?:[A-Za-z_$][A-Za-z0-9_$]*|"[A-Za-z_$][A-Za-z0-9_$]*")'
+    rf'\s*:\s*(?:{_STATIC_EXEC_STRING}|[0-9]+|true|false)'
+)
+_STATIC_EXEC_CALL = (
+    r'tools\.exec_command\s*\(\s*\{\s*'
+    rf'(?:{_STATIC_EXEC_OTHER_FIELD}\s*,\s*)*{_STATIC_EXEC_COMMAND_KEY}\s*:\s*(?P<command>{_STATIC_EXEC_STRING})'
+    rf'(?:\s*,\s*{_STATIC_EXEC_OTHER_FIELD})*\s*,?\s*\}}\s*\)'
+)
+_STATIC_EXEC = re.compile(
+    rf'(?:(?:const|let)\s+([\w$]+)\s*=\s*)?(?:await\s+)?{_STATIC_EXEC_CALL}\s*;?\s*'
+    r'(?:text\(\1\.output\)\s*;?)?'
+)
+_INLINE_STATIC_EXEC = re.compile(
+    rf'text\s*\(\s*\(\s*await\s+{_STATIC_EXEC_CALL}\s*\)\s*\.output\s*\)\s*;?'
+)
+_DESTRUCTURED_STATIC_EXEC = re.compile(
+    rf'(?:const|let)\s+\{{\s*output\s*\}}\s*=\s*await\s+{_STATIC_EXEC_CALL}'
+    r'\s*[;\r\n\u2028\u2029]\s*text\s*\(\s*output\s*\)\s*;?'
+)
+_MAIN_STATIC_EXEC = re.compile(
+    rf'async\s+function\s+main\s*\(\s*\)\s*\{{\s*return[^\S\r\n\u2028\u2029]+'
+    rf'await\s+{_STATIC_EXEC_CALL}\s*;?\s*\}}'
+)
+_LEADING_EXEC_COMMENTS = re.compile(r'\A(?:(?://[^\r\n\u2028\u2029]*|/\*(?:[^*]|\*(?!/))*\*/)\s*)*')
+_LITERAL_SHELL_WORD = re.compile(r'''(?:[A-Za-z0-9_./-]+|'[^']*'|"[^"\\$`]*")''')
 
 
 def _reader_operands(program: str, paths: list[str]) -> list[str] | None:
     """File operands of a recognized single-file reader form; None otherwise."""
     if program in {"head", "tail"}:
-        if (
-            len(paths) >= 3
-            and paths[0] in _HEAD_TAIL_OPTIONS
-            and re.fullmatch(r"[+-]?[0-9]+", paths[1])
-        ):
+        if len(paths) >= 3 and paths[0] in _HEAD_TAIL_OPTIONS:
+            if not re.fullmatch(r"[+-]?[0-9]+", paths[1]) or _ZERO_COUNT.fullmatch(paths[1]):
+                return None
             paths = paths[2:]
-        elif len(paths) > 1 and _ATTACHED_COUNT.fullmatch(paths[0]):
+        elif len(paths) > 1 and (attached := _ATTACHED_COUNT.fullmatch(paths[0])):
+            if _ZERO_COUNT.fullmatch(attached[1] or attached[2]):
+                return None
             paths = paths[1:]
         elif len(paths) > 1 and not (len(paths) == 2 and paths[0] == "--"):
             return None
@@ -462,7 +438,16 @@ def _reader_operands(program: str, paths: list[str]) -> list[str] | None:
         paths = paths[2:]
         if any(path.startswith("-") and path != "--" for path in paths):
             return None
-    elif program != "cat":
+    elif program == "cat":
+        options = paths[:paths.index("--")] if "--" in paths else paths
+        if any(
+            operand.startswith("-") and operand != "-" and not re.fullmatch(
+                r"-[AbEnstTuv]+|--(?:show-all|number-nonblank|show-ends|number|squeeze-blank|show-tabs|show-nonprinting)",
+                operand,
+            ) for operand in options
+        ):
+            return None
+    else:
         return None
     option_end = paths.index("--") if "--" in paths else len(paths)
     return [
@@ -490,12 +475,24 @@ def _argument_values(attributes: dict) -> list[object]:
     return values
 
 
-def _shell_command(value: object) -> object:
+def _shell_command(value: object, attributes: dict) -> object:
     """The shell command text an argument payload carries, if any."""
     if isinstance(value, dict):
-        return value.get("command", value.get("cmd"))
-    if isinstance(value, list):
-        return value
+        return value.get("command") or value.get("cmd")
+    if isinstance(value, str) and _raw_tool_name(attributes) == "exec":
+        source = _LEADING_EXEC_COMMENTS.sub("", value.strip(), count=1)
+        match = (
+            _STATIC_EXEC.fullmatch(source)
+            or _INLINE_STATIC_EXEC.fullmatch(source)
+            or _DESTRUCTURED_STATIC_EXEC.fullmatch(source)
+            or _MAIN_STATIC_EXEC.fullmatch(source)
+        )
+        if match is not None:
+            try:
+                return json.loads(match["command"])
+            except ValueError:
+                pass
+        return None
     return value
 
 
@@ -503,12 +500,14 @@ def _carries_shell_command(attributes: dict) -> bool:
     """True when the span's arguments are a shell command rather than a
     reader tool's path; a native Skill call never carries one."""
     for value in _argument_values(attributes):
-        command = _shell_command(value)
+        command = _shell_command(value, attributes)
         if isinstance(command, list):
             return True
         if isinstance(command, dict):
             continue
         if isinstance(command, str):
+            if _raw_tool_name(attributes) == "exec" or command != value:
+                return True
             tokens = _shell_tokens(command.strip())
             if tokens and tokens[0].rsplit("/", 1)[-1] in (
                 SKILL_READER_PROGRAMS | SKILL_WRAPPER_PROGRAMS
@@ -517,47 +516,137 @@ def _carries_shell_command(attributes: dict) -> bool:
     return False
 
 
-def _skill_path_name(text: str) -> str | None:
-    """The skill a pure SKILL.md path argument refers to, if that is all it is."""
-    trimmed = text.strip()
-    match = SKILL_MD_PATH.search(trimmed)
-    if match and match.end() == len(trimmed) and _is_pure_path_argument(trimmed):
-        return match.group(1)
+def _skill_path_name(text: object) -> str | None:
+    match = SKILL_MD_PATH.search(ESCAPED_SLASH.sub("/", text)) if isinstance(text, str) else None
+    return match[1] if match else None
+
+
+def _file_path_argument(value: object) -> str | None:
+    if isinstance(value, dict):
+        for key in ("path", "file_path", "filePath"):
+            path = value.get(key)
+            if isinstance(path, str) and path:
+                return path
     return None
 
 
-def _single_read_name(attributes: dict) -> str | None:
-    """The skill read alone by this span: a single direct SKILL.md operand of a
-    shell reader, or a reader tool's pure SKILL.md path argument."""
+def _path_reader_name(value: object, attributes: dict) -> str | None:
+    tool = _raw_tool_name(attributes) or (
+        _attribute_text(attributes, "agentic.tool.name") or ""
+    ).lower()
+    return _skill_path_name(_file_path_argument(value)) if tool in SKILL_PATH_READER_TOOLS else None
+
+
+def _inferred_skill_read(attributes: dict) -> tuple[str, bool] | None:
+    if isinstance(attributes.get("agentic.skill.file.action"), str):
+        return None
+    possible = None
     for value in _argument_values(attributes):
-        command = _shell_command(value)
-        if command is None:
-            if isinstance(value, dict):
-                paths = [
-                    path for path in value.values() if isinstance(path, str) and _skill_path_name(path)
-                ]
-                if len(paths) == 1:
-                    return _skill_path_name(paths[0])
-            continue
-        tokens = _single_read_tokens(command)
-        if not tokens:
-            continue
-        program, *paths = tokens
-        if (
-            len(tokens) == 3
-            and program.rsplit("/", 1)[-1] in SKILL_WRAPPER_PROGRAMS
-            and paths[0] in {"-c", "-lc"}
-        ):
-            tokens = _single_read_tokens(paths[1])
-            if not tokens:
-                continue
-            program, *paths = tokens
-        operands = _reader_operands(program.rsplit("/", 1)[-1], paths)
-        if operands and len(operands) == 1 and operands[0].endswith("/SKILL.md"):
-            match = SKILL_MD_PATH.search(operands[0])
-            if match:
-                return match.group(1)
+        command = _shell_command(value, attributes)
+        if isinstance(command, str):
+            entry = _shell_skill_read(command)
+        elif isinstance(command, list) and all(isinstance(token, str) for token in command):
+            entry = _argv_skill_read(command, 0)
+        else:
+            name = _path_reader_name(value, attributes)
+            entry = (name, False) if name else None
+        if entry and not entry[1]:
+            return entry
+        possible = possible or entry
+    return possible
+
+
+def _is_single_read_shell_wrapper(argv: list[str]) -> bool:
+    return (
+        len(argv) == 3
+        and argv[0].rsplit("/", 1)[-1] in SKILL_WRAPPER_PROGRAMS
+        and argv[1] in {"-c", "-lc"}
+    )
+
+
+_ReadAttribution = Literal["both", "success-only", "unattributed"]
+
+
+def _read_setup_attribution(segment: str, operator: str) -> _ReadAttribution:
+    tokens = _shell_tokens(segment, require_complete=True)
+    if tokens == ["set", "-e"] and operator in {"&&", ";", "\n"}:
+        return "both"
+    literal_cd = (
+        len(tokens) == 2
+        and tokens[0] == "cd"
+        and bool(_LITERAL_SHELL_WORD.fullmatch(tokens[1]))
+    )
+    if operator == "&&" and (literal_cd or tokens in (["true"], [":"])):
+        return "success-only"
+    return "unattributed"
+
+
+def _single_read_argv(
+    argv: list[str], *, allow_shell_wrapper: bool = True
+) -> tuple[str, _ReadAttribution] | None:
+    if allow_shell_wrapper and _is_single_read_shell_wrapper(argv):
+        return _single_read_command(argv[2], allow_shell_wrapper=False)
+    if not argv:
+        return None
+    program, *paths = argv
+    operands = _reader_operands(program.rsplit("/", 1)[-1], paths)
+    if operands and len(operands) == 1 and (name := _skill_path_name(operands[0])):
+        return name, "both"
     return None
+
+
+def _single_read_command(
+    command: str, *, allow_shell_wrapper: bool = True
+) -> tuple[str, _ReadAttribution] | None:
+    segments = [
+        (segment, operator)
+        for segment, _conditional, operator in _split_unquoted_operators(command.strip())
+        if segment.strip() or operator not in {"\n", ""}
+    ]
+    if not segments:
+        return None
+    reader, operator = segments.pop()
+    if not reader.strip() or operator not in {"", ";", "\n"}:
+        return None
+    attribution = "both"
+    for segment, operator in segments:
+        setup = _read_setup_attribution(segment, operator)
+        if setup == "unattributed":
+            return None
+        if setup == "success-only":
+            attribution = setup
+    reader = re.sub(r"\s+2>[ \t]*/dev/null\s*\Z", "", reader)
+    tokens = _shell_tokens(reader, require_complete=True)
+    argv = [_unquote(token) for token in tokens]
+    if _is_single_read_shell_wrapper(argv):
+        if not all(_LITERAL_SHELL_WORD.fullmatch(token) for token in tokens):
+            return None
+    elif re.search(r"[;|&<>\r\n`]|\$\(", reader):
+        return None
+    read = _single_read_argv(argv, allow_shell_wrapper=allow_shell_wrapper)
+    if read is None:
+        return None
+    return (read[0], "success-only") if attribution == "success-only" else read
+
+
+def _read_outcome_attribution(attributes: dict, name: str) -> _ReadAttribution:
+    """Which aggregate outcomes can be attributed to this entry reader."""
+    attribution = "unattributed"
+    for value in _argument_values(attributes):
+        command = _shell_command(value, attributes)
+        if isinstance(command, str):
+            reader = _single_read_command(command)
+        elif isinstance(command, list) and all(isinstance(token, str) for token in command):
+            reader = _single_read_argv(command)
+        elif command is None and _path_reader_name(value, attributes) == name:
+            return "both"
+        else:
+            continue
+        if reader and reader[0] == name:
+            if reader[1] == "both":
+                return "both"
+            attribution = reader[1]
+    return attribution
 
 
 def _read_error_pattern(name: str) -> re.Pattern[str]:
@@ -565,70 +654,92 @@ def _read_error_pattern(name: str) -> re.Pattern[str]:
     not open: ``cat: /skills/<name>/SKILL.md: No such file or directory``,
     ``head: cannot open '<path>' for reading: ...``, ``bash: line 1: <path>: ...``."""
     return re.compile(
-        r"^[^\n:]{1,64}:(?: \d+:| line \d+:)? (?:cannot open |can't read |can't open )?"
-        r"['\"]?[^\n'\"]*?skills/(?:\.system/)?"
+        r"^[^\n:]{1,64}:(?: \d+:| line \d+:)? (?:cannot open |can't read |can't open (?:file )?)?"
+        r"['\"]?(?:[^\n'\"]*/)?skills/(?:\.system/)?"
         + re.escape(name)
-        + r"/SKILL\.md['\"]?(?: for reading)?: ",
+        + r"/SKILL\.md['\"]?(?: for reading)?: (?:No such file or directory|Permission denied|"
+        r"Operation not permitted|Not a directory|Is a directory|Input/output error|Too many levels of symbolic links)",
         re.MULTILINE,
     )
 
 
-def _error_texts(value: object, depth: int = 0) -> list[str]:
-    if isinstance(value, str):
-        texts = [value]
-        if depth < 2 and value.lstrip()[:1] in {"{", "[", '"'}:
-            try:
-                texts.extend(_error_texts(json.loads(value), depth + 1))
-            except ValueError:
-                pass
-        return texts
+def _error_texts(value: object, depth: int = 0, *, allow_plain: bool = True) -> list[str]:
     if depth >= 4:
         return []
+    if isinstance(value, str):
+        if depth < 2 and value.lstrip()[:1] in {"{", "[", '"'}:
+            try:
+                return _error_texts(json.loads(value), depth + 1, allow_plain=allow_plain)
+            except ValueError:
+                pass
+        return [value] if allow_plain else []
     if isinstance(value, dict):
-        return [text for item in value.values() for text in _error_texts(item, depth + 1)]
+        keys = (
+            ("error", "message", "output", "result")
+            if allow_plain and "stderr" not in value
+            else ("stderr", "error", "message")
+        )
+        return [
+            text
+            for key in keys
+            for text in _error_texts(value.get(key), depth + 1)
+        ]
     if isinstance(value, list):
-        return [text for item in value for text in _error_texts(item, depth + 1)]
+        return [
+            text
+            for item in value
+            for text in _error_texts(item, depth + 1, allow_plain=allow_plain)
+        ]
     return []
 
 
-def _error_names_read(span: dict, name: str) -> bool:
+def _error_names_read(span: dict, name: str, *, allow_combined: bool, codex_shell: bool) -> bool:
     """True when the tool's error output names this skill's SKILL.md as the
     file the reader failed on, so a compound command's failure belongs to
     the read and not to another step."""
     attributes = span["attributes"]
     status = span.get("status") if isinstance(span.get("status"), dict) else {}
-    texts = [status.get("message")]
-    for key in ("gen_ai.tool.call.result", "langfuse.observation.output"):
+    texts = _error_texts(status.get("message"))
+    for key in ("gen_ai.tool.call.result", "langfuse.observation.output", "output.value"):
         if key in attributes:
-            texts.append(attributes[key])
+            value = attributes[key]
+            text = codex_shell_text(value) if codex_shell else None
+            texts.extend(_error_texts(value if text is None else text, allow_plain=allow_combined))
     pattern = _read_error_pattern(name)
-    return any(pattern.search(text) for text in _error_texts(texts))
+    return any(pattern.search(text) for text in texts)
 
 
-def _failed_skill_read(
+def _skill_read_outcome(
     span: dict, info: tuple[str, bool], *, reported: bool, agent_product: str = ""
-) -> bool:
-    """Detect failure on the source read, preserving native Skill call outcomes."""
+) -> str | None:
+    """Return the evidence for a physical read, or None for a reported Skill call."""
     name, derived = info
     attributes = span["attributes"]
-    if str(attributes.get("gen_ai.span.kind", "")).upper() != "TOOL":
-        return False
+    if not _is_skill_tool_span(attributes):
+        return None
     codex_shell = _is_codex_shell(span, attributes, agent_product)
-    shell = codex_shell or _carries_shell_command(attributes)
-    if reported and not shell:
-        return False
-    if tool_span_outcome(span, codex_shell=codex_shell) != "error":
-        return False
-    # A shell exit belongs to the whole command, whichever agent ran it. It is
-    # evidence for the read only when the command reads that file alone, or
-    # the error output names the file; a reader tool fails as a whole read.
-    if _single_read_name(attributes) == name or _error_names_read(span, name):
-        return True
+    shell = (
+        codex_shell
+        or _raw_tool_name(attributes) in {"bash", "shell_command"}
+        or _carries_shell_command(attributes)
+    )
+    entry = _inferred_skill_read(attributes)
+    if reported and (not entry or entry[0] != name) and not shell:
+        return None
+    attribution = _read_outcome_attribution(attributes, name)
+    result = tool_span_outcome(span, codex_shell=codex_shell, require_exit_for_success=shell)
+    confirmed = result == "ok" and attribution != "unattributed"
+    if _error_names_read(span, name, allow_combined=not confirmed, codex_shell=codex_shell):
+        return "error"
+    if confirmed:
+        return "ok"
+    if result == "error" and attribution == "both":
+        return "error"
     # Older hooks can label the physical Bash span as a Skill. Its reader
     # arguments must match that Skill name. When arguments are unavailable,
     # the derived-read marker distinguishes a read from an attributed script.
     arguments = (attributes[key] for key in ARGUMENT_KEYS if attributes.get(key) is not None)
-    return (
+    if (
         shell
         and reported
         and derived
@@ -637,16 +748,16 @@ def _failed_skill_read(
             and part.strip() in {"", "[REDACTED]", '"[REDACTED]"', "[TRUNCATED]", '"[TRUNCATED]"'}
             for part in arguments
         )
-        and tool_span_outcome(span) == "error"
-    )
+    ):
+        return tool_span_outcome(span, codex_shell=codex_shell)
+    return "unknown"
 
 
 def trace_skill_tag_changes(spans: object) -> tuple[list[str], set[str]]:
-    """Derive Skill tags and identify stale ones written by a failed-read fallback."""
+    """Derive Skill tags and identify stale ones written without read evidence."""
     if not isinstance(spans, list):
         return [], set()
     calls: set[str] = set()
-    failed: set[str] = set()
     tagged_fallbacks: set[str] = set()
     for span in spans:
         info = _skill_span_info(span)
@@ -658,11 +769,11 @@ def trace_skill_tag_changes(spans: object) -> tuple[list[str], set[str]]:
             continue
         name = info[0]
         reported = _native_skill_name(attributes) is not None
-        if _failed_skill_read(span, info, reported=reported):
-            failed.add(name)
+        read = _skill_read_outcome(span, info, reported=reported)
+        if read in {"error", "unknown"}:
             if reported:
                 tagged_fallbacks.add(name)
         else:
             calls.add(name)
-    stale = failed.intersection(tagged_fallbacks).difference(calls)
+    stale = tagged_fallbacks.difference(calls)
     return sorted(f"skill:{name}" for name in calls), {f"skill:{name}" for name in stale}

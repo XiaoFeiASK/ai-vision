@@ -6,6 +6,7 @@ from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import (
     ExportTraceServiceRequest,
 )
 
+from apps.core.trace_query.semantics.skill_recognition import trace_skill_tag_changes
 from apps.core.views.langfuse_ingest import (
     _normalize_langfuse_span,
     normalize_langfuse_otlp_payload,
@@ -632,6 +633,23 @@ class ProviderInferenceTests(TestCase):
             attrs["gen_ai.tool.call.result"].string_value,
             "Example result for: refund policy",
         )
+
+    def test_openinference_entry_read_keeps_tool_message_outcome_after_normalization(self):
+        for outcome, expected_tags in (("success", ["skill:demo"]), ("error", [])):
+            with self.subTest(outcome=outcome):
+                span = _make_span("read_file", {
+                    "openinference.span.kind": "TOOL",
+                    "tool.name": "read_file",
+                    "input.value": '{"file_path":"skills/demo/SKILL.md"}',
+                    "output.value": json.dumps({
+                        "type": "tool",
+                        "data": {"name": "read_file", "content": "Read result", "status": outcome},
+                    }),
+                })
+                _normalize_langfuse_span(span)
+                attrs = {key: value.string_value for key, value in _attr_dict(span).items()}
+                self.assertEqual(attrs["gen_ai.tool.call.result"], "Read result")
+                self.assertEqual(trace_skill_tag_changes([{"attributes": attrs}]), (expected_tags, set()))
 
 
 class TraceSemanticsNormalizationTests(SimpleTestCase):

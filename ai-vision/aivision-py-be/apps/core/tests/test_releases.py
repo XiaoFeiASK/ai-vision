@@ -8,11 +8,14 @@ import time
 import urllib.error
 from datetime import datetime, timedelta
 from email.message import Message
+from email.utils import formatdate
 from unittest.mock import patch
 from urllib.response import addinfourl
 
 from django.core.cache import cache
 from django.test import Client, SimpleTestCase
+
+from aivision_backend import releases
 
 from .test_build_info import delivery_manifest, encode_manifest
 
@@ -42,10 +45,14 @@ class ReleaseHTTPTests(SimpleTestCase):
         self.addCleanup(self.open_patch.stop)
         self.reply(PUBLISHED_RELEASE)
 
-    def reply(self, value=None, raw=None, status=200):
+    def make_response(self, value=None, raw=None, status=200, link=""):
         response = io.BytesIO(raw if raw is not None else json.dumps(value).encode())
         response.status = status
-        self.open.return_value = response
+        response.headers = {"Link": link}
+        return response
+
+    def reply(self, value=None, raw=None, status=200):
+        self.open.return_value = self.make_response(value, raw, status)
         self.open.side_effect = None
 
     def get_data(self, query=""):
@@ -214,6 +221,72 @@ class ReleaseHTTPTests(SimpleTestCase):
             self.assertEqual(self.get_data()["status"], "available")
         self.assertEqual(self.open.call_count, 2)
 
+    def test_rate_limit_cools_both_views_and_preserves_existing_stable_cache(self):
+        now = 1_800_000_000
+        with patch("time.time", return_value=now):
+            stable = self.get_data()
+            self.open.side_effect = [
+                self.make_response(PUBLISHED_RELEASE),
+                urllib.error.HTTPError(releases.API_URL, 429, "Too many", {"Retry-After": "450"}, None),
+            ]
+            blocked = self.get_data("?view=history")
+            self.assertEqual(blocked["status"], "unavailable")
+            self.assertEqual(blocked["releases"], [])
+        with patch("time.time", return_value=now + 299):
+            self.assertEqual(self.get_data(), stable)
+        with patch("time.time", return_value=now + 301):
+            self.assertEqual(self.get_data(), {
+                "status": "unavailable", "latest": None, "checked_at": blocked["checked_at"],
+            })
+            self.assertEqual(self.get_data("?view=history"), blocked)
+        self.assertEqual(self.open.call_count, 3)
+        self.reply(PUBLISHED_RELEASE)
+        with patch("time.time", return_value=now + 451):
+            self.assertEqual(self.get_data()["status"], "available")
+        self.assertEqual(self.open.call_count, 4)
+
+    def test_cooldown_handles_reset_http_date_invalid_and_excessive_headers(self):
+        now = 1_800_000_000
+        cases = [
+            (403, {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": str(now + 71)}, 71),
+            (403, {"x-ratelimit-remaining": "0", "x-ratelimit-reset": str(now + 20)}, 20),
+            (403, {"Retry-After": formatdate(now + 92, usegmt=True)}, 92),
+            (429, {"Retry-After": "bad", "X-RateLimit-Reset": str(now + 33)}, 33),
+            (429, {"Retry-After": "7", "X-RateLimit-Reset": str(now + 1200)}, 7),
+            (429, {"Retry-After": "0", "X-RateLimit-Reset": str(now - 13)}, 60),
+            (429, {"Retry-After": "9999999"}, 3600),
+            (429, {}, 60),
+        ]
+        for code, headers, delay in cases:
+            with self.subTest(code=code, headers=headers):
+                cache.clear()
+                self.open.reset_mock()
+                self.open.side_effect = urllib.error.HTTPError(releases.API_URL, code, "Limited", headers, None)
+                with patch("time.time", return_value=now):
+                    self.assertEqual(self.get_data()["status"], "unavailable")
+                self.open.side_effect = [
+                    self.make_response(PUBLISHED_RELEASE), self.make_response([PUBLISHED_RELEASE])
+                ]
+                with patch("time.time", return_value=now + delay - 1):
+                    self.assertEqual(self.get_data("?view=history")["status"], "unavailable")
+                    self.assertEqual(self.open.call_count, 1)
+                with patch("time.time", return_value=now + delay):
+                    self.assertEqual(self.get_data("?view=history")["status"], "available")
+                    self.assertEqual(self.open.call_count, 3)
+
+    def test_ordinary_forbidden_or_network_error_does_not_cool_the_other_view(self):
+        for error in [
+            urllib.error.HTTPError(releases.API_URL, 403, "Forbidden", {"Retry-After": "invalid"}, None),
+            TimeoutError("offline"),
+        ]:
+            with self.subTest(error=error):
+                cache.clear()
+                self.open.side_effect = [
+                    error, self.make_response(PUBLISHED_RELEASE), self.make_response([PUBLISHED_RELEASE])
+                ]
+                self.assertEqual(self.get_data()["status"], "unavailable")
+                self.assertEqual(self.get_data("?view=history")["status"], "available")
+
     def test_drafts_prereleases_invalid_tags_and_incomplete_release_are_unavailable(
         self,
     ):
@@ -278,13 +351,29 @@ class ReleaseHTTPTests(SimpleTestCase):
             b"\xff\xfe",
             b"[]",
             b"null",
-            b"x" * (256 * 1024 + 1),
-            json.dumps({**PUBLISHED_RELEASE, "body": "x" * (64 * 1024 + 1)}).encode(),
+            b"x" * (releases.MAX_RESPONSE_BYTES + 1),
         ):
             with self.subTest(length=len(raw)):
                 cache.clear()
                 self.reply(raw=raw)
                 self.assertEqual(self.get_data()["status"], "unavailable")
+
+    def test_large_release_notes_keep_the_catalog_and_mark_a_utf8_safe_preview(self):
+        first = {**PUBLISHED_RELEASE, "body": "a" + "版" * 70000}
+        older = {**PUBLISHED_RELEASE, "tag_name": "v0.0.9", "body": "Older release notes"}
+        self.open.side_effect = [self.make_response(first), self.make_response([first, older])]
+        data = self.get_data("?view=history")
+        self.assertEqual(data["status"], "available")
+        self.assertEqual(len(data["releases"]), 2)
+        preview = data["latest"]
+        self.assertTrue(preview["body_truncated"])
+        self.assertTrue(first["body"].startswith(preview["body"]))
+        self.assertLessEqual(len(preview["body"].encode()), releases.MAX_NOTES_BYTES)
+        self.assertGreater(len(preview["body"]), 0)
+        rows = {item["tag_name"]: item for item in data["releases"]}
+        self.assertEqual(rows[first["tag_name"]], preview)
+        self.assertEqual(rows[older["tag_name"]]["body"], older["body"])
+        self.assertNotIn("body_truncated", rows[older["tag_name"]])
 
     def test_redirect_is_not_followed_even_to_another_github_host(self):
         self.open_patch.stop()
@@ -299,3 +388,116 @@ class ReleaseHTTPTests(SimpleTestCase):
         ) as transport:
             self.assertEqual(self.get_data()["status"], "unavailable")
         self.assertEqual(transport.call_count, 1)
+
+    def test_history_selects_published_versioned_channels_and_actual_assets(self):
+        def preview(tag):
+            return {**PUBLISHED_RELEASE, "tag_name": tag, "prerelease": True}
+
+        rc = preview("v0.2.0-rc.10")
+        daily = preview("v0.2.0-daily.20261201.2")
+        assets = [
+            {"name": "release-images.vars.yaml", "state": "uploaded", "size": 20},
+            {"name": "empty", "state": "uploaded", "size": 0},
+            {"name": "placeholder", "state": "starter", "size": 2},
+            {"name": "../not-a-filename", "state": "uploaded", "size": 1},
+        ]
+        rc["assets"] = assets
+        rc["published_at"] = "2026-12-01T09:00:00Z"
+        daily["published_at"] = "2026-12-01T18:00:00+08:00"
+        other_stable = {**PUBLISHED_RELEASE, "tag_name": "v1.0.0"}
+        self.open.side_effect = [
+            self.make_response(PUBLISHED_RELEASE),
+            self.make_response(
+                [daily, rc, {**daily, "draft": True}, preview("daily"),
+                 preview("v0.2.0-dev.20261201.3"), preview("v0.2.0-daily.20261201.1")],
+                link='<https://elsewhere.invalid/>; rel="next"',
+            ),
+            self.make_response([PUBLISHED_RELEASE, other_stable, rc]),
+        ]
+        history = self.get_data("?view=history")
+        self.assertEqual(history["status"], "available")
+        self.assertFalse(history["truncated"])
+        self.assertEqual(history["latest"]["tag_name"], "v0.1.0")
+        rows = history["releases"]
+        self.assertEqual([r["channel"] for r in rows], ["daily", "rc", "stable", "stable"])
+        self.assertEqual(rows[0]["version"], "0.2.0-daily.20261201.2")
+        self.assertEqual(rows[1]["assets"], ["release-images.vars.yaml"])
+        self.assertNotIn("elsewhere", json.dumps(rows))
+        self.assertEqual([c.args[1].full_url for c in self.open.call_args_list], [
+            f"{releases.API_URL}/latest",
+            f"{releases.API_URL}?per_page={releases.PAGE_SIZE}&page=1",
+            f"{releases.API_URL}?per_page={releases.PAGE_SIZE}&page=2",
+        ])
+        self.assertEqual(self.get_data("?view=history"), history)
+        self.reply(PUBLISHED_RELEASE)
+        self.assertNotIn("releases", self.get_data())
+        self.assertEqual(self.open.call_count, 4)
+
+    def test_history_includes_other_formal_prerelease_suffixes_as_rc(self):
+        beta = {**PUBLISHED_RELEASE, "tag_name": "v0.2.0-beta.2", "prerelease": True}
+        preview = {**beta, "tag_name": "v0.2.0-preview-2.1"}
+        self.open.side_effect = [
+            self.make_response(PUBLISHED_RELEASE),
+            self.make_response([
+                beta,
+                preview,
+                {**beta, "tag_name": "v0.2.0-dev-2"},
+                {**beta, "tag_name": "v0.2.0-daily.20261201.1"},
+            ]),
+        ]
+        data = self.get_data("?view=history")
+        self.assertEqual(data["latest"]["channel"], "stable")
+        self.assertEqual(
+            {(release["version"], release["channel"]) for release in data["releases"]},
+            {("0.1.0", "stable"), ("0.2.0-beta.2", "rc"), ("0.2.0-preview-2.1", "rc")},
+        )
+
+    def test_no_designated_stable_still_discovers_published_previews(self):
+        for values, status in [
+            ([], "no_release"),
+            ([{**PUBLISHED_RELEASE, "tag_name": "v0.2.0-rc.2", "prerelease": True}], "available"),
+        ]:
+            with self.subTest(values=values):
+                cache.clear()
+                self.open.side_effect = [
+                    urllib.error.HTTPError(releases.API_URL, 404, "Not Found", {}, None),
+                    self.make_response(values),
+                ]
+                data = self.get_data("?view=history")
+                self.assertEqual(data["status"], status)
+                self.assertIsNone(data["latest"])
+                self.assertEqual(len(data["releases"]), len(values))
+
+    def test_history_page_failure_does_not_report_partial_update_information(self):
+        daily = {**PUBLISHED_RELEASE, "tag_name": "v0.2.0-daily.20261201", "prerelease": True}
+        self.open.side_effect = [
+            self.make_response(PUBLISHED_RELEASE),
+            self.make_response([daily], link='<next>; rel="next"'),
+            TimeoutError("offline"),
+        ]
+        data = self.get_data("?view=history")
+        self.assertEqual(data["status"], "unavailable")
+        self.assertIsNone(data["latest"])
+        self.assertEqual(data["releases"], [])
+
+    def test_history_page_cap_exposes_partial_coverage_and_keeps_designated_stable(self):
+        self.open.side_effect = [
+            self.make_response(PUBLISHED_RELEASE),
+            *(self.make_response([], link='<next>; rel="next"') for _ in range(releases.MAX_PAGES)),
+        ]
+        data = self.get_data("?view=history")
+        self.assertTrue(data["truncated"])
+        self.assertEqual(data["status"], "available")
+        self.assertEqual(data["releases"], [data["latest"]])
+        self.assertEqual(self.open.call_count, releases.MAX_PAGES + 1)
+
+    def test_local_policy_and_disabled_history_do_not_contact_upstream(self):
+        for enabled, value in [(False, "off"), (True, "true")]:
+            with self.subTest(enabled=enabled), patch.dict(os.environ, {"AIVISION_UPDATE_CHECK_ENABLED": value}):
+                data = self.client.get("/api/v1/version").json()["data"]
+                self.assertIs(data["update_check_enabled"], enabled)
+                if not enabled:
+                    self.assertEqual(self.get_data("?view=history"), {
+                        "status": "disabled", "latest": None, "releases": [], "checked_at": None,
+                    })
+        self.open.assert_not_called()

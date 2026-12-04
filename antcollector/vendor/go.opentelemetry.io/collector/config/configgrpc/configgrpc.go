@@ -340,7 +340,9 @@ func (gss *ServerConfig) toServerOption(host component.Host, settings component.
 	}
 
 	if gss.MaxRecvMsgSizeMiB > 0 {
-		opts = append(opts, grpc.MaxRecvMsgSize(int(gss.MaxRecvMsgSizeMiB*1024*1024)))
+		maxRecvBytes := int(gss.MaxRecvMsgSizeMiB * 1024 * 1024)
+		opts = append(opts, grpc.MaxRecvMsgSize(maxRecvBytes))
+		grpcInternal.RaiseZstdDecoderWindowLimit(maxRecvBytes)
 	}
 
 	if gss.MaxConcurrentStreams > 0 {

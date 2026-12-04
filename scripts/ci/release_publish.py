@@ -1031,8 +1031,10 @@ def main():
         artifact_smokes.append("Windows x64 CLI installation and remote queries against a test server.")
     if "personal_edition" in acceptance:
         artifact_smokes.append("Personal Edition installation and data retention on Linux amd64 and arm64.")
+    upgrade_guide = f"https://github.com/{repository}/blob/{plan['source_sha']}/docs/version-info.md#upgrade-an-existing-installation"
     scope = (
-        "Deploy the tested combination with `aiv cast --vars-file release-images.vars.yaml` "
+        f"[Upgrade an existing installation / 从已安装的版本升级]({upgrade_guide}).\n\n"
+        "For a new deployment, use the tested combination with `aiv cast --vars-file release-images.vars.yaml` "
         "(OceanBase CE), or `--vars-file release-seekdb.vars.yaml` (seekdb). "
         f"{image_scope}\n\n"
         f"Artifact smoke: {' '.join(artifact_smokes)} Cross-version upgrades are outside these checks."

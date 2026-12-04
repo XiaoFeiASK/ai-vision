@@ -1,5 +1,6 @@
 /** Local UI fixtures only. No services, projects, credentials or real evaluations are created. */
 import type { McpServerConfig } from "../../src/labs/mcp/types"
+import { localVersionObservation } from "./version.fixtures"
 
 export const guideTraceId = "a1111111111111111111111111111111"
 export const guideComparisonTraceId = "b1111111111111111111111111111111"
@@ -277,6 +278,8 @@ export function guideFixture(
     name: "本地预览",
     email: "preview@example.invalid",
   }
+  if (path === "/api/v1/version" && method === "GET")
+    return ok(localVersionObservation)
   if (path === "/api/v1/auth/me") return ok(viewer)
   if (path === "/api/v1/user/me") {
     if (method === "PATCH") {

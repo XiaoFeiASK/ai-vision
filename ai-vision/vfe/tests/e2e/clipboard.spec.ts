@@ -1,5 +1,6 @@
 import { expect, test, type Locator } from "@playwright/test"
 import { prepare, publicTrace, trace, uiText } from "./traceLabs.fixtures"
+import { localVersionObservation } from "./version.fixtures"
 
 const origin = "http://clipboard.test"
 const lang = "zh-CN"
@@ -36,6 +37,11 @@ test("ordinary HTTP copies original onboarding and trace text and reports blocke
       const path = new URL(route.request().url()).pathname
       const ok = (data: unknown) =>
         route.fulfill({ json: { code: 0, message: "success", data } })
+      if (path === "/api/v1/version") {
+        if (route.request().method() !== "GET")
+          throw new Error(`Unexpected ${route.request().method()} ${path}`)
+        return ok(localVersionObservation)
+      }
       if (path.endsWith("/me"))
         return ok({
           user_uuid: "fixture",

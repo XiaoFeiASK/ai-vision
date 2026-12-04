@@ -4,6 +4,7 @@ import type {
   CostCoverage,
   PricingCatalogSource,
 } from "../../src/features/model-pricing/types"
+import { localVersionObservation } from "./version.fixtures"
 
 // Controlled API fixtures; these checks do not contact models.dev or a telemetry service.
 const rates = {
@@ -115,6 +116,8 @@ async function pricingPage(
     const path = url.pathname
     const ok = (data: unknown) =>
       route.fulfill({ json: { code: 0, message: "success", data } })
+    if (path === "/api/v1/version" && request.method() === "GET")
+      return ok(localVersionObservation)
     if (path === "/api/v1/auth/me" || path === "/api/v1/user/me")
       return ok({
         user_uuid: "reviewer",

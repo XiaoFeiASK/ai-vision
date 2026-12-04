@@ -854,6 +854,7 @@ class GeneratedRollingNotesTests(unittest.TestCase):
                     notes = args[args.index("--notes") + 1]
                     self.assertEqual(notes.count(self.generated), 1)
                     self.assertLess(notes.index(self.generated), notes.index("## Deployment"))
+                    self.assertIn(f"/blob/{SHA}/docs/version-info.md#upgrade-an-existing-installation", notes)
                     self.assertLess(notes.index("## Deployment"), notes.index("<details>"))
                     self.assertTrue(notes.rstrip().endswith("</details>"))
                     title = args[args.index("--title") + 1]

@@ -4,7 +4,7 @@ import path from "node:path"
 import {
   isBuildTimestamp,
   isProductVersion,
-} from "../src/pages/about/versionInfo.ts"
+} from "../src/features/version-updates/versionInfo.ts"
 
 function git(root: string, args: string[]) {
   try {

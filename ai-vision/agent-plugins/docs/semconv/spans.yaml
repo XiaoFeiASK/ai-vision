@@ -386,6 +386,8 @@ groups:
       - ref: agentic.tool.derived
         requirement_level:
           conditionally_required: "When the span is a derived Skill-load observation"
+      - ref: agentic.skill.invocation.source
+        requirement_level: opt_in
       - ref: agentic.tool.call_id.synthetic
         requirement_level:
           conditionally_required: "When gen_ai.tool.call.id is synthesized locally"

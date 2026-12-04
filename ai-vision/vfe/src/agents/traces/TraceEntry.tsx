@@ -193,9 +193,10 @@ function TraceContent() {
       traceId: string,
       startMs?: number,
       endMs?: number | null,
-      sourceWindow?: TraceQueryTimeRange | null
+      sourceWindow?: TraceQueryTimeRange | null,
+      focusSpanId?: string
     ) => {
-      const timeRange =
+      const inferredWindow =
         startMs !== undefined && Number.isFinite(startMs)
           ? computeTraceDetailTimeWindow(startMs, endMs)
           : computeTraceTimeWindow(
@@ -203,11 +204,26 @@ function TraceContent() {
               sourceWindow?.from ?? fromTimestamp,
               sourceWindow?.to ?? toTimestamp
             )
+      const timeRange =
+        sourceWindow?.from && sourceWindow.to && focusSpanId
+          ? {
+              from:
+                Date.parse(sourceWindow.from) < Date.parse(inferredWindow.from)
+                  ? sourceWindow.from
+                  : inferredWindow.from,
+              to:
+                Date.parse(sourceWindow.to) > Date.parse(inferredWindow.to)
+                  ? sourceWindow.to
+                  : inferredWindow.to,
+            }
+          : inferredWindow
       setSelection({ id: traceId, timeRange, locationKey: location.key })
       setSearchParams(
         (prev) => {
           const next = createLatestSearchParams(prev)
           next.set("traceId", traceId)
+          if (focusSpanId) next.set("focus_span", focusSpanId)
+          else next.delete("focus_span")
           next.set("trace_from", timeRange.from)
           next.set("trace_to", timeRange.to)
           return next
@@ -227,6 +243,7 @@ function TraceContent() {
         next.delete("traceid")
         next.delete("trace_from")
         next.delete("trace_to")
+        next.delete("focus_span")
         return next
       },
       { replace: true }

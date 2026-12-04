@@ -11,9 +11,8 @@ import { SkillSpanCard } from "@/labs/skill/SkillSpanCard"
 import { ContextCompactionCard } from "@/labs/context-compaction/ContextCompactionCard"
 import { ReportedFieldOmissions } from "@/labs/privacy/ReportedFieldOmissions"
 import {
-  failedSkillReadName,
-  resolveSkillSpanInfo,
-  resolveSkillDetailFields,
+  resolveSkillReadEvidence,
+  resolveSkillSpanDetail,
 } from "@/labs/skill/skillDisplay"
 import {
   isStructuredTraceValue,
@@ -84,7 +83,7 @@ interface SpanDetailPanelProps {
   traceSpans?: OTelSpan[]
   focusEventIndex?: number
   onSelectSpan?: (spanId: string) => void
-  onNavigateToTrace?: (traceId: string, spanId?: string) => void
+  onNavigateToTrace?: import("@/agents/types/trace").NavigateToTraceSpan
   /** Lets the MCP / decision cards offer a "back to trace" exit that
    * deselects the span (back to the trace preview). */
   onBackToTrace?: () => void
@@ -217,7 +216,8 @@ export function SpanDetailPanel({
   const presentation = getModelSpanPresentation(span)
   const decisionInfo = resolveDecisionSpanInfo(attrs)
   const mcpInfo = resolveMcpSpanInfo(attrs)
-  const skillInfo = resolveSkillSpanInfo(attrs)
+  const skillDetails = resolveSkillSpanDetail(span, traceSpans)
+  const skillInfo = skillDetails?.info
   const powerContextInfo =
     enhanced && !decisionInfo && !mcpInfo && !skillInfo
       ? resolvePowerContextSpan(span)
@@ -275,10 +275,9 @@ export function SpanDetailPanel({
       })
     : null
   if (contentModel?.kind === "tool") {
-    const outcome =
-      skillInfo && failedSkillReadName(span, displayedOutput)
-        ? "error"
-        : resolveToolSpanOutcome(span, displayedOutput)
+    const outcome = skillInfo
+      ? resolveSkillReadEvidence(span).call
+      : resolveToolSpanOutcome(span, displayedOutput)
     // Preserve output-only parser semantics; native cards also report explicit
     // span status, and a recorded span error always wins in the presentation.
     if (outcome === "error" || mcpInfo || skillInfo) {
@@ -287,7 +286,7 @@ export function SpanDetailPanel({
   }
   const statusInContent =
     contentModel?.kind === "tool" && contentModel.output !== undefined
-  const skillSource = skillInfo ? resolveSkillDetailFields(attrs)?.source : null
+  const skillSource = skillDetails?.source
   const sourceInContent = Boolean(
     skillSource &&
     contentModel?.kind === "tool" &&
@@ -578,8 +577,9 @@ export function SpanDetailPanel({
         />
         <SkillSpanCard
           detailHeader
-          statusInContent={statusInContent}
+          sourceSystem={sourceSystem}
           sourceInContent={sourceInContent}
+          traceSpans={traceSpans}
           span={span}
           spaceId={spaceId}
           traceId={traceId}

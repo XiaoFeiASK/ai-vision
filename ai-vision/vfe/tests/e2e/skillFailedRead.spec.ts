@@ -38,21 +38,62 @@ const variants = [
       },
     },
   },
+  {
+    label: "OpenCode shell setup with redacted output",
+    masked: true,
+    failedRead: {
+      ...shellSpan,
+      name: "bash",
+      resource: { "ant.agent.product": "OpenCode" },
+      status: { code: "ERROR", message: "" },
+      attributes: {
+        "gen_ai.span.kind": "TOOL",
+        "gen_ai.tool.name": "bash",
+        "gen_ai.tool.call.arguments": JSON.stringify({
+          command: `set -e; cat skills/${name}/SKILL.md 2>/dev/null`,
+        }),
+        "gen_ai.tool.call.result": "[REDACTED]",
+        "code.tool.exit_code": 1,
+      },
+    },
+  },
 ]
 
 for (const { label, masked, failedRead } of variants) {
   test(`${label}: a failed Skill read stays visible without adding a call and links to its shell span`, async ({
     page,
   }, testInfo) => {
+    const agentProduct = failedRead.name === "bash" ? "OpenCode" : "Codex"
     const detail = {
       ...trace,
       spans: [
-        { ...trace.spans[0], name: "Codex missing Skill read" },
+        { ...trace.spans[0], name: `${agentProduct} missing Skill read` },
         failedRead,
       ],
     }
     await prepare(page)
     await mcpPage(page, { traceDetail: true, navigate: false })
+    if (agentProduct === "OpenCode") {
+      await page.route("**/api/v2/spaces/space-a/agents", (route) =>
+        route.fulfill({
+          json: {
+            code: 0,
+            data: {
+              agents: [
+                {
+                  uuid: "agent",
+                  agent_product: "OpenCode",
+                  agent_name: "OpenCode",
+                  runtime_type: "opencode",
+                  category: "agent",
+                },
+              ],
+              agent_types: [],
+            },
+          },
+        })
+      )
+    }
     await page.route("**/signoz/trace/labs-trace/detail*", (route) =>
       route.fulfill({ json: { code: 0, data: detail } })
     )
@@ -63,7 +104,7 @@ for (const { label, masked, failedRead } of variants) {
       status: "error",
       traceId: detail.traceId,
       spanId: failedRead.span_id,
-      agentProduct: "Codex",
+      agentProduct,
       sourceSystem: "signoz",
       durationMs: 100,
       timestamp: failedRead.start_time_unix_nano,
@@ -106,7 +147,7 @@ for (const { label, masked, failedRead } of variants) {
                     derived: true,
                     totalMs: 0,
                     lastSeen: null,
-                    sourceAgents: ["Codex"],
+                    sourceAgents: [agentProduct],
                     recentCalls: [call],
                   },
                 ],
@@ -117,7 +158,7 @@ for (const { label, masked, failedRead } of variants) {
     })
 
     await page.goto(
-      "/labs/skill?spaceId=space-a&agent=Codex&from=2026-10-16T00%3A00%3A00Z&to=2026-10-17T00%3A00%3A00Z"
+      `/labs/skill?spaceId=space-a&agent=${agentProduct}&from=2026-10-16T00%3A00%3A00Z&to=2026-10-17T00%3A00%3A00Z`
     )
     const card = page.locator("article").filter({
       has: page.getByRole("heading", { name, exact: true }),

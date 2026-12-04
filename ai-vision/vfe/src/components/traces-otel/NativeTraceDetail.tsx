@@ -197,7 +197,7 @@ interface NativeTraceDetailProps {
   onNavigateToSession?: (sessionId: string, focusTraceId?: string) => void
   /** Lets in-detail cards (e.g. the MCP drawer's recent calls) switch the
    * page to another trace and focus a span there. */
-  onNavigateToTrace?: (traceId: string, spanId?: string) => void
+  onNavigateToTrace?: import("@/agents/types/trace").NavigateToTraceSpan
   traceData?: NativeTraceDetailResponse | null
   /** Labs MCP/decision APIs are reachable; public trace links must pass false. */
   labsApi?: boolean

@@ -6,6 +6,7 @@ import type {
   JobDTO,
   TaskDTO,
 } from "../../src/components/diagnose/types"
+import { localVersionObservation } from "./version.fixtures"
 
 type QualityPageOptions = {
   jobs?: JobDTO[]
@@ -50,6 +51,8 @@ export async function qualityPage(
     const path = url.pathname
     const ok = (data: unknown) =>
       route.fulfill({ json: { code: 0, message: "success", data } })
+    if (path === "/api/v1/version" && route.request().method() === "GET")
+      return ok(localVersionObservation)
     if (path === "/api/v1/user/me" || path === "/api/v1/auth/me")
       return ok({
         user_uuid: "reviewer",

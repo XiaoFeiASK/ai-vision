@@ -1,29 +1,41 @@
 import { writeClipboardText } from "@/lib/clipboard"
-import { useEffect, useState } from "react"
+import { useLayoutEffect, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
-import { Link } from "react-router-dom"
-import { ArrowLeft, ArrowUpRight, Copy, RefreshCw } from "lucide-react"
-import ReactMarkdown from "react-markdown"
-import remarkGfm from "remark-gfm"
+import { Link, useSearchParams } from "react-router-dom"
+import {
+  ArrowLeft,
+  ArrowRight,
+  ChevronRight,
+  Copy,
+  ExternalLink,
+  Info,
+  Package,
+  RefreshCw,
+} from "lucide-react"
 
+import { AppLogo } from "@/components/layout/AppLogo"
+import { useUser } from "@/contexts/UserContext"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
-import { Card, CardContent } from "@/components/ui/card"
+import { cn } from "@/lib/utils"
 import {
   compareBuilds,
   frontendBuildInfo,
   installedRelease,
-  parseVersionObservation,
   versionReport,
-  type BackendState,
   type BuildInfo,
-} from "./versionInfo"
+} from "@/features/version-updates/versionInfo"
 import {
-  parseReleaseResponse,
-  RELEASES_URL,
-  updateStatus,
-  type ReleaseState,
-} from "./releaseInfo"
+  isNewerInInstalledChannel,
+  releaseChannel,
+  selectUpdate,
+  type ReleaseInfo,
+} from "@/features/version-updates/releaseInfo"
+import { ReleaseHistory, type HistoryChannel } from "./ReleaseHistory"
+import { hasUpgradeAssets } from "./upgradeAssets"
+import { UpgradeGuide } from "./UpgradeGuide"
+import { useReleaseUpdates } from "@/features/version-updates/useReleaseUpdates"
+import { useVersionObservation } from "@/features/version-updates/useVersionObservation"
 
 function BuildDetails({ info }: { info: BuildInfo }) {
   const { t } = useTranslation()
@@ -61,82 +73,107 @@ function BuildDetails({ info }: { info: BuildInfo }) {
 }
 
 export default function AboutPage() {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const [params] = useSearchParams()
+  const { user, loading: userLoading, refreshUser } = useUser()
+  const hasAccount = Boolean(user?.user_uuid)
   const [frontend] = useState(frontendBuildInfo)
-  const [backend, setBackend] = useState<BackendState>({
-    status: "loading",
-    observation: null,
-  })
-  const [release, setRelease] = useState<ReleaseState>({
-    status: "loading",
-    latest: null,
-    checked_at: null,
-  })
-  const [backendRefresh, setBackendRefresh] = useState(0)
-  const [releaseRefresh, setReleaseRefresh] = useState(0)
+  const { backend, refreshBackend } = useVersionObservation()
+  const enabled =
+    backend.status === "ready"
+      ? backend.observation.update_check_enabled !== false
+      : undefined
+  const { release, auto, setAuto, check } = useReleaseUpdates({ enabled })
+  const comparison = compareBuilds(frontend, backend)
+  const installed = installedRelease(backend)
+  const { status: suggestedStatus, target } = selectUpdate(installed, release)
+  const identityWarning =
+    installed &&
+    (comparison === "mixed" ||
+      comparison === "dirty" ||
+      comparison === "unknown")
+      ? t(`about.identityWarning.${comparison}`)
+      : undefined
+  const status =
+    suggestedStatus === "current" && identityWarning
+      ? "manifestCurrent"
+      : suggestedStatus
+  const upgrade = status === "update" || status === "graduated" ? target : null
+  const guideRef = useRef<HTMLDetailsElement | null>(null)
+  // A saved catalog may identify a useful guide without confirming today's update status.
+  const cachedGuide =
+    ["idle", "disabled", "unavailable"].includes(release.status) &&
+    release.releases?.length
+      ? selectUpdate(installed, { ...release, status: "available" }).target
+      : null
+  const guide = upgrade ?? cachedGuide
+  function openGuide() {
+    const details = guideRef.current
+    if (!details) return
+    details.open = true
+    details.querySelector("summary")?.focus({ preventScroll: true })
+    details.scrollIntoView?.({ block: "start" })
+  }
+  const history = release.releases ?? []
+  const records =
+    release.latest &&
+    !history.some((r) => r.version === release.latest?.version)
+      ? [...history, release.latest].sort(
+          (a, b) => Date.parse(b.published_at) - Date.parse(a.published_at)
+        )
+      : history
+  const installedRecord = records.find(
+    (r) => r.version === installed?.product_version
+  )
+  const linkedRecord = records.find((r) => r.version === params.get("release"))
+  const defaultChannel =
+    installed && installed.channel !== "dev" ? installed.channel : "all"
+  const [filter, setFilter] = useState<HistoryChannel | null>(null)
+  const channel =
+    filter ?? (linkedRecord ? releaseChannel(linkedRecord) : defaultChannel)
+  const [selection, setSelection] = useState<string | null>(null)
+  const candidates = records.filter(
+    (r) => channel === "all" || releaseChannel(r) === channel
+  )
+  const selected =
+    candidates.find(
+      (r) => r.version === (selection ?? linkedRecord?.version)
+    ) ?? candidates[0]
+  const notesRef = useRef<HTMLElement | null>(null)
+  const [focusRequest, requestFocus] = useState(0)
+  const locale = i18n.resolvedLanguage || i18n.language
+  const checkDisabled = enabled === false || release.status === "disabled"
+  const autoActive = hasAccount && !checkDisabled && auto
+  const preferenceHint = checkDisabled
+    ? "about.autoDisabled"
+    : !hasAccount
+      ? userLoading
+        ? "about.profileLoading"
+        : "about.profileUnavailable"
+      : auto
+        ? "about.autoOn"
+        : "about.autoOff"
   const [copyState, setCopyState] = useState<
     "idle" | "copying" | "copied" | "failed"
   >("idle")
 
-  useEffect(() => {
-    let active = true
-    const controller = new AbortController()
-    const timeout = setTimeout(() => controller.abort(), 10_000)
-    async function readBackend() {
-      try {
-        const response = await fetch("/api/v1/version", {
-          credentials: "same-origin",
-          cache: "no-store",
-          headers: { Accept: "application/json" },
-          signal: controller.signal,
-        })
-        if (!response.ok) throw new Error("Version request failed")
-        const observation = parseVersionObservation(await response.json())
-        if (active) setBackend({ status: "ready", observation })
-      } catch {
-        if (active) setBackend({ status: "unavailable", observation: null })
-      } finally {
-        clearTimeout(timeout)
-      }
-    }
-    void readBackend()
-    return () => {
-      active = false
-      clearTimeout(timeout)
-      controller.abort()
-    }
-  }, [backendRefresh])
+  function showNotes(item: ReleaseInfo, focus: boolean) {
+    if (channel !== "all") setFilter(releaseChannel(item))
+    setSelection(item.version)
+    if (focus) requestFocus((value) => value + 1)
+  }
 
-  useEffect(() => {
-    let active = true
-    const controller = new AbortController()
-    const timeout = setTimeout(() => controller.abort(), 10_000)
-    async function readReleases() {
-      try {
-        const response = await fetch("/api/v1/releases", {
-          credentials: "same-origin",
-          cache: "no-store",
-          headers: { Accept: "application/json" },
-          signal: controller.signal,
-        })
-        if (!response.ok) throw new Error("Release request failed")
-        const next = parseReleaseResponse(await response.json())
-        if (active) setRelease(next)
-      } catch {
-        if (active)
-          setRelease({ status: "unavailable", latest: null, checked_at: null })
-      } finally {
-        clearTimeout(timeout)
-      }
-    }
-    void readReleases()
-    return () => {
-      active = false
-      clearTimeout(timeout)
-      controller.abort()
-    }
-  }, [releaseRefresh])
-
+  useLayoutEffect(() => {
+    if (!focusRequest) return
+    const panel = notesRef.current
+    panel?.focus({ preventScroll: true })
+    panel?.scrollIntoView?.({
+      block: "nearest",
+      behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches
+        ? "instant"
+        : "smooth",
+    })
+  }, [focusRequest])
   async function copyReport() {
     setCopyState("copying")
     try {
@@ -147,239 +184,331 @@ export default function AboutPage() {
     }
   }
 
-  const comparison = compareBuilds(frontend, backend)
-  const installed = installedRelease(backend)
-  const availableStatus = updateStatus(installed, release)
-  const status =
-    availableStatus === "current" && comparison !== "matched"
-      ? "unknown"
-      : availableStatus
-  const latest = release.latest
-
   return (
-    <main className="min-h-svh bg-background px-4 py-6 text-foreground sm:px-8 sm:py-10">
-      <div className="mx-auto max-w-3xl space-y-7">
-        <Button asChild variant="ghost" size="sm" className="-ml-2">
+    <div className="min-h-svh bg-background text-foreground">
+      <header className="flex h-14 items-center justify-between gap-3 border-b px-4 sm:h-[3.875rem] sm:px-9">
+        <AppLogo
+          aria-label="AI Vision"
+          className="inline-flex shrink-0 items-center rounded-md focus-visible:ring-2 focus-visible:ring-ring"
+        />
+        <Button asChild variant="ghost" size="sm">
           <Link to="/">
             <ArrowLeft aria-hidden="true" />
             {t("about.back")}
           </Link>
         </Button>
-        <header>
-          <h1 className="text-2xl font-semibold tracking-tight">
+      </header>
+      <main className="px-4 py-6 sm:px-8 sm:py-9">
+        <div className="mx-auto max-w-[66.5rem] space-y-6 sm:space-y-7">
+          <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">
             {t("about.title")}
           </h1>
-        </header>
-
-        <Card>
-          <CardContent className="space-y-6 p-6 sm:p-8">
+          <div className="grid overflow-hidden rounded-xl border md:grid-cols-[minmax(0,1.62fr)_minmax(15.75rem,1fr)]">
             <section
               aria-label={t("about.currentVersion")}
-              className="space-y-2"
+              className="min-w-0 space-y-3 p-5 sm:p-6"
             >
-              <p className="text-sm text-muted-foreground">
+              <h2 className="flex items-center gap-2 text-sm font-medium text-muted-foreground">
+                <Package aria-hidden="true" className="size-4" />
                 {t("about.currentVersion")}
-              </p>
-              <p className="min-w-0 font-mono text-xl font-semibold tracking-tight break-words sm:text-2xl">
-                {installed?.product_version ?? t("about.unknown")}
-              </p>
-              {installed &&
-                (installed.channel !== "stable" ||
-                  installed.product_version.includes("-")) && (
-                  <Badge variant="secondary">{t("about.previewBuild")}</Badge>
+              </h2>
+              <div className="flex flex-wrap items-center gap-2.5">
+                <p className="min-w-0 font-mono text-xl font-semibold tracking-tighter [overflow-wrap:anywhere] sm:text-3xl">
+                  {installed?.product_version ?? t("about.unknown")}
+                </p>
+                {installed && (
+                  <Badge
+                    variant="outline"
+                    className={cn(
+                      "rounded-md px-2 font-mono text-[11px]",
+                      installed.channel === "stable"
+                        ? "border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-300"
+                        : "border-violet-200 bg-violet-50 text-violet-800 dark:border-violet-900 dark:bg-violet-950/40 dark:text-violet-300"
+                    )}
+                  >
+                    {t(`about.channels.${installed.channel}`)}
+                  </Badge>
                 )}
-              {backend.status !== "loading" &&
-                (!installed ||
-                  comparison === "unknown" ||
-                  comparison === "dirty") && (
-                  <p className="text-sm text-muted-foreground">
-                    {t("about.installedUnknown")}
+              </div>
+              {installedRecord && (
+                <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-xs text-muted-foreground">
+                  <time dateTime={installedRecord.published_at}>
+                    {t("about.publishedOn", {
+                      date: new Date(
+                        installedRecord.published_at
+                      ).toLocaleDateString(locale),
+                    })}
+                  </time>
+                  <button
+                    type="button"
+                    className="inline-flex items-center gap-1 text-primary hover:underline"
+                    onClick={() => showNotes(installedRecord, true)}
+                  >
+                    {t("about.installedNotes")}
+                    <ChevronRight aria-hidden="true" className="size-3.5" />
+                  </button>
+                </div>
+              )}
+              {installed &&
+                !installedRecord &&
+                release.status === "available" && (
+                  <p className="text-xs text-muted-foreground">
+                    {t("about.installedNotesMissing")}
                   </p>
                 )}
-            </section>
-            <div className="flex flex-wrap items-center justify-between gap-4 border-t pt-5">
+              {backend.status !== "loading" && !installed && (
+                <p className="text-xs text-muted-foreground">
+                  {t("about.installedUnknown")}{" "}
+                  <a
+                    href="https://github.com/antgroup/ai-vision/blob/develop/docs/version-info.md#verify-a-release-or-daily-deployment"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 text-primary hover:underline"
+                  >
+                    {t("about.manifestHelp")}
+                    <ExternalLink aria-hidden="true" className="size-3" />
+                  </a>
+                </p>
+              )}
+              {identityWarning && (
+                <p
+                  role="note"
+                  className="text-sm text-amber-700 dark:text-amber-400"
+                >
+                  {identityWarning}
+                </p>
+              )}
               <section
                 aria-label={t("about.updateLabel")}
                 aria-live="polite"
-                className="space-y-1"
+                className={cn(
+                  "flex flex-wrap items-center gap-x-2 gap-y-1.5 rounded-md bg-muted px-3 py-2 text-sm",
+                  upgrade &&
+                    "bg-violet-50 text-violet-900 dark:bg-violet-950/45 dark:text-violet-200",
+                  status === "unavailable" &&
+                    "bg-amber-50 text-amber-800 dark:bg-amber-950/40 dark:text-amber-300"
+                )}
               >
-                <p className="text-sm font-medium">
-                  {t(`about.updates.${status}`)}
-                </p>
-                {latest && (
-                  <p className="text-sm text-muted-foreground">
-                    {t("about.latestVersion", { version: latest.version })}
-                  </p>
+                <Info aria-hidden="true" className="size-4 shrink-0" />
+                <span className="min-w-0 [overflow-wrap:anywhere]">
+                  {t(`about.updates.${status}`, {
+                    version: target?.version,
+                    installed: installed?.product_version,
+                    channel: installed
+                      ? t(`about.channels.${installed.channel}`)
+                      : "",
+                  })}
+                </span>
+                {upgrade && (
+                  <button
+                    type="button"
+                    className="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-violet-700 hover:underline sm:ml-auto dark:text-violet-300"
+                    onClick={() => showNotes(upgrade, true)}
+                  >
+                    {t("about.updateNotes")}
+                    <ArrowRight aria-hidden="true" className="size-3.5" />
+                  </button>
                 )}
               </section>
-              <Button
-                type="button"
-                variant="outline"
-                disabled={release.status === "loading"}
-                onClick={() => {
-                  setRelease({
-                    status: "loading",
-                    latest: null,
-                    checked_at: null,
-                  })
-                  setReleaseRefresh((value) => value + 1)
-                }}
-              >
-                <RefreshCw
-                  aria-hidden="true"
-                  className={release.status === "loading" ? "animate-spin" : ""}
-                />
-                {t("about.checkUpdates")}
-              </Button>
-            </div>
-            {comparison === "mixed" && (
+            </section>
+            <section className="space-y-3 border-t bg-muted/35 p-5 sm:p-6 md:border-t-0 md:border-l">
+              <div className="flex items-center justify-between gap-3">
+                <h2 id="auto-update-label" className="text-sm font-semibold">
+                  {t("about.autoCheck")}
+                </h2>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={autoActive}
+                  aria-labelledby="auto-update-label"
+                  aria-describedby="auto-update-hint"
+                  disabled={checkDisabled || !hasAccount}
+                  onClick={() => setAuto(!auto)}
+                  className="inline-flex h-5 w-9 shrink-0 items-center rounded-full bg-muted-foreground/50 transition-colors focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 aria-checked:bg-primary"
+                >
+                  <span
+                    className={cn(
+                      "size-4 translate-x-0.5 rounded-full bg-background shadow-sm transition-transform",
+                      autoActive && "translate-x-[1.125rem]"
+                    )}
+                  />
+                </button>
+              </div>
               <p
-                role="note"
-                className="text-sm text-amber-700 dark:text-amber-400"
+                id="auto-update-hint"
+                className="text-xs text-muted-foreground"
               >
-                {t("about.mixedHelp")}
+                {t(preferenceHint)}
               </p>
-            )}
-          </CardContent>
-        </Card>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={
+                    enabled === false ||
+                    (!hasAccount && userLoading) ||
+                    backend.status === "loading" ||
+                    release.status === "loading"
+                  }
+                  onClick={hasAccount ? check : refreshUser}
+                >
+                  <RefreshCw
+                    aria-hidden="true"
+                    className={
+                      release.status === "loading" ? "animate-spin" : ""
+                    }
+                  />
+                  {t(
+                    !hasAccount && !userLoading && !checkDisabled
+                      ? "about.retryProfile"
+                      : "about.checkUpdates"
+                  )}
+                </Button>
+                {release.checked_at && (
+                  <time
+                    dateTime={release.checked_at}
+                    className="text-xs text-muted-foreground"
+                  >
+                    {t("about.lastCheck", {
+                      time: new Date(release.checked_at).toLocaleString(
+                        locale,
+                        {
+                          dateStyle: "short",
+                          timeStyle: "short",
+                        }
+                      ),
+                    })}
+                  </time>
+                )}
+              </div>
+            </section>
+          </div>
+          {guide && (
+            <UpgradeGuide
+              key={guide.version}
+              release={guide}
+              detailsRef={guideRef}
+              cached={Boolean(cachedGuide)}
+              identityWarning={identityWarning}
+            />
+          )}
+          <ReleaseHistory
+            releases={records}
+            releaseState={release}
+            channel={channel}
+            onChannelChange={setFilter}
+            selected={selected}
+            installedVersion={installed?.product_version}
+            openGuide={
+              guide && selected?.version === guide.version
+                ? openGuide
+                : undefined
+            }
+            selectedGuide={
+              selected &&
+              selected.version !== guide?.version &&
+              Boolean(selection || linkedRecord) &&
+              isNewerInInstalledChannel(installed, selected) &&
+              hasUpgradeAssets(selected) ? (
+                <UpgradeGuide
+                  key={selected.version}
+                  release={selected}
+                  cached={release.status !== "available"}
+                  identityWarning={identityWarning}
+                />
+              ) : undefined
+            }
+            onSelect={showNotes}
+            notesRef={notesRef}
+          />
 
-        {latest ? (
-          <section aria-label={t("about.releaseNotes")} className="space-y-5">
-            <div className="flex flex-wrap items-baseline justify-between gap-2">
-              <h2 className="text-lg font-semibold">
-                {t("about.releaseNotes")} · {latest.version}
-              </h2>
-              <a
-                href={latest.url}
-                target="_blank"
-                rel="noreferrer"
-                className="inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground"
+          <details className="group border-t pt-5 text-sm">
+            <summary className="cursor-pointer text-muted-foreground hover:text-foreground">
+              {t("about.diagnostics")}
+            </summary>
+            <div className="space-y-6 pt-5">
+              <section
+                aria-label={t("about.comparisonLabel")}
+                className="text-muted-foreground"
               >
-                {t("about.fullNotes")}
-                <ArrowUpRight aria-hidden="true" className="size-3.5" />
-              </a>
-            </div>
-            <div className="prose prose-sm dark:prose-invert prose-headings:font-medium prose-a:text-primary max-w-none break-words">
-              {latest.body.trim() ? (
-                <ReactMarkdown
-                  skipHtml
-                  disallowedElements={["img"]}
-                  remarkPlugins={[remarkGfm]}
-                  components={{
-                    a: ({ href, children }) => (
-                      <a href={href} target="_blank" rel="noreferrer">
-                        {children}
-                      </a>
-                    ),
+                {t(`about.comparison.${comparison}`)}
+              </section>
+              <div className="space-y-6">
+                <section
+                  aria-label={t("about.frontendTitle")}
+                  className="space-y-4"
+                >
+                  <h3 className="font-medium">{t("about.frontendTitle")}</h3>
+                  <BuildDetails info={frontend} />
+                </section>
+                <section
+                  aria-label={t("about.backendTitle")}
+                  className="space-y-4 border-t pt-5"
+                  aria-busy={backend.status === "loading"}
+                >
+                  <h3 className="font-medium">{t("about.backendTitle")}</h3>
+                  {backend.status === "ready" ? (
+                    <>
+                      <BuildDetails info={backend.observation.backend} />
+                      <p className="text-xs text-muted-foreground">
+                        {t("about.observedAt")}:{" "}
+                        <time dateTime={backend.observation.observed_at}>
+                          {backend.observation.observed_at}
+                        </time>
+                      </p>
+                    </>
+                  ) : (
+                    <p className="text-muted-foreground">
+                      {t(
+                        backend.status === "loading"
+                          ? "about.loading"
+                          : "about.unavailable"
+                      )}
+                    </p>
+                  )}
+                </section>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={backend.status === "loading"}
+                  onClick={() => {
+                    setCopyState("idle")
+                    refreshBackend()
                   }}
                 >
-                  {latest.body}
-                </ReactMarkdown>
-              ) : (
-                <p className="text-sm text-muted-foreground">
-                  {t("about.noNotes")}
-                </p>
-              )}
+                  <RefreshCw aria-hidden="true" />
+                  {t("about.refresh")}
+                </Button>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  disabled={copyState === "copying"}
+                  onClick={() => void copyReport()}
+                >
+                  <Copy aria-hidden="true" />
+                  {t("about.copy")}
+                </Button>
+              </div>
+              <p
+                role="status"
+                aria-live="polite"
+                className="text-xs text-muted-foreground"
+              >
+                {copyState === "copied"
+                  ? t("about.copied")
+                  : copyState === "failed"
+                    ? t("about.copyFailed")
+                    : ""}
+              </p>
             </div>
-          </section>
-        ) : (
-          <a
-            href={RELEASES_URL}
-            target="_blank"
-            rel="noreferrer"
-            className="inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground"
-          >
-            {t("about.releaseHistory")}
-            <ArrowUpRight aria-hidden="true" className="size-3.5" />
-          </a>
-        )}
-
-        <details className="group border-t pt-5 text-sm">
-          <summary className="cursor-pointer text-muted-foreground hover:text-foreground">
-            {t("about.diagnostics")}
-          </summary>
-          <div className="space-y-6 pt-5">
-            <section
-              aria-label={t("about.comparisonLabel")}
-              className="text-muted-foreground"
-            >
-              {t(`about.comparison.${comparison}`)}
-            </section>
-            <div className="space-y-6">
-              <section
-                aria-label={t("about.frontendTitle")}
-                className="space-y-4"
-              >
-                <h3 className="font-medium">{t("about.frontendTitle")}</h3>
-                <BuildDetails info={frontend} />
-              </section>
-              <section
-                aria-label={t("about.backendTitle")}
-                className="space-y-4 border-t pt-5"
-                aria-busy={backend.status === "loading"}
-              >
-                <h3 className="font-medium">{t("about.backendTitle")}</h3>
-                {backend.status === "ready" ? (
-                  <>
-                    <BuildDetails info={backend.observation.backend} />
-                    <p className="text-xs text-muted-foreground">
-                      {t("about.observedAt")}:{" "}
-                      <time dateTime={backend.observation.observed_at}>
-                        {backend.observation.observed_at}
-                      </time>
-                    </p>
-                  </>
-                ) : (
-                  <p className="text-muted-foreground">
-                    {t(
-                      backend.status === "loading"
-                        ? "about.loading"
-                        : "about.unavailable"
-                    )}
-                  </p>
-                )}
-              </section>
-            </div>
-            <div className="flex flex-wrap gap-2">
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                disabled={backend.status === "loading"}
-                onClick={() => {
-                  setBackend({ status: "loading", observation: null })
-                  setCopyState("idle")
-                  setBackendRefresh((value) => value + 1)
-                }}
-              >
-                <RefreshCw aria-hidden="true" />
-                {t("about.refresh")}
-              </Button>
-              <Button
-                type="button"
-                variant="secondary"
-                size="sm"
-                disabled={copyState === "copying"}
-                onClick={() => void copyReport()}
-              >
-                <Copy aria-hidden="true" />
-                {t("about.copy")}
-              </Button>
-            </div>
-            <p
-              role="status"
-              aria-live="polite"
-              className="text-xs text-muted-foreground"
-            >
-              {copyState === "copied"
-                ? t("about.copied")
-                : copyState === "failed"
-                  ? t("about.copyFailed")
-                  : ""}
-            </p>
-          </div>
-        </details>
-      </div>
-    </main>
+          </details>
+        </div>
+      </main>
+    </div>
   )
 }

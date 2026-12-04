@@ -52,8 +52,14 @@ temporary=$(mktemp -d)
 staged=''
 profile_staged=''
 trap 'rm -rf "$temporary"; if [ -n "$staged" ]; then rm -f "$staged"; fi; if [ -n "$profile_staged" ]; then rm -f "$profile_staged"; fi' EXIT HUP INT TERM
-curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 "$base/$archive" -o "$temporary/$archive"
-curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 "$base/SHA256SUMS" -o "$temporary/SHA256SUMS"
+printf 'Downloading %s (%s) from %s\n' "$archive" "$version" "$repository"
+download() {
+  curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 \
+    --retry 2 "$base/$1" -o "$temporary/$1" ||
+    die "Could not download $1 from $base. Check the release tag and its assets."
+}
+download "$archive"
+download SHA256SUMS
 expected=$(awk -v file="$archive" '$2 == file { print $1; count++ } END { if (count != 1) exit 1 }' "$temporary/SHA256SUMS") || die 'Missing or duplicate checksum'
 case "$expected" in *[!a-f0-9]*|'') die 'Invalid checksum' ;; esac
 [ "${#expected}" -eq 64 ] || die 'Invalid SHA-256 length'
@@ -73,7 +79,14 @@ printf '%s\n' "$members" | awk '
 case "$(tar -tvzf "$temporary/$archive" aiv)" in -*) ;; *) die 'Archive executable must be a regular file' ;; esac
 tar -xzf "$temporary/$archive" -C "$temporary" aiv
 chmod 755 "$temporary/aiv"
-"$temporary/aiv" --version
+reported=$("$temporary/aiv" --version) || die "The downloaded $platform/$arch CLI could not report its version."
+# Product tags bind the binary to a version. Named aliases such as latest and
+# dev intentionally resolve to binaries with a different display version.
+if printf '%s\n' "$version" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[[:alnum:]]+([.-][[:alnum:]]+)*)?$'; then
+  [ "$reported" = "aiv ${version#v}" ] ||
+    die "Version mismatch for $version: the downloaded CLI reported '$reported'. Existing aiv was preserved."
+fi
+printf '%s\n' "$reported"
 mkdir -p "$destination"
 staged=$(mktemp "$destination/.aiv-install.XXXXXX")
 cp "$temporary/aiv" "$staged"
@@ -118,7 +131,7 @@ update_profile() {
     !inside { print }
     END { if (inside) exit 1 }
   ' "$profile_input" > "$profile_staged" || return 1
-  printf '%s\ncase ":$PATH:" in\n  *:%s:*) ;;\n  *) export PATH=%s:"$PATH" ;;\nesac\n%s\n' \
+  printf '%s\nif [ "$(command -v aiv 2>/dev/null)" != %s/aiv ]; then\n  export PATH=%s:"$PATH"\nfi\n%s\n' \
     "$path_begin" "'$quoted_destination'" "'$quoted_destination'" "$path_end" >> "$profile_staged" || return 1
   mv -f "$profile_staged" "$profile_file" || return 1
   profile_staged=''
@@ -160,12 +173,9 @@ if [ "$modify_path" = true ]; then
 else
   printf '%s\n' 'Automatic PATH setup disabled; configure PATH manually for new terminals.'
 fi
-case ":$PATH:" in
-  *":$destination:"*) ;;
-  *)
-    printf '%s\n' 'To use aiv in this terminal (Bash, zsh or another POSIX-compatible shell), run:'
-    printf 'export PATH=%s:"$PATH"\n' "'$quoted_destination'"
-    ;;
-esac
+if [ "$(command -v aiv 2>/dev/null)" != "$destination/aiv" ]; then
+  printf '%s\n' 'To use aiv in this terminal (Bash, zsh or another POSIX-compatible shell), run:'
+  printf 'export PATH=%s:"$PATH"\n' "'$quoted_destination'"
+fi
 printf 'Verify the installation:\ncommand -v aiv\naiv --version\n'
 exit "$path_status"
