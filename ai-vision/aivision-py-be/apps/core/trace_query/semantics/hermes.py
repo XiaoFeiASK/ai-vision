@@ -50,14 +50,19 @@ def _messages(attributes: dict, field: str) -> list[dict]:
     for index in sorted(_message_indices(attributes, field)):
         prefix = f"llm.{field}_messages.{index}.message."
         message = {}
-        for key, value in attributes.items():
-            if not key.startswith(prefix):
-                continue
-            path = key[len(prefix):].split(".")
-            target = message
-            for part in path[:-1]:
-                target = target.setdefault(part, {})
-            target[path[-1]] = value
+        # Only the OpenInference message fields used for turn IO are decoded.
+        # Unsupported dotted children cannot collide with these scalar fields
+        # or replace their structured values.
+        for name in ("role", "content"):
+            value = attributes.get(prefix + name)
+            if value is not None:
+                message[name] = value
+        for name in ("tool_calls", "function_call"):
+            value = attributes.get(prefix + name)
+            if value is not None:
+                message[name] = value
+            elif any(key.startswith(f"{prefix}{name}.") for key in attributes):
+                message[name] = {}
         messages.append(message)
     return messages
 

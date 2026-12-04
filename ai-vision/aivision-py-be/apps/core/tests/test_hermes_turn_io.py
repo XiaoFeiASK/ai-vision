@@ -125,6 +125,36 @@ class HermesTurnIOTests(SimpleTestCase):
                 self.assertEqual(trace["output"], "" if reply == "" else None)
                 self.assertNotIn("outcome", json.dumps(trace["output"]))
 
+    def test_unsupported_nested_message_fields_cannot_replace_scalar_content(self):
+        supported = {
+            "llm.input_messages.0.message.content": "Second question",
+            "llm.output_messages.0.message.content": "Second final answer",
+        }
+        nested = {
+            "llm.input_messages.0.message.content.text": "ignored input text",
+            "llm.output_messages.0.message.content.text": "ignored output text",
+        }
+        for nested_first in (True, False):
+            with self.subTest(nested_first=nested_first):
+                current = detail()
+                model_span = next(
+                    item for item in current["spans"] if item["span_id"] == "model-3"
+                )
+                attributes = {
+                    key: value
+                    for key, value in model_span["attributes"].items()
+                    if key not in supported
+                }
+                order = (nested, supported) if nested_first else (supported, nested)
+                for entries in order:
+                    attributes |= entries
+                model_span["attributes"] = attributes
+
+                trace = project_native_trace(current, project_id="space")
+
+                self.assertEqual(trace["input"], "Second question")
+                self.assertEqual(trace["output"], "Second final answer")
+
     def test_auxiliary_calls_do_not_supply_conversation_io(self):
         current = detail()
         current["spans"][-1]["attributes"]["openinference.metadata.call_role"] = "auxiliary:compression"
