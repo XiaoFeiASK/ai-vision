@@ -170,6 +170,10 @@ export interface NativeTraceDetailResponse {
     environmentSource?: string | null
     rootObservationId: string
     rootSelectionReason: string
+    ioSources?: {
+      input?: { spanId: string; rule: string } | null
+      output?: { spanId: string; rule: string } | null
+    } | null
     missingParentIds: string[]
     outputState: "available" | "empty" | "unknown" | "unfinished" | "cancelled"
   }

@@ -323,6 +323,12 @@ export function nativeUiHarness(boundaries: Record<string, unknown> = {}) {
     "../../traces/shared/longJsonString":
       "components/traces/shared/longJsonString.ts",
     "./traceJson": "components/traces/shared/traceJson.ts",
+    "./hermesTurnNotes": "components/traces/shared/hermesTurnNotes.ts",
+    "./hermesTurnNotes.ts": "components/traces/shared/hermesTurnNotes.ts",
+    "../traces/shared/hermesTurnNotes.ts":
+      "components/traces/shared/hermesTurnNotes.ts",
+    "@/components/traces/shared/hermesTurnNotes":
+      "components/traces/shared/hermesTurnNotes.ts",
     "@/components/traces/shared/traceMediaProjection":
       "components/traces/shared/traceMediaProjection.ts",
     "@/components/traces/shared/traceExport":

@@ -1619,6 +1619,64 @@ test("source-verified canonical Relay response reuses its projection without app
   )
 })
 
+test("Hermes skills notices are scoped to Relay streams and OpenInference replies retain their exact source", () => {
+  const notice =
+    "Question\n\n[System: The skills available in this conversation changed after its system prompt was built.\n" +
+    "Now available (load with skill_view(name) when relevant, like the skills listed in the system prompt):\n" +
+    "    - writing-plans: Write implementation plans]"
+  const ordinary = model(
+    "ordinary-first",
+    [{ role: "user", content: notice }],
+    []
+  )
+  const repeated = model(
+    "ordinary-next",
+    [{ role: "user", content: `Edited ${notice}` }],
+    [],
+    "root",
+    4
+  )
+  assert.equal(buildTraceProcess([ordinary, repeated]).entries.length, 2)
+
+  const hermes = model("hermes-first", [{ role: "user", content: notice }], [])
+  hermes.attributes!["hermes.relay.schema_version"] = "hermes.relay.runtime.v1"
+  const hermesRepeated = model(
+    "hermes-next",
+    [{ role: "user", content: notice }],
+    [],
+    "root",
+    4
+  )
+  hermesRepeated.attributes!["hermes.relay.schema_version"] =
+    "hermes.relay.runtime.v1"
+  assert.equal(buildTraceProcess([hermes, hermesRepeated]).entries.length, 1)
+
+  const source = span("openinference-model", {
+    "openinference.span.kind": "LLM",
+    "hermes.relay.schema_version": "hermes.relay.runtime.v1",
+    "llm.input_messages.0.message.role": "user",
+    "llm.input_messages.0.message.content": "Question",
+    "llm.output_messages.0.message.role": "assistant",
+    "llm.output_messages.0.message.content": "Final response",
+  })
+  const out = buildTraceProcess([source], {
+    output: "Final response",
+    outputSourceSpanId: source.span_id,
+    outputState: "available",
+  })
+  assert.deepEqual(
+    out.entries
+      .filter((entry) => entry.role === "assistant")
+      .map((entry) => entry.content),
+    ["Final response"]
+  )
+  assert.equal(
+    out.entries.find((entry) => entry.role === "assistant")?.sources.at(-1)
+      ?.attributeKey,
+    "llm.output_messages.0.message.content"
+  )
+})
+
 test("a result-only record gains a uniquely linked actual tool's name and arguments without inventing its request or success", () => {
   for (const explicitName of [undefined, "canonical_read"]) {
     for (const args of [null, "", { path: "actual" }]) {

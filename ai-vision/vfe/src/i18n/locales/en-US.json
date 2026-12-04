@@ -4693,6 +4693,7 @@
       "missing_parent": "Selected an available span with a missing parent",
       "cycle": "Selected an available span from a parent cycle",
       "multiple_explicit": "First of multiple explicit roots",
+      "hermes_turn": "Latest Hermes turn conversation messages",
       "multiple_root": "First of multiple roots",
       "multiple_missing_parent": "First available span with a missing parent",
       "multiple_cycle": "First available span from a parent cycle"

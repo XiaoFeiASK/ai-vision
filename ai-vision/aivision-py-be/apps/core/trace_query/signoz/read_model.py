@@ -25,7 +25,7 @@ SEMANTICS_VERSION = 1
 def projection_context(prices=None):
     if prices is None:
         prices = getattr(settings, "AIVISION_MODEL_PRICES", [])
-    data = {"semantics": "native-trace-summary-v20-attributed-skill-read-tags", "prices": prices}
+    data = {"semantics": "native-trace-summary-v21-hermes-turn-conversation-io", "prices": prices}
     return hashlib.sha256(json.dumps(data, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
 
 
@@ -37,6 +37,7 @@ def valid_preview(value, root_id):
     return (isinstance(value, dict) and value.get("version") == PREVIEW_VERSION
             and value.get("complete") is True and {"input", "output"} <= set(value) and value.get("rootObservationId") == root_id
             and isinstance(root_id, str) and bool(root_id)
+            and ("rootSelectionReason" not in value or value.get("rootSelectionReason") == "hermes_turn")
             and all(value.get(k) is None or isinstance(value.get(k), str) and len(value[k]) <= PREVIEW_CHARS for k in ("input", "output"))
             and all(type(value.get(k)) is bool for k in ("inputTruncated", "outputTruncated")))
 

@@ -4693,6 +4693,7 @@
       "missing_parent": "親が欠落しているため、利用可能なスパンを選択",
       "cycle": "親子関係が循環しているため、利用可能なスパンを選択",
       "multiple_explicit": "複数の明示的なルートから最初のものを選択",
+      "hermes_turn": "最新の Hermes ターンの会話メッセージ",
       "multiple_root": "複数のルートから最初のものを選択",
       "multiple_missing_parent": "親が欠落した複数のスパンから最初のものを選択",
       "multiple_cycle": "親子関係が循環するスパンから最初のものを選択"

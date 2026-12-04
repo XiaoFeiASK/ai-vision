@@ -39,6 +39,20 @@ does not promise that every physical column is publicly queryable.
   Raw attribute/resource fields retain their original values and any/all-observation
   predicate scope. Existing stored resource representations are resolved at read
   time. The public Langfuse v1 facade retains its existing environment projection.
+- Hermes Relay runtime turn scopes (`hermes.relay.schema_version` =
+  `hermes.relay.runtime.v1`) report runtime `cwd`/outcome values rather than
+  conversation IO. When no explicit Langfuse trace IO exists, the latest
+  `hermes.turn` supplies canonical IO from its primary logical-call descendants:
+  the latest user message and the last completed call's last assistant message.
+  Tool-call-only or unavailable replies stay unknown/empty; no previous turn's
+  response is substituted. Auxiliary calls and nested delegated turns do not
+  supply the selected turn's IO. The canonical root identifies the latest turn,
+  with `rootSelectionReason=hermes_turn`; `semantics.ioSources` names the actual
+  OpenInference message-bearing model span. Runtime attributes and all original
+  spans remain unchanged in raw views. Stored Trace IDs are never split or
+  rewritten; Hermes owns per-turn segmentation through its session-segments
+  configuration. The display-only skills-index notice is removed from user
+  input without rewriting its reported message.
 - Canonical IO, usage summaries and environment are trace-level fields. Other
   observation/resource fields project the first non-null value, preferring the canonical root then
   stable observation order. Positive filters match any observation per

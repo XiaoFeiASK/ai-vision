@@ -12,6 +12,10 @@ import {
 } from "./spanMessageProjection.ts"
 import { resolveModelCallRole, type ModelCallRole } from "./spanModelContext.ts"
 import { resolveReportedInputKind } from "../traces/shared/traceUserInput.ts"
+import {
+  isHermesRelayScope,
+  stripHermesSkillsNotice,
+} from "../traces/shared/hermesTurnNotes.ts"
 import { reportedOmittedPaths } from "../../labs/privacy/relayPrivacyPolicy.ts"
 
 export interface TraceProcessSource {
@@ -216,10 +220,15 @@ function stable(value: unknown): string {
   return JSON.stringify(value)
 }
 
-function signature(message: Message): string {
+function signature(message: Message, hermesRelay: boolean): string {
   return stable({
     role: message.role,
-    content: message.content,
+    content:
+      hermesRelay &&
+      message.role === "user" &&
+      typeof message.content === "string"
+        ? stripHermesSkillsNotice(message.content)
+        : message.content,
     resultId: message.resultId,
     calls: message.calls,
     responses: message.responses.map(({ id, content }) => ({ id, content })),
@@ -444,9 +453,18 @@ export function buildTraceProcess(
       ({ message }) => !toolDefinition(message)
     )
     const incoming = conversation.map(({ message }) => message)
-    const signatures = incoming.map(signature)
+    const hermesRelay = isHermesRelayScope(span.attributes ?? {})
+    const hermesBranch = spans.some((span) =>
+      isHermesRelayScope(span.attributes)
+    )
+    const signatures = incoming.map((message) =>
+      signature(message, hermesRelay)
+    )
     const sameEvent = (observed: Observed, index: number) =>
-      observed.signature === signatures[index] &&
+      (observed.signature === signatures[index] ||
+        (hermesBranch &&
+          signature(observed.message, true) ===
+            signature(incoming[index], true))) &&
       (!observed.message.id ||
         !incoming[index].id ||
         observed.message.id === incoming[index].id)
@@ -774,15 +792,24 @@ export function buildTraceProcess(
     ? spanIO(outputSpan.attributes ?? {}, "output")
     : undefined
   const traceOutputKey = "langfuse.trace.output"
+  const hermesOutput =
+    outputSpan && isHermesRelayScope(outputSpan.attributes ?? {})
+      ? projectSpanMessages(outputSpan.attributes ?? {}, "output").find(
+          ({ value }) =>
+            value.role === "assistant" && value.content === options.output
+        )
+      : undefined
   const outputKey =
     originalOutput && stable(originalOutput.value) === stable(options.output)
       ? originalOutput.attributeKey
-      : outputSpan &&
-          Object.hasOwn(outputSpan.attributes ?? {}, traceOutputKey) &&
-          stable(decode(outputSpan.attributes?.[traceOutputKey])) ===
-            stable(options.output)
-        ? traceOutputKey
-        : undefined
+      : hermesOutput
+        ? `llm.output_messages.${hermesOutput.index}.message.content`
+        : outputSpan &&
+            Object.hasOwn(outputSpan.attributes ?? {}, traceOutputKey) &&
+            stable(decode(outputSpan.attributes?.[traceOutputKey])) ===
+              stable(options.output)
+          ? traceOutputKey
+          : undefined
   if (
     outputSpan &&
     !operationPayload(outputSpan) &&
@@ -797,7 +824,40 @@ export function buildTraceProcess(
     const canonicalMessages = canonicalEvidence
       ? canonicalEvidence.map((message) => message.value)
       : sequence(options.output)
-    if (canonicalMessages.length) {
+    if (hermesOutput) {
+      const branchId = branch(outputSpan)
+      const lastAssistant = [...entries]
+        .reverse()
+        .find(
+          (entry) =>
+            entry.kind === "message" &&
+            entry.role === "assistant" &&
+            entry.branchSpanId === branchId &&
+            stable(entry.content) === stable(options.output)
+        )
+      if (lastAssistant) {
+        addSource(lastAssistant, {
+          spanId: outputSpan.span_id,
+          field: "output",
+          messageIndex: hermesOutput.index,
+          attributeKey: hermesOutput.attributeKey,
+          attributeKeys: hermesOutput.attributeKeys,
+        })
+      } else {
+        register({
+          ...base(outputSpan, {
+            spanId: outputSpan.span_id,
+            field: "output",
+            messageIndex: hermesOutput.index,
+            attributeKey: hermesOutput.attributeKey,
+            attributeKeys: hermesOutput.attributeKeys,
+          }),
+          kind: "message",
+          role: "assistant",
+          content: options.output,
+        })
+      }
+    } else if (canonicalMessages.length) {
       consume(
         outputSpan,
         "output",

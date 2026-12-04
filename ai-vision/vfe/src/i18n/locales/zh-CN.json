@@ -4682,6 +4682,7 @@
       "missing_parent": "父节点缺失，选用可用节点",
       "cycle": "父子关系成环，选用可用节点",
       "multiple_explicit": "多个显式根节点，选用首个节点",
+      "hermes_turn": "最新 Hermes 轮次的对话消息",
       "multiple_root": "多个根节点，选用首个节点",
       "multiple_missing_parent": "多个父节点缺失，选用首个可用节点",
       "multiple_cycle": "父子关系成环，选用首个可用节点"

@@ -638,6 +638,7 @@ class SignozTraceProvider:
                 "input", "output", "userId", "environment", "environmentSource", "usage", "reportedUsage", "coverage", "costCoverage",
                 "rootObservationId", "rootSelectionReason", "missingParentIds")}
             result["semantics"]["outputState"] = output_state
+            result["semantics"]["ioSources"] = canonical.get("ioSources")
             result["sessionId"] = canonical["sessionId"]
             from apps.core.trace_query.semantics.usage import observation_cost_coverages
             call_coverages = observation_cost_coverages(canonical["observations"])
@@ -800,6 +801,17 @@ class SignozTraceProvider:
             if trace is None:
                 return None, None
             root = next(span for span in trace["observations"] if span["id"] == trace["rootObservationId"])
+            derived = (trace.get("ioSources") or {}).get(field)
+            if derived:
+                evidence = {"traceId": trace["id"], **derived}
+                if session:
+                    evidence["rule"] = (
+                        "session_first_trace/" if field == "input" else "session_last_trace/"
+                    ) + evidence["rule"]
+                selected = next((
+                    span for span in trace["observations"] if span["id"] == derived["spanId"]
+                ), root)
+                return evidence, selected
             explicit = "langfuse.trace." + field
             rule = ("trace_attribute:" + explicit if explicit in root["attributes"]
                     else "trace_root:" + trace["rootSelectionReason"])

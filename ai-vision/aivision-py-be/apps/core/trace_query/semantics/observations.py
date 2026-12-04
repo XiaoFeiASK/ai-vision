@@ -381,7 +381,7 @@ def project_trace(detail, *, project_id, prices=None):
             trace_metadata.update(observation["traceMetadata"])
     tags = trace_values.get("tags", root["tags"])
     tags = [] if tags is None else list(tags) if isinstance(tags, (list, tuple)) else [str(tags)]
-    return {
+    trace = {
         "id": trace_id,
         "projectId": str(project_id),
         "timestamp": start,
@@ -412,6 +412,10 @@ def project_trace(detail, *, project_id, prices=None):
         "missingParentIds": sorted({item["parentObservationId"] for item in orphaned}),
         "sessionIds": session_ids,
     }
+    from .hermes import turn_io
+
+    turn_io(trace)
+    return trace
 
 
 def project_native_trace(detail, *, project_id, prices=None):

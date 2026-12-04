@@ -125,5 +125,7 @@ def io_preview(trace):
     values = {field: _display_preview(trace[field]) for field in ("input", "output")}
     return {"version": PREVIEW_VERSION, "format": "message-content-v1", "complete": True,
             "rootObservationId": trace["rootObservationId"],
+            **({"rootSelectionReason": trace["rootSelectionReason"]}
+               if trace.get("rootSelectionReason") == "hermes_turn" else {}),
             **{field: value[0] for field, value in values.items()},
             **{field + "Truncated": value[1] for field, value in values.items()}}

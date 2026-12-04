@@ -466,6 +466,65 @@ test("equivalent text-only snapshots across turn, logical call and model share o
   assert.deepEqual(sources, before)
 })
 
+test("Hermes turn preview selects its latest user text and removes only the skills notice", () => {
+  const notice =
+    "[System: The skills available in this conversation changed after its system prompt was built.\n" +
+    "Now available (load with skill_view(name) when relevant, like the skills listed in the system prompt):\n" +
+    "    - writing-plans: Write implementation plans]"
+  const attributes = {
+    "hermes.relay.schema_version": "hermes.relay.runtime.v1",
+    "input.value": JSON.stringify({ cwd: "/private/workspace" }),
+    "output.value": JSON.stringify({ outcome: "success" }),
+  }
+  const sources: TraceInputSource[] = [
+    {
+      id: "turn",
+      name: "hermes.turn",
+      isRoot: true,
+      attributes,
+      input: [
+        { role: "user", content: "Earlier question" },
+        { role: "user", content: `Current question\n\n${notice}` },
+      ],
+    },
+    {
+      id: "previous",
+      name: "provider request",
+      attributes: { "hermes.relay.schema_version": "hermes.relay.runtime.v1" },
+      input: [{ role: "user", content: "Previous turn" }],
+    },
+    {
+      id: "model",
+      name: "provider request",
+      parentId: "turn",
+      attributes: {
+        "hermes.relay.schema_version": "hermes.relay.runtime.v1",
+        "llm.input_messages.0.message.role": "user",
+        "llm.input_messages.0.message.content": `Current question\n\n${notice}`,
+      },
+    },
+  ]
+  const result = collectTraceUserInput(sources)
+  assert.deepEqual(
+    result.flatMap((source) => source.messages.map((message) => message.text)),
+    ["Current question"]
+  )
+  assert.equal(result[0].id, "turn")
+  assert.ok(sources[1].attributes)
+})
+
+test("Hermes skills notice is not stripped without Relay runtime evidence", () => {
+  const content =
+    "Question\n\n[System: The skills available in this conversation changed after its system prompt was built.\n" +
+    "Now available (load with skill_view(name) when relevant, like the skills listed in the system prompt):\n" +
+    "    - user-authored-example: Keep this text]"
+  assert.equal(
+    collectTraceUserInput([source([{ role: "user", content }])])[0].messages[0]
+      .text,
+    content
+  )
+})
+
 test("text snapshot deduplication retains attachments, annotations and different user histories", () => {
   const inputs = [
     [{ role: "user", content: "same" }],

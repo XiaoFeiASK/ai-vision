@@ -634,7 +634,9 @@ export function NativeTraceDetail({
     () =>
       buildTraceProcess(spans, {
         output: traceDetail?.semantics?.output,
-        outputSourceSpanId: rootSpan?.span_id,
+        outputSourceSpanId:
+          traceDetail?.semantics?.ioSources?.output?.spanId ??
+          rootSpan?.span_id,
         outputState: traceDetail?.semantics?.outputState,
       }),
     [spans, traceDetail?.semantics, rootSpan?.span_id]
@@ -662,6 +664,7 @@ export function NativeTraceDetail({
           name: span.name || span.span_id,
           attributes: span.attributes,
           startTime: span.start_time_unix_nano,
+          parentId: span.parent_span_id,
           isRoot: span.span_id === rootSpan?.span_id,
         })),
       ]),
@@ -1928,24 +1931,27 @@ function TracePreview({
     attrs["gen_ai.response.finish_reasons"]
   )
 
-  let inputData = semantics
-    ? semantics.input
-    : contentMode === "raw"
-      ? spanIO(attrs, "input", { preserveValue: true })?.value
-      : (parseJsonString(attrs["gen_ai.input.messages"]) ??
-        parseJsonString(attrs["langfuse.observation.input"]))
-  let outputData = semantics
-    ? semantics.output
-    : spanIO(attrs, "output", { preserveValue: contentMode === "raw" })?.value
+  let inputData =
+    semantics && contentMode !== "raw"
+      ? semantics.input
+      : contentMode === "raw"
+        ? spanIO(attrs, "input", { preserveValue: true })?.value
+        : (parseJsonString(attrs["gen_ai.input.messages"]) ??
+          parseJsonString(attrs["langfuse.observation.input"]))
+  let outputData =
+    semantics && contentMode !== "raw"
+      ? semantics.output
+      : spanIO(attrs, "output", { preserveValue: contentMode === "raw" })?.value
 
   // Trace-level canonical output can come from a different observation. Link
   // the root only when its own recorded output proves the displayed value.
   const recordedOutput = spanIO(attrs, "output")
   let outputSourceSpanId =
-    recordedOutput !== undefined &&
+    semantics?.ioSources?.output?.spanId ??
+    (recordedOutput !== undefined &&
     JSON.stringify(recordedOutput.value) === JSON.stringify(outputData)
       ? rootSpan.span_id
-      : undefined
+      : undefined)
 
   // Without backend semantics, fill missing root IO from leaf spans.
   if (!semantics && contentMode !== "raw") {
