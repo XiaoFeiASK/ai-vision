@@ -4631,6 +4631,8 @@
     "spanLoadFailed": "无法获取调用节点数据，会话可能尚未结束或未开启采集",
     "rootSpanMissing": "未找到根节点",
     "traceLoadFailed": "未能获取轨迹数据",
+    "sessionIOLoading": "正在加载输入和输出…",
+    "sessionIOUnavailable": "输入和输出加载失败，已保留可用的会话详情。",
     "sessionLoadFailed": "未能获取会话数据",
     "loadFailureHelp": "会话可能尚未结束、轨迹采集未开启或配置有误，也可能是网络异常。",
     "emptySession": "该会话尚未采集到轨迹",

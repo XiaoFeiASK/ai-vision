@@ -23,7 +23,13 @@ const coverage: CostCoverage = {
   additive: true,
 }
 const scenarios = [
-  { name: "reported zero", total: "0", coverage, amount: "CNY 0.00" },
+  {
+    name: "reported zero",
+    total: "0",
+    coverage,
+    amount: "CNY 0.00",
+    inlineUsage: true,
+  },
   {
     name: "partial cost",
     total: null,
@@ -36,6 +42,7 @@ const scenarios = [
       unknownReasons: { price_not_configured: 1 },
     },
     amount: "CNY 0.084",
+    inlineUsage: false,
   },
   {
     name: "subscription reference",
@@ -53,8 +60,27 @@ const scenarios = [
       unknownReasons: { subscription_billing: 2 },
     },
     amount: "CNY 0.084",
+    inlineUsage: true,
   },
 ]
+
+function usageItem(scenario: (typeof scenarios)[number]) {
+  return {
+    id: scenario.name,
+    totalTokens: 26,
+    usage: {
+      input: 20,
+      output: 6,
+      total: 26,
+      cacheReadInput: 0,
+      cacheWriteInput: 0,
+      inputIncludesCache: true,
+      cost: { total: scenario.total, currency: "USD", source: null },
+      costCoverage: scenario.coverage,
+    },
+    costCoverage: scenario.coverage,
+  }
+}
 
 for (const language of ["zh-CN", "en-US", "ja-JP"]) {
   test(`${language}: Session list defers zero, partial cost and subscription equivalent to details`, async ({
@@ -137,12 +163,23 @@ for (const language of ["zh-CN", "en-US", "ja-JP"]) {
         },
       })
     )
+    const pendingDetails = new Map(
+      scenarios.map((scenario) => [
+        scenario.name,
+        Promise.withResolvers<void>(),
+      ])
+    )
+    const releasedDetails = new Set<string>()
+    const usageRequests: { sessionId: string; detailReleased: boolean }[] = []
     await page.route(
       "**/api/v1/spaces/space-a/signoz/session/*/detail?*",
-      (route) => {
+      async (route) => {
         const sessionId = decodeURIComponent(
           new URL(route.request().url()).pathname.split("/").at(-2)!
         )
+        const scenario = scenarios.find((item) => item.name === sessionId)!
+        await pendingDetails.get(sessionId)!.promise
+        releasedDetails.add(sessionId)
         return route.fulfill({
           json: {
             code: 0,
@@ -150,6 +187,7 @@ for (const language of ["zh-CN", "en-US", "ja-JP"]) {
               sessionId,
               traceCount: 2,
               traceIds: ["detail-trace"],
+              ...(scenario.inlineUsage && { usage: usageItem(scenario) }),
               timeRange: {
                 from: "2026-10-16T00:00:00Z",
                 to: "2026-10-16T00:00:01Z",
@@ -177,52 +215,46 @@ for (const language of ["zh-CN", "en-US", "ja-JP"]) {
         },
       })
     )
-    await page.route("**/api/v1/spaces/space-a/signoz/traces/io", (route) =>
-      route.fulfill({
-        json: {
-          code: 0,
-          data: {
-            data: [
-              {
-                id: "detail-trace",
-                input: "Question",
-                output: "Answer",
-              },
-            ],
-          },
-        },
-      })
-    )
+    const pendingIO = Promise.withResolvers<void>()
+    let ioAvailable = false
     await page.route(
-      "**/api/v1/spaces/space-a/signoz/sessions/usage",
-      (route) => {
-        const sessionId = route.request().postDataJSON().sessionIds[0]
-        const scenario = scenarios.find((item) => item.name === sessionId)!
+      "**/api/v1/spaces/space-a/signoz/traces/io",
+      async (route) => {
+        await pendingIO.promise
+        if (!ioAvailable)
+          return route.fulfill({
+            json: { code: 3036, message: "Trace IO exceeds response capacity" },
+          })
         return route.fulfill({
           json: {
             code: 0,
             data: {
               data: [
                 {
-                  id: sessionId,
-                  totalTokens: 26,
-                  usage: {
-                    input: 20,
-                    output: 6,
-                    total: 26,
-                    cacheReadInput: 0,
-                    cacheWriteInput: 0,
-                    inputIncludesCache: true,
-                    cost: {
-                      total: scenario.total,
-                      currency: "USD",
-                      source: null,
-                    },
-                    costCoverage: scenario.coverage,
-                  },
-                  costCoverage: scenario.coverage,
+                  id: "detail-trace",
+                  input: "Question",
+                  output: "Answer",
                 },
               ],
+            },
+          },
+        })
+      }
+    )
+    await page.route(
+      "**/api/v1/spaces/space-a/signoz/sessions/usage",
+      (route) => {
+        const sessionId = route.request().postDataJSON().sessionIds[0]
+        usageRequests.push({
+          sessionId,
+          detailReleased: releasedDetails.has(sessionId),
+        })
+        const scenario = scenarios.find((item) => item.name === sessionId)!
+        return route.fulfill({
+          json: {
+            code: 0,
+            data: {
+              data: [usageItem(scenario)],
             },
           },
         })
@@ -239,9 +271,53 @@ for (const language of ["zh-CN", "en-US", "ja-JP"]) {
       await row.click()
       const drawer = page.locator("#native-session-detail-sheet")
       await expect(drawer).toBeVisible()
+      try {
+        await expect(drawer).toContainText(
+          uiText(language, "traceLabels.loadingSession")
+        )
+        expect(
+          usageRequests.filter(({ sessionId }) => sessionId === scenario.name)
+        ).toEqual([])
+      } finally {
+        pendingDetails.get(scenario.name)!.resolve()
+      }
       const summary = drawer.locator("[data-cost-summary]")
       await expect(summary).toBeVisible()
       await expect(summary).toContainText(scenario.amount)
+      if (scenario.name === "reported zero") {
+        // Summary and turns remain usable before a slow IO response arrives.
+        await expect(drawer.getByTestId("native-session-turn")).toContainText(
+          "Cost detail source"
+        )
+        await expect(drawer).toContainText(
+          uiText(language, "traceLabels.sessionIOLoading")
+        )
+        pendingIO.resolve()
+        const unavailable = uiText(language, "traceLabels.sessionIOUnavailable")
+        await expect(drawer).toContainText(unavailable, { timeout: 15000 })
+        await expect(summary).toBeVisible()
+        await expect(drawer.getByTestId("native-session-turn")).toBeVisible()
+        await expect(drawer).not.toContainText(
+          uiText(language, "traceLabels.sessionLoadFailed")
+        )
+        expect(usageRequests).toEqual([])
+        await page.screenshot({
+          path: info.outputPath(`session-io-unavailable-${language}.png`),
+          animations: "disabled",
+        })
+        ioAvailable = true
+        await drawer
+          .getByRole("button", {
+            name: uiText(language, "common.retry"),
+            exact: true,
+          })
+          .click()
+        await expect(drawer).not.toContainText(unavailable)
+        await expect(drawer.getByTestId("native-session-turn")).toContainText(
+          "Answer"
+        )
+        await expect(summary).toBeVisible()
+      }
       const trigger = summary.locator("[data-cost-details-trigger]")
       await trigger.focus()
       await page.keyboard.press("Enter")
@@ -273,6 +349,9 @@ for (const language of ["zh-CN", "en-US", "ja-JP"]) {
       await expect(drawer).not.toBeVisible()
       await expect(row).toBeVisible()
     }
+    expect(usageRequests).toEqual([
+      { sessionId: "partial cost", detailReleased: true },
+    ])
     await page.screenshot({
       path: info.outputPath(`session-cost-${language}.png`),
       animations: "disabled",

@@ -860,72 +860,162 @@ class SignozTraceProvider:
             futures = [pool.submit(copy_context().run, project_in_worker, trace_id) for trace_id in ids]
             return [future.result() for future in futures]
 
-    def _session_traces(self, query, session_ids):
-        if query.get_param("session_semantics") not in (None, "canonical-trace-v1"):
+    def _freeze_session_query(self, query):
+        from ..canonical_sessions import SEMANTICS
+
+        if query.get_param("session_semantics") not in (None, SEMANTICS):
             raise TraceQueryServiceError("Unsupported session_semantics", 3027)
-        params = {key: value for key, value in query.query_params.items()
-                  if key in {"from", "to", "fromTimestamp", "toTimestamp", "agent_product", "agent_uuid"}}
-        frozen = BaseTraceQuery(query.space, query.user, self._freeze_window_params(
-            BaseTraceQuery(query.space, query.user, params)))
+        keys = {"from", "to", "fromTimestamp", "toTimestamp", "agent_product", "agent_uuid", "session_semantics"}
+        scoped = replace(query, query_params={key: value for key, value in query.query_params.items() if key in keys})
+        return replace(scoped, query_params=self._freeze_window_params(scoped))
+
+    def _session_summary(self, query, session_ids):
+        from ..canonical_sessions import SEMANTICS
+        from .query_control import query_mode
+        from .session_read_model import query_exact_session
+
+        if (query.get_param("session_semantics") == SEMANTICS and query.agent_uuid
+                and len(session_ids) == 1 and query_mode() != "raw"):
+            return query_exact_session(self, query, session_ids[0])
+        return None
+
+    @staticmethod
+    def _group_session_traces(window, session_ids, *, canonical):
+        from ..semantics.observations import timestamp_ns
+
+        groups = {identifier: [] for identifier in session_ids}
+        for row, trace in zip(window.rows, window.traces):
+            ids = [row["session_id"]] if canonical else trace["sessionIds"]
+            for identifier in ids:
+                if identifier in groups:
+                    groups[identifier].append(trace)
+        for traces in groups.values():
+            traces.sort(key=lambda trace: (timestamp_ns(trace["timestamp"]), trace["id"]))
+        return groups
+
+    def _session_traces(self, query, session_ids, *, include_io=False):
+        from ..canonical_sessions import SEMANTICS
         from .query_control import query_mode
         from .snapshot_window import query_snapshot_window
+
+        canonical = query.get_param("session_semantics") == SEMANTICS
+        scope = BaseTraceQuery(query.space, query.user, {
+            key: value for key, value in query.query_params.items() if key != "session_semantics"
+        })
+        use_raw_snapshot = True
+        if query_mode() != "raw":
+            snapshot = query_snapshot_window(self, scope, include_metrics=True)
+            if snapshot is None:
+                # The metrics reader already tried the raw snapshot capability.
+                use_raw_snapshot = False
+            else:
+                window, meta = snapshot
+                # Older metrics facts omit child-only and aliased membership.
+                if canonical or all("sessionIds" in trace for trace in window.traces):
+                    groups = self._group_session_traces(window, session_ids, canonical=canonical)
+                    if not include_io:
+                        return groups, meta
+                    hydrated = self._session_io_sources(scope, window, groups, canonical=canonical)
+                    if hydrated is not None:
+                        return hydrated, meta
+        # Without complete membership or a matching source fence, resolve the
+        # request from a fresh, complete window. Physical session_id filters
+        # cannot discover canonical aliases or prove legacy child membership.
+        window, meta = self._window(scope, _snapshot=use_raw_snapshot, _raw=True)
+        return self._group_session_traces(window, session_ids, canonical=canonical), meta
+
+    def _session_io_sources(self, query, window, groups, *, canonical):
         from .selected_sources import read_selected_sources
-        from ..native_query import NativeTraceWindow
-        window = None
-        if query.agent_uuid and query_mode() != 'raw':
-            snapshot = query_snapshot_window(self, frozen, include_metrics=True)
-            if snapshot is not None:
-                compact, meta = snapshot
-                canonical = query.get_param('session_semantics') == 'canonical-trace-v1'
-                # Old metrics facts cannot prove any-observation membership.
-                # In particular a physical session_id may differ from SDK
-                # aliases, or appear only on a child of a complete Trace.
-                if canonical or all('sessionIds' in trace for trace in compact.traces):
-                    wanted = set(session_ids)
-                    selected = [row['trace_id'] for row, trace in zip(compact.rows, compact.traces)
-                                if wanted.intersection([row['session_id']] if canonical else trace['sessionIds'])]
-                    details = read_selected_sources(self, frozen, compact, selected)
-                    if details is not None:
-                        window = NativeTraceWindow(details, project_id=str(query.space.uuid),
-                                                   prices=get_space_model_prices(query.space))
-        if window is None:
-            window, meta = self._window(frozen, _raw=True)
-        groups = {session_id: [] for session_id in dict.fromkeys(session_ids)}
-        for trace in window.traces:
-            ids = [trace["sessionId"]] if query.get_param("session_semantics") == "canonical-trace-v1" else trace["sessionIds"]
-            for session_id in ids:
-                if session_id in groups:
-                    groups[session_id].append(trace)
-        for traces in groups.values():
-            traces.sort(key=lambda trace: (trace["timestamp"], trace["id"]))
-        return groups, meta
+
+        # Session IO only reads the first input and last output. A dirty Trace
+        # already arrived as complete raw spans in this same snapshot.
+        endpoints = {identifier: traces[:1] + traces[-1:] if len(traces) > 1 else traces
+                     for identifier, traces in groups.items()}
+        clean = {row["trace_id"] for row in window.rows if "sourceRevision" in row}
+        selected = list(dict.fromkeys(trace["id"] for traces in endpoints.values()
+                                      for trace in traces if trace["id"] in clean))
+        if not selected:
+            return endpoints
+        details = read_selected_sources(self, query, window, selected)
+        if details is None:
+            return None
+        hydrated = {detail["traceId"]: canonical_trace(detail, project_id=str(query.space.uuid))
+                    for detail in details}
+        for identifier, traces in endpoints.items():
+            endpoints[identifier] = [hydrated.get(trace["id"], trace) for trace in traces]
+            for trace in endpoints[identifier]:
+                ids = [trace["sessionId"]] if canonical else trace["sessionIds"]
+                if identifier not in ids:
+                    raise TraceQueryServiceError("Selected Trace source differs from session membership", 3035)
+        return endpoints
+
+    def _session_usage_item(self, identifier, traces, *, canonical):
+        from ..canonical_sessions import aggregate_trace_usage
+        from ..semantics.usage import aggregate_usage
+
+        if canonical:
+            # The validated session page combines disjoint per-Trace totals.
+            # Do the same on the compatibility path for stable results.
+            usages = [trace.get("usage") or aggregate_usage(trace["observations"]) for trace in traces]
+            usage = aggregate_trace_usage([
+                {"usage": item, "coverage": {"billableCalls": item["observationCount"]}} for item in usages
+            ])
+            return self._canonical_session_usage_item(identifier, usage)
+        return self._usage_item(identifier, aggregate_usage(
+            o for trace in traces for o in trace["observations"]))
+
+    def _canonical_session_usage_item(self, identifier, usage):
+        # Keep the established detail/batch provenance for deduplicated calls.
+        source = "aggregate_unique_calls"
+        return self._usage_item(identifier, {
+            **usage, "source": dict.fromkeys(usage["source"], source),
+            "cost": {**usage["cost"], "source": source},
+        })
 
     def get_session_detail(self, query: SessionDetailQuery) -> dict[str, Any]:
-        from apps.core.trace_query.semantics.observations import timestamp_ns
-        groups, meta = self._session_traces(query, [query.session_id])
-        traces = groups[query.session_id]
-        if not traces:
-            raise TraceQueryServiceError("Session not found", 3019)
-        starts = [timestamp_ns(trace["timestamp"]) for trace in traces]
-        ends = [timestamp_ns(o["endTime"] or o["startTime"]) for trace in traces for o in trace["observations"]]
-        last_start = max(timestamp_ns(o["startTime"]) for trace in traces for o in trace["observations"])
-        start_ms = min(starts) // 1000000
-        end_ms = max((max(ends) + 999999) // 1000000, last_start // 1000000 + 1)
-        # Derived detail bounds must not widen the requested selection window.
-        # A span can finish after `to`; that does not select the next trace.
-        if meta.get("from") is not None:
-            start_ms = max(start_ms, int(meta["from"]))
-        if meta.get("to") is not None:
-            end_ms = min(end_ms, int(meta["to"]))
-        if query.get_param("session_semantics") == "canonical-trace-v1":
-            # Canonical session list counts the complete selected window. Keep
-            # detail/usage/IO requests inside exactly those same boundaries.
-            start_ms = int(meta["from"]) if meta.get("from") is not None else start_ms
-            end_ms = int(meta["to"]) if meta.get("to") is not None else end_ms
-            meta["sessionSemantics"] = "canonical-trace-v1"
-        return {"sessionId": query.session_id, "traceCount": len(traces), "traceIds": [trace["id"] for trace in traces],
-                "timeRange": {"from": str(start_ms), "to": str(end_ms)},
-                "meta": meta}
+        from ..canonical_sessions import SEMANTICS
+        from ..semantics.observations import timestamp_ns
+
+        query = self._freeze_session_query(query)
+        identifier = query.session_id
+        canonical = query.get_param("session_semantics") == SEMANTICS
+        summary = self._session_summary(query, [identifier])
+        if summary is not None:
+            row, meta = summary
+            if row is None:
+                raise TraceQueryServiceError("Session not found", 3019)
+            trace_ids = row["matched_trace_ids"]
+            usage = self._canonical_session_usage_item(identifier, row["usage"])
+        else:
+            groups, meta = self._session_traces(query, [identifier])
+            traces = groups[identifier]
+            if not traces:
+                raise TraceQueryServiceError("Session not found", 3019)
+            trace_ids = [trace["id"] for trace in traces]
+            usage = self._session_usage_item(identifier, traces, canonical=canonical)
+
+        if canonical:
+            # Canonical membership uses the exact selection window from the list.
+            start_ms = query.get_param("from", query.get_param("fromTimestamp"))
+            end_ms = query.get_param("to", query.get_param("toTimestamp"))
+            meta = {**meta, "sessionSemantics": SEMANTICS}
+        else:
+            start_ms = timestamp_ns(traces[0]["timestamp"]) // 1000000
+            end_ns = start_ms * 1000000
+            for trace in traces:
+                end_ns = max(end_ns, timestamp_ns(trace.get("lastEndTime")) or end_ns)
+                for observation in trace["observations"]:
+                    # Include the final span's start even if it has no end.
+                    end_ns = max(end_ns, timestamp_ns(observation["startTime"]) + 1,
+                                 timestamp_ns(observation.get("endTime")) or end_ns)
+            end_ms = (end_ns + 999999) // 1000000
+            # A span may finish after the selection window.
+            if meta.get("from") is not None:
+                start_ms = max(start_ms, int(meta["from"]))
+            if meta.get("to") is not None:
+                end_ms = min(end_ms, int(meta["to"]))
+        return {"sessionId": identifier, "traceCount": len(trace_ids), "traceIds": trace_ids,
+                "timeRange": {"from": str(start_ms), "to": str(end_ms)}, "usage": usage, "meta": meta}
 
     def get_trace_io_batch(self, query: TraceIOBatchQuery) -> dict[str, Any]:
         preview_only = query.get_param("preview_only") == "1"
@@ -955,7 +1045,7 @@ class SignozTraceProvider:
     def get_session_io_batch(self, query: SessionIOBatchQuery) -> dict[str, Any]:
         if not query.session_ids:
             return {"data": []}
-        groups, meta = self._session_traces(query, query.session_ids)
+        groups, meta = self._session_traces(self._freeze_session_query(query), query.session_ids, include_io=True)
         return {"data": [self._io_item(identifier, traces[0] if traces else None,
                                         traces[-1] if traces else None, session=True)
                          for identifier, traces in groups.items()], "meta": meta}
@@ -979,14 +1069,22 @@ class SignozTraceProvider:
         )
 
     def get_session_usage_batch(self, query: SessionUsageBatchQuery) -> dict[str, Any]:
-        from apps.core.trace_query.semantics.usage import aggregate_usage
+        from ..canonical_sessions import SEMANTICS
+
         if not query.session_ids:
             return {"data": []}
-        groups, meta = self._session_traces(query, query.session_ids)
-        # The window already priced these observations with one frozen book.
-        return {"data": [self._usage_item(identifier, aggregate_usage(
-            [o for trace in traces for o in trace["observations"]]))
-            for identifier, traces in groups.items()], "meta": meta}
+        query = self._freeze_session_query(query)
+        session_ids = list(dict.fromkeys(query.session_ids))
+        summary = self._session_summary(query, session_ids)
+        if summary is not None:
+            row, meta = summary
+            item = (self._canonical_session_usage_item(session_ids[0], row["usage"]) if row is not None
+                    else self._session_usage_item(session_ids[0], [], canonical=True))
+            return {"data": [item], "meta": meta}
+        groups, meta = self._session_traces(query, session_ids)
+        canonical = query.get_param("session_semantics") == SEMANTICS
+        return {"data": [self._session_usage_item(identifier, traces, canonical=canonical)
+                         for identifier, traces in groups.items()], "meta": meta}
 
     def get_span_batch(self, query: SpanBatchQuery) -> dict[str, Any]:
         span_ids = list(dict.fromkeys(query.span_ids))

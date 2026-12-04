@@ -193,16 +193,32 @@ function text(tree: unknown): string {
   return text(node.props?.children)
 }
 
-for (const query of ["nativeSessionTraces", "nativeSessionTraceIO"] as const) {
-  test(`session panel displays ${query} failures instead of successful empty data`, () => {
-    const errors = elements(
-      panelTree(query),
-      (node) => node.type === "error-page"
-    )
-    assert.equal(errors.length, 1)
-    assert.match(String(errors[0].props.description), /503.*incomplete session/)
-  })
-}
+test("session panel displays trace-list failures instead of successful empty data", () => {
+  const errors = elements(
+    panelTree("nativeSessionTraces"),
+    (node) => node.type === "error-page"
+  )
+  assert.equal(errors.length, 1)
+  assert.match(String(errors[0].props.description), /503.*incomplete session/)
+})
+
+test("session IO failure preserves available turns and offers a local retry", () => {
+  const tree = panelTree("nativeSessionTraceIO")
+  assert.equal(elements(tree, (node) => node.type === "error-page").length, 0)
+  assert.equal(
+    elements(
+      tree,
+      (node) =>
+        typeof node.type === "function" &&
+        node.type.name === "NativeSessionTurnCard"
+    ).length,
+    1
+  )
+  const status = elements(tree, (node) => node.props.role === "status")
+  assert.equal(status.length, 1)
+  assert.match(text(status), /输入和输出加载失败，已保留可用的会话详情/)
+  assert.match(text(status), /重试/)
+})
 
 test("session card renders tool-call JSON, empty/cancelled states and canonical source", () => {
   const tree = panelTree()

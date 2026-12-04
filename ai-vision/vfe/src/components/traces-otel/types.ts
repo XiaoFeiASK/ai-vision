@@ -7,6 +7,7 @@ import type {
   NativeTraceMetricsResponse,
   NativeTraceMetricsUsage,
   NativeTraceReportedUsage,
+  NativeUsageItem,
 } from "./api"
 
 export interface OTelSpan {
@@ -247,6 +248,7 @@ export interface NativeSessionDetailResponse {
   traceCount: number
   traceIds: string[]
   timeRange?: { from: string; to: string }
+  usage?: NativeUsageItem
 }
 
 // Fields the list page requests from the backend

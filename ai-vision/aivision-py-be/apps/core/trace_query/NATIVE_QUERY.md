@@ -126,6 +126,14 @@ does not promise that every physical column is publicly queryable.
   `knownUsageCalls` equals `billableCalls`,
   `usage.unknownReason = ambiguous_nested_generations` keeps totals unknown.
 
+SigNoz session detail can return an inline `usage` item with the session usage
+batch shape, including unknown values and cost coverage. A canonical detail or
+single-ID usage request can use a validated exact session page. Compact metrics
+can also resolve membership and usage, including legacy per-observation Session
+IDs when the snapshot provides them. Session I/O still resolves the first and
+last traces against the snapshot's source revisions and maintenance generation.
+Raw mode and storage without the required evidence retain bounded recovery.
+
 Trace facets count distinct matching traces, not span rows. Session IO includes the
 selected trace/span provenance and completion state. The versioned JSON export
 retains nanosecond timestamps as strings and records query scope and

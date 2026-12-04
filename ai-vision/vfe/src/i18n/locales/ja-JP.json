@@ -4642,6 +4642,8 @@
     "spanLoadFailed": "スパンデータを取得できません。セッションが実行中、または収集が無効の可能性があります。",
     "rootSpanMissing": "ルートスパンが見つかりません",
     "traceLoadFailed": "トレースデータを取得できません",
+    "sessionIOLoading": "入力と出力を読み込み中…",
+    "sessionIOUnavailable": "入力と出力を読み込めませんでした。取得済みのセッション詳細を表示しています。",
     "sessionLoadFailed": "セッションデータを取得できません",
     "loadFailureHelp": "セッションが実行中、収集が無効または設定不備、ネットワーク障害の可能性があります。",
     "emptySession": "このセッションのトレースはまだ収集されていません",

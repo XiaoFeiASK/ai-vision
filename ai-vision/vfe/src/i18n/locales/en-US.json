@@ -4642,6 +4642,8 @@
     "spanLoadFailed": "Unable to load span data. The session may still be running or collection may be disabled.",
     "rootSpanMissing": "Root span not found",
     "traceLoadFailed": "Unable to load trace data",
+    "sessionIOLoading": "Loading inputs and outputs…",
+    "sessionIOUnavailable": "Inputs and outputs could not be loaded. Available Session details are shown.",
     "sessionLoadFailed": "Unable to load session data",
     "loadFailureHelp": "The session may still be running, collection may be disabled or misconfigured, or the network may be unavailable.",
     "emptySession": "No traces collected for this session",

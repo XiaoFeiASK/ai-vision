@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
+from decimal import Decimal, DecimalException
 import math
 import time
 
@@ -10,15 +11,51 @@ from apps.core.services.model_pricing import get_space_model_prices
 from ..canonical_sessions import (SEMANTICS, aggregate_matches, prepare_params,
                                   session_summary, trace_matches)
 from ..native_query import ENVIRONMENT_SEMANTICS, USER_IDENTITY_SEMANTICS
+from ..semantics.usage import cost_coverage
 from ..types import SessionListQuery, TraceQueryServiceError
 from .read_model import PATH, _validate_summary, projection_context, valid_preview
 
 CONTRACT = "native-session-read-model-v1"
 MAX_TRACES = 5000
+COST_COVERAGE = cost_coverage([])
 
 
 def invalid(message):
     raise TraceQueryServiceError("Invalid Session read model: " + message, 3035)
+
+
+def _validate_amount(value):
+    if value is None:
+        return
+    try:
+        if isinstance(value, str) and Decimal(value).is_finite() and Decimal(value) >= 0:
+            return
+    except DecimalException:
+        pass
+    invalid("invalid canonical cost amount")
+
+
+def _validate_cost_coverage(trace):
+    usage = trace["usage"]
+    coverage = usage.get("costCoverage")
+    calls = trace["coverage"]["billableCalls"]
+    if (not isinstance(coverage, dict) or type(coverage.get("additive")) is not bool
+            or coverage.get("currency") != "USD" or usage["observationCount"] != calls
+            or coverage.get("billableCalls") != calls):
+        invalid("invalid canonical cost coverage")
+    for key, default in COST_COVERAGE.items():
+        if type(default) is int:
+            value = coverage.get(key, 0)
+            if type(value) is not int or not 0 <= value <= calls:
+                invalid("invalid canonical cost coverage count")
+        elif default is None:
+            _validate_amount(coverage.get(key))
+    if coverage.get("knownCostCalls", 0) + coverage.get("unknownCalls", 0) != calls:
+        invalid("inconsistent canonical cost coverage counts")
+    for key in ("unknownReasons", "partialCostSources", "listPriceEquivalentSources", "listPriceEquivalentUnknownReasons"):
+        counts = coverage.get(key, {})
+        if not isinstance(counts, dict) or any(type(value) is not int or not 0 < value <= calls for value in counts.values()):
+            invalid("invalid canonical cost coverage breakdown")
 
 
 def query_read_model(provider, query):
@@ -64,6 +101,35 @@ def query_read_model(provider, query):
         return None, {"state": "fallback", "reason": payload["reason"]}
     result = validate_page(payload, query, params, wire)
     return result, {"state": "ready", "elapsedMs": round((time.perf_counter()-started)*1000, 3)}
+
+
+def query_exact_session(provider, query, session_id):
+    # V1 already accepts the canonical exact session_id predicate. IDs outside
+    # its wire bound are still valid for detail and can use the snapshot path.
+    if not session_id or len(session_id.encode("utf-8")) > 255:
+        return None
+    exact = SessionListQuery(query.space, query.user, {
+        **query.query_params, "session_id": session_id, "page": 1, "limit": 1,
+    })
+    try:
+        page, _ = query_read_model(provider, exact)
+    except TraceQueryServiceError as exc:
+        # A page can carry bounded previews for many turns. The compact
+        # snapshot can still prove membership and usage without those previews.
+        if exc.code == 3036:
+            return None
+        raise
+    if page is None:
+        return None
+    meta = page["meta"]
+    if meta["totalItems"] > 1:
+        invalid("exact Session ID matched multiple groups")
+    row = page["data"][0] if page["data"] else None
+    # Only publish the window/result metadata. The storage proof includes
+    # private authorization subject and projection-context fields.
+    return row, {"complete": True, "from": meta["from"], "to": meta["to"],
+                 "timeBoundary": meta["timeBoundary"], "queryMode": meta["queryMode"],
+                 "queryContract": meta["queryContract"], "totalItems": row["trace_count"] if row else 0}
 
 
 def validate_page(payload, query, params, wire):
@@ -148,16 +214,10 @@ def validate_page(payload, query, params, wire):
                 invalid("inconsistent canonical total")
             if not isinstance(trace["usage"].get("cost"), dict):
                 invalid("invalid canonical cost")
+            _validate_cost_coverage(trace)
             cost = trace["usage"]["cost"]
             for field in ("total", "input", "output"):
-                value = cost.get(field)
-                if value is not None:
-                    try:
-                        from decimal import Decimal
-                        if not isinstance(value, str) or not Decimal(value).is_finite() or Decimal(value) < 0:
-                            raise ValueError()
-                    except (ValueError, ArithmeticError):
-                        invalid("invalid canonical cost amount")
+                _validate_amount(cost.get(field))
         if ordered != sorted(ordered) or matched != [identifier for identifier in ids if identifier in set(matched)]:
             invalid("unordered Traces or matched IDs outside group")
         metadata = {key: value for key, value in params.items() if key != "keyword"}

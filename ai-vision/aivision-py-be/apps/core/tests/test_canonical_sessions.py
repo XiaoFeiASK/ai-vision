@@ -10,6 +10,7 @@ from apps.core.trace_query.signoz.provider import SignozTraceProvider
 from apps.core.trace_query.types import SessionListQuery, SessionDetailQuery, SessionUsageBatchQuery, TraceQueryServiceError
 from apps.core.trace_query.canonical_sessions import CanonicalSessionWindow, prepare_params
 from apps.core.trace_query.native_query import NativeTraceWindow
+from apps.core.trace_query.semantics.usage import aggregate_usage
 from apps.core.trace_query.signoz.read_model import projection_context
 from apps.core.trace_query.signoz.session_read_model import CONTRACT
 
@@ -167,7 +168,9 @@ class CanonicalSessionTests(SimpleTestCase):
         from apps.core.tests.test_native_sessions import span
         second["spans"].append(span("trace-1", "session", "child", second=1, parent="span-1", kind="TOOL"))
         window = NativeTraceWindow([first, second], project_id="space-a")
-        with patch.object(self.provider, "_window", return_value=(window, {"from": self.params["from"], "to": self.params["to"]})):
+        with override_settings(AIVISION_QUERY_MODE="raw"), patch.object(
+            self.provider, "_window", return_value=(window, {"from": self.params["from"], "to": self.params["to"]})
+        ):
             old = self.provider.get_session_detail(SessionDetailQuery(self.space, None, {}, "session"))
             canonical = self.provider.get_session_detail(SessionDetailQuery(self.space, None, self.params, "session"))
             self.assertEqual(old["traceCount"], 2)
@@ -214,6 +217,132 @@ class CanonicalSessionReadModelTests(SimpleTestCase):
         self.assertEqual(result["meta"]["readModel"]["state"], "ready")
         self.assertEqual(self.client.get.call_args.args[0], "/api/v1/ai-vision/traces/read-model/sessions/page")
         self.assertEqual(self.client.get.call_args.kwargs["params"]["agent_product"], "stored-product")
+
+    @override_settings(AIVISION_QUERY_MODE="auto")
+    def test_large_session_detail_and_usage_read_only_the_exact_group(self):
+        for known, unknown in ((True, False), (True, True), (False, True)):
+            with self.subTest(known=known, unknown=unknown):
+                first = {**usage(4000000, 1000000, 5000000), "langfuse.observation.cost_details": {"total": "0.012"}}
+                second = {**usage(2000000, 1000000, 3000000), "langfuse.observation.cost_details": {"total": "0.008"}}
+                raw = [detail("session", 0, attrs=first if known else {}),
+                       detail("session", 1, attrs={} if unknown else second)]
+                raw[0]["spans"][0]["attributes"]["langfuse.trace.input"] = "x" * (2 << 20)
+                window = NativeTraceWindow(raw, project_id="space-a", prices=[], include_previews=True)
+                rows = [{**row, "attributes.gen_ai.input.messages": None, "_traceTags": trace["tags"],
+                         "_sceneValues": [], "sourceRevision": 1}
+                        for row, trace in zip(window.rows, window.traces)]
+                self.payload["data"][0]["traces"] = rows
+                self.payload["meta"].update(limit=1, windowTotalItems=37)
+                query = SessionDetailQuery(self.space, None, {**self.params, "page": 2, "limit": 2}, "session")
+                batch = SessionUsageBatchQuery(self.space, None, self.params, ["session", "session"])
+                with patch.object(self.provider, "_window", side_effect=AssertionError("whole-window read")), patch(
+                    "apps.core.trace_query.signoz.selected_sources.read_selected_sources",
+                    side_effect=AssertionError("raw source read"),
+                ):
+                    result = self.provider.get_session_detail(query)
+                    item, = self.provider.get_session_usage_batch(batch)["data"]
+                oracle = self.provider._usage_item("session", aggregate_usage(
+                    observation for trace in window.traces for observation in trace["observations"]
+                ))
+                self.assertEqual(result["traceIds"], ["trace-0", "trace-1"])
+                self.assertEqual(result["timeRange"], {"from": str(self.params["from"]), "to": str(self.params["to"])})
+                self.assertEqual(result["usage"], item)
+                self.assertEqual(item, oracle)
+                self.assertEqual(item["totalTokens"], None if unknown else 8000000)
+                self.assertEqual(item["usage"]["cost"]["total"], None if unknown else "0.02")
+                self.assertEqual(item["costCoverage"]["knownCostCalls"], 2 - unknown - (not known))
+                self.assertEqual(item["costCoverage"]["knownSubtotal"], "0.02" if not unknown else "0.012" if known else None)
+                path, wire = self.client.get.call_args.args[0], self.client.get.call_args.kwargs["params"]
+                self.assertTrue(path.endswith("/sessions/page"))
+                self.assertEqual((wire["session_id"], wire["page"], wire["limit"]), ("session", 1, 1))
+                self.assertNotIn("session_keyword", wire)
+                self.assertNotIn("projection_context", result["meta"])
+
+    @override_settings(AIVISION_QUERY_MODE="auto")
+    def test_detail_and_batch_reject_overlapping_known_and_unknown_cost_calls(self):
+        self.payload["meta"]["limit"] = 1
+        coverage = self.payload["data"][0]["traces"][0]["usage"]["costCoverage"]
+        self.assertEqual(coverage["unknownCalls"], 1)
+        coverage.update(knownCostCalls=1, knownSubtotal="12.34")
+        operations = (
+            lambda: self.provider.get_session_detail(SessionDetailQuery(self.space, None, self.params, "session")),
+            lambda: self.provider.get_session_usage_batch(SessionUsageBatchQuery(self.space, None, self.params, ["session"])),
+        )
+        for operation in operations:
+            with self.subTest(operation=operation), self.assertRaises(TraceQueryServiceError) as error:
+                operation()
+            self.assertEqual(error.exception.code, 3035)
+
+    @override_settings(AIVISION_QUERY_MODE="auto")
+    def test_unknown_cost_calls_can_retain_a_legitimate_partial_subtotal(self):
+        self.payload["meta"]["limit"] = 1
+        coverage = self.payload["data"][0]["traces"][0]["usage"]["costCoverage"]
+        coverage.update(knownSubtotal="12.34", partialCostSources={"manual": 1})
+        result = self.provider.get_session_detail(SessionDetailQuery(self.space, None, self.params, "session"))
+        item, = self.provider.get_session_usage_batch(SessionUsageBatchQuery(self.space, None, self.params, ["session"]))["data"]
+        self.assertEqual(result["usage"], item)
+        self.assertEqual(item["costCoverage"]["knownCostCalls"], 0)
+        self.assertEqual(item["costCoverage"]["unknownCalls"], 2)
+        self.assertEqual(item["costCoverage"]["knownSubtotal"], "12.34")
+        self.assertIsNone(item["usage"]["cost"]["total"])
+
+    @override_settings(AIVISION_QUERY_MODE="auto")
+    def test_exact_lookup_rejects_substrings_extra_pages_and_incomplete_scope(self):
+        mutations = {
+            "substring": lambda p: [row.update(session_id="session-suffix") for row in [p["data"][0], *p["data"][0]["traces"]]],
+            "extra page": lambda p: p["meta"].update(totalItems=2, totalPages=2, windowTotalItems=2),
+            "wrong page": lambda p: p["meta"].update(page=2),
+            "wrong user": lambda p: p["meta"].update(user="some-other-user"),
+            "wrong product": lambda p: p["meta"].update(agent_product="some-other-product"),
+            "wrong agent": lambda p: p["meta"].update(agent_uuid="some-other-agent"),
+            "wrong space": lambda p: p["meta"].update(space_id="some-other-space"),
+            "out of range": lambda p: p["data"][0]["traces"][0].update(start_time_unix_nano=str(self.params["to"] * 1000000)),
+            "incomplete usage": lambda p: p["data"][0]["traces"][0]["usage"].update(costCoverage=[]),
+        }
+        query = SessionDetailQuery(self.space, None, self.params, "session")
+        with patch.object(self.provider, "_window") as scan:
+            for name, mutate in mutations.items():
+                with self.subTest(name=name):
+                    payload = deepcopy(self.payload)
+                    payload["meta"]["limit"] = 1
+                    mutate(payload)
+                    self.client.get.return_value = payload
+                    with self.assertRaises(TraceQueryServiceError) as error:
+                        self.provider.get_session_detail(query)
+                    self.assertEqual(error.exception.code, 3035)
+            self.client.get.side_effect = TraceQueryServiceError("forbidden", 3013)
+            with self.assertRaises(TraceQueryServiceError) as error:
+                self.provider.get_session_detail(query)
+            self.assertEqual(error.exception.code, 3013)
+        scan.assert_not_called()
+
+    @override_settings(AIVISION_QUERY_MODE="auto")
+    def test_complete_empty_exact_lookup_preserves_detail_and_batch_behavior(self):
+        self.payload.update(data=[], facets={"env": [], "username": [], "tags": []})
+        self.payload["meta"].update(limit=1, totalItems=0, totalPages=0)
+        with patch.object(self.provider, "_window") as scan:
+            with self.assertRaisesRegex(TraceQueryServiceError, "Session not found") as error:
+                self.provider.get_session_detail(SessionDetailQuery(self.space, None, self.params, "missing"))
+            self.assertEqual(error.exception.code, 3019)
+            item, = self.provider.get_session_usage_batch(
+                SessionUsageBatchQuery(self.space, None, self.params, ["missing"])
+            )["data"]
+        scan.assert_not_called()
+        self.assertEqual(item["id"], "missing")
+        self.assertIsNone(item["totalTokens"])
+        self.assertEqual(item["usage"]["unknownReason"], "usage_missing")
+
+    @override_settings(AIVISION_QUERY_MODE="auto")
+    def test_exact_lookup_uses_authorized_physical_subject_and_keeps_it_private(self):
+        self.space.type = 1
+        self.payload["meta"].update(limit=1, user="bound-subject")
+        query = SessionDetailQuery(self.space, None, {**self.params, "username": "other"}, "session")
+        with patch("apps.core.trace_query.signoz.provider.require_default_subject", return_value="bound-subject"):
+            result = self.provider.get_session_detail(query)
+        wire = self.client.get.call_args.kwargs["params"]
+        self.assertEqual(wire["user"], "bound-subject")
+        self.assertNotIn("username", wire)
+        self.assertNotIn("user", result["meta"])
 
     @override_settings(AIVISION_QUERY_MODE="raw")
     def test_mode_legacy_never_calls_new_endpoint(self):

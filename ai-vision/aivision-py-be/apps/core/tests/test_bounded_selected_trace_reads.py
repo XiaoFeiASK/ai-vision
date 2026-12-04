@@ -1,4 +1,4 @@
-"""Session detail/public pages hydrate selected complete Traces, not all content."""
+"""Session metrics and revision-bound reads use the minimum source data."""
 from copy import deepcopy
 import json
 from types import SimpleNamespace
@@ -10,7 +10,7 @@ from apps.core.trace_query.langfuse.native import NativeLangfuseService, project
 from apps.core.trace_query.metrics_projection import project_metrics, ROW_FIELDS
 from apps.core.trace_query.native_query import NativeTraceWindow
 from apps.core.trace_query.signoz.provider import SignozTraceProvider
-from apps.core.trace_query.types import SessionDetailQuery, SessionUsageBatchQuery, TraceQueryServiceError
+from apps.core.trace_query.types import SessionDetailQuery, SessionIOBatchQuery, SessionUsageBatchQuery, TraceQueryServiceError
 
 
 @override_settings(AIVISION_QUERY_MODE='auto', AIVISION_NATIVE_TRACE_HISTORY_START='1970-01-01T00:00:01Z',
@@ -43,6 +43,9 @@ class BoundedSelectedTraceTests(SimpleTestCase):
 
     def get(self, path, *, params):
         self.calls.append((path, deepcopy(params)))
+        if path.endswith('/sessions/page'):
+            code = {'page_capacity': 3036, 'page_busy': 3037}.get(self.mode, 3019)
+            raise TraceQueryServiceError('session page unavailable', code)
         if path.endswith('/metrics-window'):
             window = NativeTraceWindow(deepcopy(self.details), project_id='space', prices=[], include_previews=True)
             rows = []
@@ -53,10 +56,15 @@ class BoundedSelectedTraceTests(SimpleTestCase):
                 rows.append({key: value for key, value in {
                     **row, '_traceTags': trace['tags'], '_sceneValues': [], '_metrics': facts,
                     'sourceRevision': 1}.items() if key in ROW_FIELDS or key == 'sourceRevision'})
+            raw = []
+            if self.mode == 'dirty':
+                rows.pop(0)
+                raw.append(deepcopy(self.details[0]))
             return {'supported': True, 'complete': True, 'contract': 'native-trace-metrics-window-v1',
-                    'rows': rows, 'raw': [], 'meta': {**params, 'raw': False, 'representation': 'metrics-v1',
+                    'rows': rows, 'raw': raw, 'meta': {**params, 'raw': False, 'representation': 'metrics-v1',
                     'maintenance_generation': 1, 'omittedAgentTraceCount': 0, 'traceCount': 4,
-                    'projectedTraceCount': 4, 'rawTraceCount': 0, 'spanCount': 8, 'rawSpanCount': 0}}
+                    'projectedTraceCount': len(rows), 'rawTraceCount': len(raw), 'spanCount': 8,
+                    'rawSpanCount': 2 * len(raw)}}
         if path.endswith('/batch-snapshot'):
             ids = json.loads(params['trace_ids'])
             sources = {detail['traceId']: detail for detail in self.details}
@@ -80,7 +88,14 @@ class BoundedSelectedTraceTests(SimpleTestCase):
         result = self.provider.get_session_detail(SessionDetailQuery(self.space, None, self.params, 'wanted'))
         self.assertEqual(result['traceIds'], ['trace-0', 'trace-1'])
         self.assertEqual(result['traceCount'], 2)
-        self.assertEqual(self.source_ids(), ['trace-0', 'trace-1'])
+        self.assertEqual(result['timeRange'], {'from': '1000', 'to': '1002'})
+        usage = self.provider.get_session_usage_batch(
+            SessionUsageBatchQuery(self.space, None, self.params, ['other', 'wanted', 'missing', 'wanted'])
+        )
+        self.assertEqual([item['id'] for item in usage['data']], ['other', 'wanted', 'missing'])
+        self.assertEqual([item['totalTokens'] for item in usage['data']], [54, 36, None])
+        self.assertEqual(result['usage'], usage['data'][1])
+        self.assertTrue(all(path.endswith('/metrics-window') for path, _ in self.calls))
 
     def test_canonical_session_usage_and_window_exclude_child_only_membership(self):
         params = {**self.params, 'session_semantics': 'canonical-trace-v1'}
@@ -89,6 +104,45 @@ class BoundedSelectedTraceTests(SimpleTestCase):
         self.assertEqual(result['timeRange'], {'from': '1000', 'to': '5000'})
         usage = self.provider.get_session_usage_batch(SessionUsageBatchQuery(self.space, None, params, ['wanted']))
         self.assertEqual(usage['data'][0]['totalTokens'], 18)
+        self.assertEqual(result['usage'], usage['data'][0])
+        self.assertEqual(self.source_ids(), [])
+
+    @override_settings(AIVISION_QUERY_MODE='raw')
+    def test_raw_mode_bypasses_session_page_and_compact_snapshot(self):
+        params = {**self.params, 'session_semantics': 'canonical-trace-v1'}
+        with self.assertRaises(TraceQueryServiceError) as error:
+            self.provider.get_session_detail(SessionDetailQuery(self.space, None, params, 'wanted'))
+        self.assertEqual(error.exception.code, 3036)
+        self.assertEqual([path.rsplit('/', 1)[-1] for path, _ in self.calls], ['window'])
+        self.assertEqual(self.calls[0][1]['raw'], 'true')
+
+    def test_page_capacity_uses_compact_but_busy_error_keeps_backpressure(self):
+        params = {**self.params, 'session_semantics': 'canonical-trace-v1'}
+        query = SessionDetailQuery(self.space, None, params, 'wanted')
+        self.mode = 'page_capacity'
+        self.assertEqual(self.provider.get_session_detail(query)['traceIds'], ['trace-0'])
+        self.assertEqual([path.rsplit('/', 1)[-1] for path, _ in self.calls], ['page', 'metrics-window'])
+        self.calls.clear()
+        self.mode = 'page_busy'
+        with self.assertRaises(TraceQueryServiceError) as error:
+            self.provider.get_session_detail(query)
+        self.assertEqual(error.exception.code, 3037)
+        self.assertEqual([path.rsplit('/', 1)[-1] for path, _ in self.calls], ['page'])
+
+    def test_io_hydrates_only_first_and_last_trace(self):
+        for detail in self.details:
+            detail['spans'][0]['attributes']['langfuse.session.id'] = 'wanted'
+        result = self.provider.get_session_io_batch(SessionIOBatchQuery(self.space, None, self.params, ['wanted']))
+        self.assertEqual(result['data'][0]['inputSource']['traceId'], 'trace-0')
+        self.assertEqual(result['data'][0]['outputSource']['traceId'], 'trace-3')
+        self.assertEqual(self.source_ids(), ['trace-0', 'trace-3'])
+
+    def test_session_io_reuses_dirty_endpoint_from_same_snapshot(self):
+        self.mode = 'dirty'
+        result = self.provider.get_session_io_batch(SessionIOBatchQuery(self.space, None, self.params, ['wanted']))
+        self.assertEqual(result['data'][0]['inputSource']['traceId'], 'trace-0')
+        self.assertEqual(result['data'][0]['outputSource']['traceId'], 'trace-1')
+        self.assertEqual(self.source_ids(), ['trace-1'])
 
     def test_session_timestamp_aliases_keep_same_frozen_selection(self):
         params = {'fromTimestamp': '1970-01-01T00:00:01Z', 'toTimestamp': '1970-01-01T00:00:05Z',
@@ -106,16 +160,18 @@ class BoundedSelectedTraceTests(SimpleTestCase):
     def test_old_facts_and_changed_source_keep_bounded_fallback(self):
         for mode in ('old_facts', 'revision', 'generation'):
             self.mode = mode
-            with self.subTest(mode=mode), self.assertRaises(TraceQueryServiceError) as error:
-                self.provider.get_session_detail(SessionDetailQuery(self.space, None, self.params, 'wanted'))
-            self.assertEqual(error.exception.code, 3036)
+            with self.subTest(mode=mode):
+                with self.assertRaises(TraceQueryServiceError) as error:
+                    self.provider.get_session_io_batch(SessionIOBatchQuery(self.space, None, self.params, ['wanted']))
+                self.assertEqual(error.exception.code, 3036)
 
     def test_malformed_or_foreign_source_never_returns_selected_data(self):
         for mode in ('foreign', 'missing_span'):
             self.mode = mode
-            with self.subTest(mode=mode), self.assertRaises(TraceQueryServiceError) as error:
-                self.provider.get_session_detail(SessionDetailQuery(self.space, None, self.params, 'wanted'))
-            self.assertEqual(error.exception.code, 3019 if mode == 'foreign' else 3035)
+            with self.subTest(mode=mode):
+                with self.assertRaises(TraceQueryServiceError) as error:
+                    self.provider.get_session_io_batch(SessionIOBatchQuery(self.space, None, self.params, ['wanted']))
+                self.assertEqual(error.exception.code, 3019 if mode == 'foreign' else 3035)
 
     def test_public_pages_match_full_oracle_and_hydrate_only_selected_traces(self):
         service = NativeLangfuseService(space=self.space, agent=self.agent, provider=self.provider, prices=[])

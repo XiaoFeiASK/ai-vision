@@ -157,7 +157,8 @@ def restore_metrics(row):
     if (observed_coverage != row['usage'].get('costCoverage')
             or 'costCoverage' in row and observed_coverage != row['costCoverage']):
         raise ValueError('metrics cost coverage differs from canonical summary')
-    result = {'id': row['trace_id'], 'rootObservationId': row['rootObservationId'],
+    result = {'id': row['trace_id'], 'timestamp': row['start_time_unix_nano'],
+              'lastEndTime': row['end_time_unix_nano'], 'rootObservationId': row['rootObservationId'],
               'tags': row['_traceTags'], 'latency': latency, 'observations': observations}
     if 'sessionIds' in value:
         sessions = value['sessionIds']
