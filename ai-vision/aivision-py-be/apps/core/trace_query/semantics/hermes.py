@@ -76,7 +76,12 @@ def _content_text(content: Any) -> str | None:
     for part in content:
         if isinstance(part, str):
             parts.append(part)
-        elif isinstance(part, dict) and part.get("type") in {None, "text", "input_text", "output_text"}:
+        elif isinstance(part, dict):
+            part_type = part.get("type")
+            if part_type is not None and not isinstance(part_type, str):
+                continue
+            if part_type not in {None, "text", "input_text", "output_text"}:
+                continue
             if isinstance(part.get("text"), str):
                 parts.append(part["text"])
             elif isinstance(part.get("content"), str):

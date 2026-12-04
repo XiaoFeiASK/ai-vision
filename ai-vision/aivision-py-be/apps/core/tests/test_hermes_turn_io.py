@@ -155,6 +155,27 @@ class HermesTurnIOTests(SimpleTestCase):
                 self.assertEqual(trace["input"], "Second question")
                 self.assertEqual(trace["output"], "Second final answer")
 
+    def test_malformed_content_part_type_does_not_hide_valid_text(self):
+        for malformed_type in ([], {}):
+            with self.subTest(malformed_type=malformed_type):
+                current = detail()
+                model_span = next(
+                    item for item in current["spans"] if item["span_id"] == "model-3"
+                )
+                model_span["attributes"]["llm.input_messages.0.message.content"] = [
+                    {"type": malformed_type, "text": "ignored input"},
+                    {"type": "text", "text": "Second question"},
+                ]
+                model_span["attributes"]["llm.output_messages.0.message.content"] = [
+                    {"type": malformed_type, "text": "ignored output"},
+                    {"type": "output_text", "text": "Second final answer"},
+                ]
+
+                trace = project_native_trace(current, project_id="space")
+
+                self.assertEqual(trace["input"], "Second question")
+                self.assertEqual(trace["output"], "Second final answer")
+
     def test_auxiliary_calls_do_not_supply_conversation_io(self):
         current = detail()
         current["spans"][-1]["attributes"]["openinference.metadata.call_role"] = "auxiliary:compression"
