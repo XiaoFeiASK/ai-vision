@@ -10,6 +10,8 @@ import {
 } from "@xyflow/react"
 import "@xyflow/react/dist/style.css"
 
+import { useMeasuredNodeSizes } from "@/components/traces/shared/useMeasuredNodeSizes"
+
 import "./graph-dark.css"
 
 import type { LangfuseObservation } from "@/agents/types/langfuse"
@@ -29,6 +31,7 @@ export function AgentGraphView({
   onSelect: (id: string) => void
 }) {
   const { t } = useTranslation()
+  const { sizes, onNodesChange } = useMeasuredNodeSizes()
   const { nodes: graphNodes, edges: graphEdges } = useMemo(
     () => observationsToGraph(observations),
     [observations]
@@ -40,9 +43,10 @@ export function AgentGraphView({
     () =>
       nodes.map((node) => ({
         ...node,
+        ...sizes[node.id],
         selected: node.id === selectedObsId,
       })),
-    [nodes, selectedObsId]
+    [nodes, sizes, selectedObsId]
   )
 
   const handleNodeClick: NodeMouseHandler = useCallback(
@@ -64,6 +68,7 @@ export function AgentGraphView({
         nodes={nodesWithSelection}
         edges={edges}
         nodeTypes={nodeTypes}
+        onNodesChange={onNodesChange}
         onNodeClick={handleNodeClick}
         fitView
         fitViewOptions={{ padding: 0.2 }}

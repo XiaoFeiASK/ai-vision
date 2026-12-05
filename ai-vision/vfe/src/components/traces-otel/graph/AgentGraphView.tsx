@@ -11,6 +11,8 @@ import {
 } from "@xyflow/react"
 import "@xyflow/react/dist/style.css"
 
+import { useMeasuredNodeSizes } from "@/components/traces/shared/useMeasuredNodeSizes"
+
 import "./graph-dark.css"
 
 import type { OTelSpan } from "../types"
@@ -37,6 +39,7 @@ export function SpanGraphView({
 }) {
   const { t } = useTranslation()
   const [flow, setFlow] = useState<ReactFlowInstance | null>(null)
+  const { sizes, onNodesChange } = useMeasuredNodeSizes()
   useEffect(() => {
     if (flow && activeSearchSpanId) {
       void flow.fitView({
@@ -77,6 +80,7 @@ export function SpanGraphView({
     () =>
       nodes.map((node) => ({
         ...node,
+        ...sizes[node.id],
         selected: node.id === selectedSpanId,
         data: {
           ...node.data,
@@ -85,7 +89,7 @@ export function SpanGraphView({
           searchActive: node.id === activeSearchSpanId,
         },
       })),
-    [nodes, selectedSpanId, matchingSpanIds, activeSearchSpanId]
+    [nodes, sizes, selectedSpanId, matchingSpanIds, activeSearchSpanId]
   )
 
   const handleNodeClick: NodeMouseHandler = useCallback(
@@ -107,6 +111,7 @@ export function SpanGraphView({
         nodes={nodesWithSelection}
         edges={edges}
         nodeTypes={nodeTypes}
+        onNodesChange={onNodesChange}
         onNodeClick={handleNodeClick}
         onInit={setFlow}
         fitView

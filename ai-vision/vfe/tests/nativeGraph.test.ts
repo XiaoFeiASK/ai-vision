@@ -441,3 +441,30 @@ test("custom LLM names display the canonical badge and model color; standard nam
     standard.window.close()
   }
 })
+
+test("MiniMap node sizes survive graph node re-creation", () => {
+  const { mergeMeasuredNodeSizes } = load<
+    typeof import("../src/components/traces/shared/useMeasuredNodeSizes.ts")
+  >("components/traces/shared/useMeasuredNodeSizes.ts", modules)
+
+  const measured = mergeMeasuredNodeSizes({}, [
+    { id: "root", type: "dimensions", dimensions: { width: 220, height: 62 } },
+    { id: "child", type: "dimensions", dimensions: { width: 220, height: 80 } },
+    { id: "root", type: "select", selected: true },
+  ])
+  assert.deepEqual(measured, {
+    root: { width: 220, height: 62 },
+    child: { width: 220, height: 80 },
+  })
+
+  const unchanged = mergeMeasuredNodeSizes(measured, [
+    { id: "root", type: "dimensions", dimensions: { width: 220, height: 62 } },
+  ])
+  assert.equal(unchanged, measured, "identical measurements must not re-render")
+
+  const resized = mergeMeasuredNodeSizes(measured, [
+    { id: "root", type: "dimensions", dimensions: { width: 220, height: 80 } },
+  ])
+  assert.deepEqual(resized.root, { width: 220, height: 80 })
+  assert.equal(resized.child, measured.child)
+})
