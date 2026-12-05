@@ -1,5 +1,5 @@
 import { useTranslation } from "react-i18next"
-import { useMemo, useCallback } from "react"
+import { useMemo, useCallback, useState, type MouseEvent } from "react"
 import {
   ReactFlow,
   Controls,
@@ -7,6 +7,8 @@ import {
   Background,
   BackgroundVariant,
   type NodeMouseHandler,
+  type ReactFlowInstance,
+  type XYPosition,
 } from "@xyflow/react"
 import "@xyflow/react/dist/style.css"
 
@@ -31,6 +33,7 @@ export function AgentGraphView({
   onSelect: (id: string) => void
 }) {
   const { t } = useTranslation()
+  const [flow, setFlow] = useState<ReactFlowInstance | null>(null)
   const { sizes, onNodesChange } = useMeasuredNodeSizes()
   const { nodes: graphNodes, edges: graphEdges } = useMemo(
     () => observationsToGraph(observations),
@@ -41,17 +44,31 @@ export function AgentGraphView({
 
   const nodesWithSelection = useMemo(
     () =>
-      nodes.map((node) => ({
-        ...node,
-        ...sizes[node.id],
-        selected: node.id === selectedObsId,
-      })),
+      nodes.map((node) => {
+        const measured = sizes[node.id]
+        return {
+          ...node,
+          ...(measured ? { measured } : null),
+          selected: node.id === selectedObsId,
+        }
+      }),
     [nodes, sizes, selectedObsId]
   )
 
   const handleNodeClick: NodeMouseHandler = useCallback(
     (_, node) => onSelect(node.id),
     [onSelect]
+  )
+
+  const handleMiniMapClick = useCallback(
+    (_: MouseEvent, position: XYPosition) => {
+      if (!flow) return
+      void flow.setCenter(position.x, position.y, {
+        zoom: flow.getZoom(),
+        duration: 300,
+      })
+    },
+    [flow]
   )
 
   if (nodes.length === 0) {
@@ -70,6 +87,7 @@ export function AgentGraphView({
         nodeTypes={nodeTypes}
         onNodesChange={onNodesChange}
         onNodeClick={handleNodeClick}
+        onInit={setFlow}
         fitView
         fitViewOptions={{ padding: 0.2 }}
         minZoom={0.2}
@@ -79,7 +97,11 @@ export function AgentGraphView({
         proOptions={{ hideAttribution: true }}
       >
         <Controls showInteractive={false} />
-        <MiniMap nodeStrokeWidth={3} style={{ height: 80, width: 120 }} />
+        <MiniMap
+          nodeStrokeWidth={3}
+          style={{ height: 80, width: 120 }}
+          onClick={handleMiniMapClick}
+        />
         <Background variant={BackgroundVariant.Dots} gap={16} size={1} />
       </ReactFlow>
     </div>
