@@ -6,6 +6,7 @@ import {
   createContext,
   createElement,
   useContext,
+  useState,
   type ComponentType,
   type MouseEvent,
   type ReactNode,
@@ -112,11 +113,13 @@ async function renderSection({
   regenerate,
   spaceKeys = [],
   deleteSpaceKey = async () => ({ code: 0 }),
+  offline = false,
 }: {
   canRevealKey?: boolean
   regenerate: () => Promise<RegenerateResponse>
   spaceKeys?: SpaceKey[]
   deleteSpaceKey?: (id: number) => Promise<{ code: number }>
+  offline?: boolean
 }) {
   const dom = new JSDOM("<div id='root'></div>", {
     url: "https://vision.example/settings",
@@ -241,15 +244,20 @@ async function renderSection({
         mutationFn: (variables: unknown) => Promise<unknown>
         onSuccess?: (data: unknown) => void
         onError?: (error: unknown) => void
-      }) => ({
-        mutate: (variables: unknown) => {
-          void Promise.resolve(options.mutationFn(variables)).then(
-            options.onSuccess,
-            options.onError
-          )
-        },
-        isPending: false,
-      }),
+        networkMode?: string
+      }) => {
+        const [isPending, setIsPending] = useState(false)
+        return {
+          mutate: (variables: unknown) => {
+            setIsPending(true)
+            if (offline && options.networkMode !== "always") return
+            void Promise.resolve(options.mutationFn(variables))
+              .then(options.onSuccess, options.onError)
+              .finally(() => setIsPending(false))
+          },
+          isPending,
+        }
+      },
     },
     sonner: {
       toast: {
@@ -440,6 +448,38 @@ test("Space Key deletion failure stays in the confirmation dialog", async () => 
     assert.deepEqual(page.errors, ["spaceSettings.keys.deleteFailed"])
     assert.deepEqual(page.invalidations, [])
     assert.ok(page.document.querySelector('[role="alertdialog"]'))
+  } finally {
+    await page.close()
+  }
+})
+
+test("offline Space Key deletion reports a retryable error and keeps controls usable", async () => {
+  const page = await renderSection({
+    spaceKeys: [spaceKey],
+    offline: true,
+    deleteSpaceKey: async () => {
+      throw new TypeError("Failed to fetch")
+    },
+  })
+  try {
+    const deleteButton = page.document.querySelector("button.text-destructive")
+    assert.ok(deleteButton)
+    await page.click(deleteButton as HTMLButtonElement)
+
+    const dialog = page.document.querySelector('[role="alertdialog"]')
+    assert.ok(dialog)
+    const [confirm] = buttonsByText(dialog, "spaceSettings.keys.confirmDelete")
+    assert.ok(confirm)
+    await page.click(confirm)
+
+    assert.deepEqual(page.errors, ["spaceSettings.keys.deleteFailed"])
+    assert.equal(confirm.disabled, false)
+
+    const [cancel] = buttonsByText(dialog, "common.cancel")
+    assert.ok(cancel)
+    assert.equal(cancel.disabled, false)
+    await page.click(cancel)
+    assert.equal(page.document.querySelector('[role="alertdialog"]'), null)
   } finally {
     await page.close()
   }

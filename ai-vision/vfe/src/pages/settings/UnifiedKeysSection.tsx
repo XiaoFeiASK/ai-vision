@@ -208,6 +208,7 @@ export default function UnifiedKeysSection({
   const deleteMutation = useMutation({
     mutationFn: (id: number) =>
       api.delete<{ code: number }>(`/spaces/${spaceId}/space-keys/${id}`),
+    networkMode: "always",
     onSuccess: (res) => {
       if (res.code === 0) {
         toast.success(t("spaceSettings.keys.deleted"))
