@@ -2,7 +2,15 @@ import { writeClipboardText } from "@/lib/clipboard"
 import { useState } from "react"
 import { useTranslation } from "react-i18next"
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query"
-import { Check, Copy, Eye, KeyRound, Plus, Trash2 } from "lucide-react"
+import {
+  Check,
+  Copy,
+  Eye,
+  KeyRound,
+  Plus,
+  RefreshCw,
+  Trash2,
+} from "lucide-react"
 import { toast } from "sonner"
 
 import { api } from "@/lib/api"
@@ -86,6 +94,10 @@ export default function UnifiedKeysSection({
   const [createdKey, setCreatedKey] = useState<string | null>(null)
   const [copiedKey, setCopiedKey] = useState(false)
   const [deleteTarget, setDeleteTarget] = useState<SpaceKeyItem | null>(null)
+  const [regenerateTarget, setRegenerateTarget] = useState<{
+    credentialId: number
+    label: string
+  } | null>(null)
   const [copying, setCopying] = useState<string | null>(null)
 
   const { data, isLoading, isError, refetch } = useQuery({
@@ -191,6 +203,31 @@ export default function UnifiedKeysSection({
     onError: (err) =>
       toast.error(
         extractServerMessage(err) || t("spaceSettings.keys.deleteFailed")
+      ),
+  })
+
+  const regenerateMutation = useMutation({
+    mutationFn: ({ credentialId }: { credentialId: number }) =>
+      api.post<{
+        code: number
+        data?: RevealedCredential
+        message?: string
+      }>(`/spaces/${spaceId}/credentials/${credentialId}/regenerate`),
+    onSuccess: (response) => {
+      if (response.code === 0 && response.data) {
+        setRegenerateTarget(null)
+        toast.success(t("spaceSettings.keys.regenerated"))
+        queryClient.invalidateQueries({ queryKey: ["settings", spaceId] })
+        queryClient.invalidateQueries({ queryKey: ["space-keys", spaceId] })
+      } else {
+        toast.error(
+          response.message || t("spaceSettings.keys.regenerateFailed")
+        )
+      }
+    },
+    onError: (err) =>
+      toast.error(
+        extractServerMessage(err) || t("spaceSettings.keys.regenerateFailed")
       ),
   })
 
@@ -370,6 +407,20 @@ export default function UnifiedKeysSection({
                           >
                             <Eye className="mr-1 size-3" />
                             {t("spaceSettings.keys.reveal")}
+                          </Button>
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            className="h-7 rounded-full px-3 text-xs font-normal"
+                            onClick={() =>
+                              setRegenerateTarget({
+                                credentialId: credential.id,
+                                label,
+                              })
+                            }
+                          >
+                            <RefreshCw className="mr-1 size-3" />
+                            {t("spaceSettings.keys.regenerate")}
                           </Button>
                           <Button
                             variant="ghost"
@@ -618,6 +669,48 @@ export default function UnifiedKeysSection({
               {deleteMutation.isPending
                 ? t("spaceSettings.keys.deleting")
                 : t("spaceSettings.keys.confirmDelete")}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      {/* Regenerate confirmation */}
+      <AlertDialog
+        open={!!regenerateTarget && canRevealKey}
+        onOpenChange={(open) => {
+          if (!open && !regenerateMutation.isPending) {
+            setRegenerateTarget(null)
+          }
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {t("spaceSettings.keys.regenerateTitle")}
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {t("spaceSettings.keys.regenerateDescription", {
+                scope: regenerateTarget?.label,
+              })}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={regenerateMutation.isPending}>
+              {t("common.cancel")}
+            </AlertDialogCancel>
+            <AlertDialogAction
+              className="text-destructive-foreground bg-destructive hover:bg-destructive/90"
+              onClick={() =>
+                regenerateTarget &&
+                regenerateMutation.mutate({
+                  credentialId: regenerateTarget.credentialId,
+                })
+              }
+              disabled={regenerateMutation.isPending}
+            >
+              {regenerateMutation.isPending
+                ? t("spaceSettings.keys.regenerating")
+                : t("spaceSettings.keys.regenerate")}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
