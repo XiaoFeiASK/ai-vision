@@ -217,10 +217,7 @@ export default function UnifiedKeysSection({
         toast.error(t("spaceSettings.keys.deleteFailed"))
       }
     },
-    onError: (err) =>
-      toast.error(
-        extractServerMessage(err) || t("spaceSettings.keys.deleteFailed")
-      ),
+    onError: () => toast.error(t("spaceSettings.keys.deleteFailed")),
   })
 
   const regenerateMutation = useMutation({
@@ -660,7 +657,11 @@ export default function UnifiedKeysSection({
       {/* Delete confirmation */}
       <AlertDialog
         open={!!deleteTarget && canManageKey}
-        onOpenChange={(open) => !open && setDeleteTarget(null)}
+        onOpenChange={(open) => {
+          if (!open && !deleteMutation.isPending) {
+            setDeleteTarget(null)
+          }
+        }}
       >
         <AlertDialogContent>
           <AlertDialogHeader>
@@ -674,14 +675,17 @@ export default function UnifiedKeysSection({
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel>{t("common.cancel")}</AlertDialogCancel>
+            <AlertDialogCancel disabled={deleteMutation.isPending}>
+              {t("common.cancel")}
+            </AlertDialogCancel>
             <AlertDialogAction
               className="text-destructive-foreground bg-destructive hover:bg-destructive/90"
-              onClick={() =>
-                canManageKey &&
-                deleteTarget &&
-                deleteMutation.mutate(deleteTarget.id)
-              }
+              onClick={(event) => {
+                event.preventDefault()
+                if (canManageKey && deleteTarget) {
+                  deleteMutation.mutate(deleteTarget.id)
+                }
+              }}
               disabled={!canManageKey || deleteMutation.isPending}
             >
               {deleteMutation.isPending

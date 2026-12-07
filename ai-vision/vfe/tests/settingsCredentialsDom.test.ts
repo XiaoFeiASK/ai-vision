@@ -33,6 +33,16 @@ type RegenerateResponse = {
   }
 }
 
+type SpaceKey = {
+  id: number
+  key_prefix: string
+  name: string
+  enabled: boolean
+  creator_name: string | null
+  gmt_create: string
+  last_used_at: string | null
+}
+
 class ApiBusinessError extends Error {
   readonly code: number
   readonly statusCode: number
@@ -87,12 +97,26 @@ const readKey: Credential = {
   rotated_at: null,
 }
 
+const spaceKey: SpaceKey = {
+  id: 21,
+  key_prefix: "pk_aiv_query",
+  name: "External query",
+  enabled: true,
+  creator_name: "Admin",
+  gmt_create: "2026-12-07T00:00:00Z",
+  last_used_at: null,
+}
+
 async function renderSection({
   canRevealKey = true,
   regenerate,
+  spaceKeys = [],
+  deleteSpaceKey = async () => ({ code: 0 }),
 }: {
   canRevealKey?: boolean
   regenerate: () => Promise<RegenerateResponse>
+  spaceKeys?: SpaceKey[]
+  deleteSpaceKey?: (id: number) => Promise<{ code: number }>
 }) {
   const dom = new JSDOM("<div id='root'></div>", {
     url: "https://vision.example/settings",
@@ -111,17 +135,31 @@ async function renderSection({
   }
 
   const posts: string[] = []
+  const deletes: string[] = []
   const invalidations: string[] = []
   const successes: string[] = []
   const errors: string[] = []
   const api = {
-    get: async () => ({ code: 0, data: { items: [] } }),
+    get: async () => ({
+      code: 0,
+      data: {
+        items: spaceKeys,
+        total: spaceKeys.length,
+        page: 1,
+        pageSize: 20,
+        role: 1,
+      },
+    }),
     post: async <T>(url: string): Promise<T> => {
       posts.push(url)
       return (await regenerate()) as T
     },
     put: async () => ({ code: 0 }),
-    delete: async () => ({ code: 0 }),
+    delete: async (url: string) => {
+      deletes.push(url)
+      const id = Number(url.split("/").pop())
+      return deleteSpaceKey(id)
+    },
   }
   const AlertDialog = ({
     open,
@@ -180,7 +218,16 @@ async function renderSection({
     "@/lib/clipboard": { writeClipboardText: async () => {} },
     "@tanstack/react-query": {
       useQuery: () => ({
-        data: { code: 0, data: { items: [] } },
+        data: {
+          code: 0,
+          data: {
+            items: spaceKeys,
+            total: spaceKeys.length,
+            page: 1,
+            pageSize: 20,
+            role: 1,
+          },
+        },
         isLoading: false,
         isError: false,
         refetch: () => {},
@@ -275,6 +322,7 @@ async function renderSection({
   return {
     document: dom.window.document,
     posts,
+    deletes,
     invalidations,
     successes,
     errors,
@@ -338,6 +386,60 @@ test("admin confirms regeneration, updates the key, and refreshes settings", asy
     ])
     assert.deepEqual(page.successes, ["spaceSettings.keys.regenerated"])
     assert.equal(page.document.querySelector('[role="alertdialog"]'), null)
+  } finally {
+    await page.close()
+  }
+})
+
+test("admin confirms Space Key deletion, updates the list, and closes the dialog", async () => {
+  const page = await renderSection({ spaceKeys: [spaceKey] })
+  try {
+    const deleteButton = page.document.querySelector("button.text-destructive")
+    assert.ok(deleteButton)
+    await page.click(deleteButton as HTMLButtonElement)
+
+    const dialog = page.document.querySelector('[role="alertdialog"]')
+    assert.ok(dialog)
+    assert.match(
+      dialog.textContent ?? "",
+      /spaceSettings\.keys\.deleteDescription/
+    )
+
+    const [confirm] = buttonsByText(dialog, "spaceSettings.keys.confirmDelete")
+    assert.ok(confirm)
+    await page.click(confirm)
+
+    assert.deepEqual(page.deletes, ["/spaces/space-a/space-keys/21"])
+    assert.deepEqual(page.invalidations, ["space-keys:space-a"])
+    assert.deepEqual(page.successes, ["spaceSettings.keys.deleted"])
+    assert.equal(page.document.querySelector('[role="alertdialog"]'), null)
+  } finally {
+    await page.close()
+  }
+})
+
+test("Space Key deletion failure stays in the confirmation dialog", async () => {
+  const page = await renderSection({
+    spaceKeys: [spaceKey],
+    deleteSpaceKey: async () => {
+      throw new ApiBusinessError(3032, "Space Key not found", 400)
+    },
+  })
+  try {
+    const deleteButton = page.document.querySelector("button.text-destructive")
+    assert.ok(deleteButton)
+    await page.click(deleteButton as HTMLButtonElement)
+
+    const dialog = page.document.querySelector('[role="alertdialog"]')
+    assert.ok(dialog)
+    const [confirm] = buttonsByText(dialog, "spaceSettings.keys.confirmDelete")
+    assert.ok(confirm)
+    await page.click(confirm)
+
+    assert.deepEqual(page.deletes, ["/spaces/space-a/space-keys/21"])
+    assert.deepEqual(page.errors, ["spaceSettings.keys.deleteFailed"])
+    assert.deepEqual(page.invalidations, [])
+    assert.ok(page.document.querySelector('[role="alertdialog"]'))
   } finally {
     await page.close()
   }
