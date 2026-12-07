@@ -700,12 +700,14 @@ export default function UnifiedKeysSection({
             </AlertDialogCancel>
             <AlertDialogAction
               className="text-destructive-foreground bg-destructive hover:bg-destructive/90"
-              onClick={() =>
-                regenerateTarget &&
-                regenerateMutation.mutate({
-                  credentialId: regenerateTarget.credentialId,
-                })
-              }
+              onClick={(event) => {
+                event.preventDefault()
+                if (regenerateTarget) {
+                  regenerateMutation.mutate({
+                    credentialId: regenerateTarget.credentialId,
+                  })
+                }
+              }}
               disabled={regenerateMutation.isPending}
             >
               {regenerateMutation.isPending

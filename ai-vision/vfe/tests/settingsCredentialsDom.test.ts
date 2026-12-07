@@ -1,7 +1,15 @@
 import assert from "node:assert/strict"
 import { createRequire } from "node:module"
 import test from "node:test"
-import { act, createElement, type ComponentType, type ReactNode } from "react"
+import {
+  act,
+  createContext,
+  createElement,
+  useContext,
+  type ComponentType,
+  type MouseEvent,
+  type ReactNode,
+} from "react"
 import { JSDOM } from "jsdom"
 import { nativeUiHarness } from "./nativeUiHarness.ts"
 
@@ -30,6 +38,10 @@ type ElementProps = {
   children?: ReactNode
   [key: string]: unknown
 }
+
+const AlertDialogCloseContext = createContext<((open: boolean) => void) | null>(
+  null
+)
 
 function extractServerMessage(error: unknown) {
   if (!(error instanceof Error)) return null
@@ -101,14 +113,41 @@ async function renderSection({
     put: async () => ({ code: 0 }),
     delete: async () => ({ code: 0 }),
   }
-  const AlertDialog = ({ open, children }: ElementProps) =>
-    open ? createElement("div", { role: "alertdialog" }, children) : null
+  const AlertDialog = ({
+    open,
+    onOpenChange,
+    children,
+  }: ElementProps & { onOpenChange?: (open: boolean) => void }) =>
+    open
+      ? createElement(
+          AlertDialogCloseContext.Provider,
+          { value: onOpenChange ?? null },
+          createElement("div", { role: "alertdialog" }, children)
+        )
+      : null
   const Dialog = ({ open, children }: ElementProps) =>
     open ? createElement("div", { role: "dialog" }, children) : null
   const Container = ({ children }: ElementProps) =>
     createElement("div", null, children)
-  const Action = ({ children, ...props }: ElementProps) =>
-    createElement("button", { type: "button", ...props }, children)
+  const DialogActionButton = ({ children, ...props }: ElementProps) => {
+    const onOpenChange = useContext(AlertDialogCloseContext)
+    const handleClick = (event: MouseEvent<HTMLButtonElement>) => {
+      const onClick = props.onClick as
+        | ((event: MouseEvent<HTMLButtonElement>) => void)
+        | undefined
+      onClick?.(event)
+      if (!event.defaultPrevented) onOpenChange?.(false)
+    }
+    return createElement(
+      "button",
+      {
+        type: "button",
+        ...props,
+        onClick: handleClick,
+      },
+      children
+    )
+  }
   const Button = ({ children, ...props }: ElementProps) =>
     createElement("button", { type: "button", ...props }, children)
   const Icon = () => null
@@ -163,8 +202,8 @@ async function renderSection({
     },
     "@/components/ui/alert-dialog": {
       AlertDialog,
-      AlertDialogAction: Action,
-      AlertDialogCancel: Action,
+      AlertDialogAction: DialogActionButton,
+      AlertDialogCancel: DialogActionButton,
       AlertDialogDescription: Container,
       AlertDialogFooter: Container,
       AlertDialogHeader: Container,
