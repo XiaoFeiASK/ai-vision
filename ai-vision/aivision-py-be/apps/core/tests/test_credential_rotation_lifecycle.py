@@ -8,6 +8,7 @@ from apps.core.models import (
     AgentTypeConfig,
     DataSource,
     ObservationEndpointConfig,
+    ObservationUpstreamKeyCleanup,
     Space,
     SpaceObservationCredential,
     SpaceObservationProject,
@@ -45,7 +46,9 @@ class RecordingProvider:
 
     def find_api_key_id(self, project_id, public_key):
         self.find_calls.append((project_id, public_key))
-        return self.old_api_key_id
+        if public_key == "pk-old":
+            return self.old_api_key_id
+        return ""
 
     def delete_api_key(self, project_id, api_key_id):
         self.deleted.append((project_id, api_key_id))
@@ -147,6 +150,7 @@ class CredentialRotationLifecycleTests(TestCase):
             provider.find_calls,
             [("project-1", self.old_public_key)],
         )
+        self.assertFalse(ObservationUpstreamKeyCleanup.objects.exists())
         self.assertEqual(provider.deleted, [("project-1", "key-legacy")])
 
     def test_overlapping_rotations_revoke_the_intermediate_key(self):
@@ -194,8 +198,12 @@ class CredentialRotationLifecycleTests(TestCase):
         )
         self.assertEqual(
             provider.find_calls,
-            [("project-1", self.old_public_key)],
+            [
+                ("project-1", self.old_public_key),
+                ("project-1", "pk-new"),
+            ],
         )
+        self.assertFalse(ObservationUpstreamKeyCleanup.objects.exists())
 
     def test_timeout_after_successful_delete_keeps_the_new_key(self):
         self.project.upstream_project_id = "project-1"
@@ -318,7 +326,11 @@ class CredentialRotationLifecycleTests(TestCase):
                 {
                     "id": "key-old",
                     "publicKey": self.old_public_key,
-                }
+                },
+                {
+                    "id": "key-new",
+                    "publicKey": "pk-new",
+                },
             ]
         }
         delete.return_value.status_code = 404
@@ -337,5 +349,10 @@ class CredentialRotationLifecycleTests(TestCase):
             verify_secret(self.old_secret_key, self.credential.secret_hash)
         )
         self.assertEqual(post.call_count, 1)
-        self.assertEqual(get.call_count, 1)
+        self.assertEqual(get.call_count, 2)
         self.assertEqual(delete.call_count, 4)
+        cleanup = ObservationUpstreamKeyCleanup.objects.get()
+        self.assertEqual(cleanup.upstream_project_id, "project-1")
+        self.assertEqual(cleanup.upstream_api_key_id, "key-new")
+        self.assertEqual(cleanup.public_key, "pk-new")
+        self.assertEqual(cleanup.status, 1)

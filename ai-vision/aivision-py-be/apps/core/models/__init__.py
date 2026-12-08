@@ -38,6 +38,7 @@ from .platform import (
 # observation
 from .observation import (
     ObservationEndpointConfig,
+    ObservationUpstreamKeyCleanup,
     SpaceObservationProject,
     SpaceDatasourceBinding,
     SpaceObservationCredential,

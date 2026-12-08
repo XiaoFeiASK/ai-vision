@@ -160,6 +160,7 @@
 1. 通过 `CredentialProvider.regenerate_credential()` 在 Langfuse 创建新 API Key 并吊销旧 Key
 2. 更新 `SpaceObservationCredential` 中的 `public_key`、`secret_hash`、`secret_ciphertext`、`rotated_at`
 3. 旧 Key 在 Langfuse 侧和 AIVision 侧同时失效
+4. 如果回滚时无法确认新 Key 已删除，保留 `ObservationUpstreamKeyCleanup` 记录，便于后续对账清理
 
 ## 3. 状态机设计
 
