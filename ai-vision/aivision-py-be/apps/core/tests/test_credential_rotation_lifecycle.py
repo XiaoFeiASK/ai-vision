@@ -2,7 +2,8 @@
 
 from unittest.mock import Mock, patch
 
-from django.test import TestCase, override_settings
+from django.db import OperationalError, connection
+from django.test import TestCase, TransactionTestCase, override_settings
 
 from apps.core.models import (
     AgentTypeConfig,
@@ -70,8 +71,19 @@ class SequencedProvider(RecordingProvider):
         )
 
 
-@override_settings(CREDENTIAL_ENCRYPTION_KEY="credential-rotation-test")
-class CredentialRotationLifecycleTests(TestCase):
+class CommitFailureProvider(RecordingProvider):
+    def find_api_key_id(self, project_id, public_key):
+        self.find_calls.append((project_id, public_key))
+        if public_key == "pk-new":
+            return "key-new"
+        return self.old_api_key_id
+
+    def delete_api_key(self, project_id, api_key_id):
+        self.deleted.append((project_id, api_key_id))
+        return api_key_id != "key-new"
+
+
+class CredentialRotationFixture:
     def setUp(self):
         self.user = create_local_user("credential-rotation-owner")
         self.space = Space.objects.create(
@@ -106,6 +118,9 @@ class CredentialRotationLifecycleTests(TestCase):
             status=1,
         )
 
+
+@override_settings(CREDENTIAL_ENCRYPTION_KEY="credential-rotation-test")
+class CredentialRotationLifecycleTests(CredentialRotationFixture, TestCase):
     def test_gateway_rotation_is_visible_to_independent_workers(self):
         workers = [_KeyCache(), _KeyCache()]
         for worker in workers:
@@ -356,3 +371,66 @@ class CredentialRotationLifecycleTests(TestCase):
         self.assertEqual(cleanup.upstream_api_key_id, "key-new")
         self.assertEqual(cleanup.public_key, "pk-new")
         self.assertEqual(cleanup.status, 1)
+
+
+@override_settings(CREDENTIAL_ENCRYPTION_KEY="credential-rotation-test")
+class CredentialRotationCommitFailureTests(
+    CredentialRotationFixture,
+    TransactionTestCase,
+):
+    def _enable_upstream_rotation(self):
+        self.project.upstream_project_id = "project-1"
+        self.project.save(update_fields=["upstream_project_id"])
+        self.credential.upstream_api_key_id = "key-old"
+        self.credential.save(update_fields=["upstream_api_key_id"])
+
+    def test_commit_rollback_retains_the_unconfirmed_replacement(self):
+        self._enable_upstream_rotation()
+        provider = CommitFailureProvider()
+        original_commit = connection.commit
+        commit_calls = 0
+
+        def fail_first_commit():
+            nonlocal commit_calls
+            commit_calls += 1
+            if commit_calls == 1:
+                raise OperationalError("simulated commit failure")
+            return original_commit()
+
+        with patch.object(connection, "commit", side_effect=fail_first_commit):
+            with self.assertRaises(OperationalError):
+                regenerate_credential(self.credential, provider)
+
+        self.credential.refresh_from_db()
+        self.assertEqual(self.credential.public_key, self.old_public_key)
+        self.assertEqual(
+            provider.deleted,
+            [("project-1", "key-old"), ("project-1", "key-new")],
+        )
+        cleanup = ObservationUpstreamKeyCleanup.objects.get()
+        self.assertEqual(cleanup.upstream_api_key_id, "key-new")
+        self.assertIn("OperationalError", cleanup.last_error)
+
+    def test_commit_success_with_late_error_preserves_the_replacement(self):
+        self._enable_upstream_rotation()
+        provider = CommitFailureProvider()
+        original_commit = connection.commit
+        commit_calls = 0
+
+        def commit_then_raise():
+            nonlocal commit_calls
+            commit_calls += 1
+            if commit_calls == 1:
+                original_commit()
+                raise OperationalError("commit outcome unknown")
+            return original_commit()
+
+        with patch.object(connection, "commit", side_effect=commit_then_raise):
+            rotated = regenerate_credential(self.credential, provider)
+
+        self.assertEqual(rotated["public_key"], "pk-new")
+        self.credential.refresh_from_db()
+        self.assertEqual(self.credential.public_key, "pk-new")
+        self.assertEqual(self.credential.upstream_api_key_id, "key-new")
+        self.assertEqual(provider.deleted, [("project-1", "key-old")])
+        self.assertFalse(ObservationUpstreamKeyCleanup.objects.exists())

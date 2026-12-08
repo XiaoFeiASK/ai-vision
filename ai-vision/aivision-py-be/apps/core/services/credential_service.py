@@ -214,6 +214,25 @@ def _sync_langfuse_datasource_credential(
         datasource.save(update_fields=["config", "gmt_modified"])
 
 
+def _record_upstream_key_cleanup(
+    project: SpaceObservationProject,
+    api_key_id: str,
+    public_key: str,
+    detail: str,
+) -> None:
+    ObservationUpstreamKeyCleanup.objects.update_or_create(
+        endpoint_config=project.endpoint_config,
+        upstream_project_id=project.upstream_project_id,
+        upstream_api_key_id=api_key_id,
+        defaults={
+            "public_key": public_key,
+            "status": 1,
+            "last_error": detail,
+        },
+    )
+    logger.warning("Retained upstream observation key cleanup record")
+
+
 def _cleanup_replacement_upstream_key(
     project: SpaceObservationProject,
     provider: CredentialProvider,
@@ -244,17 +263,62 @@ def _cleanup_replacement_upstream_key(
     detail = type(original_error).__name__
     if verification_error:
         detail = f"{detail}; verification={verification_error}"
-    ObservationUpstreamKeyCleanup.objects.update_or_create(
-        endpoint_config=project.endpoint_config,
-        upstream_project_id=project.upstream_project_id,
-        upstream_api_key_id=api_key_id,
-        defaults={
-            "public_key": public_key,
-            "status": 1,
-            "last_error": detail,
-        },
+    _record_upstream_key_cleanup(project, api_key_id, public_key, detail)
+
+
+def _reconcile_failed_replacement(
+    credential_id: int,
+    project: SpaceObservationProject,
+    provider: CredentialProvider,
+    api_key_id: str,
+    public_key: str,
+    old_public_key: str,
+    original_error: Exception,
+) -> bool:
+    """Return True when the replacement is durably committed."""
+    try:
+        state = (
+            SpaceObservationCredential.objects.filter(pk=credential_id)
+            .values("public_key", "upstream_api_key_id")
+            .first()
+        )
+    except Exception as exc:
+        _record_upstream_key_cleanup(
+            project,
+            api_key_id,
+            public_key,
+            f"{type(original_error).__name__}; state=unreadable:{type(exc).__name__}",
+        )
+        return False
+
+    if state is not None and state["public_key"] == public_key:
+        if (state["upstream_api_key_id"] or "") == api_key_id:
+            return True
+        _record_upstream_key_cleanup(
+            project,
+            api_key_id,
+            public_key,
+            f"{type(original_error).__name__}; state=partial",
+        )
+        return False
+
+    if state is not None and state["public_key"] == old_public_key:
+        _cleanup_replacement_upstream_key(
+            project,
+            provider,
+            api_key_id,
+            public_key,
+            original_error,
+        )
+        return False
+
+    _record_upstream_key_cleanup(
+        project,
+        api_key_id,
+        public_key,
+        f"{type(original_error).__name__}; state=unknown",
     )
-    logger.warning("Retained unconfirmed upstream observation key cleanup record")
+    return False
 
 
 def regenerate_credential(
@@ -268,7 +332,8 @@ def regenerate_credential(
 
     返回新生成的完整 Key（仅本次返回）。
     """
-    cleanup_candidate: tuple[str, str] | None = None
+    rotation_result: dict | None = None
+    replacement: tuple[str, str] | None = None
     try:
         with transaction.atomic():
             locked = (
@@ -294,6 +359,8 @@ def regenerate_credential(
                         project.upstream_project_id, old_public_key
                     )
                 new_pair = provider.create_api_key(project.upstream_project_id)
+                if new_pair.api_key_id:
+                    replacement = (new_pair.api_key_id, new_pair.public_key)
             else:
                 scope = locked.scope.upper()
                 if scope == "READ":
@@ -301,62 +368,58 @@ def regenerate_credential(
                 else:
                     new_pair = _new_gateway_credential_pair("pk_aiv_write", "sk_aiv_write")
 
-            try:
-                locked.public_key = new_pair.public_key
-                locked.secret_hash = hash_secret(new_pair.secret_key)
-                locked.secret_ciphertext = encrypt_secret(new_pair.secret_key)
-                locked.upstream_api_key_id = new_pair.api_key_id or ""
-                locked.rotated_at = timezone.now()
-                locked.save(
-                    update_fields=[
-                        "public_key",
-                        "secret_hash",
-                        "secret_ciphertext",
-                        "upstream_api_key_id",
-                        "rotated_at",
-                        "gmt_modified",
-                    ]
+            locked.public_key = new_pair.public_key
+            locked.secret_hash = hash_secret(new_pair.secret_key)
+            locked.secret_ciphertext = encrypt_secret(new_pair.secret_key)
+            locked.upstream_api_key_id = new_pair.api_key_id or ""
+            locked.rotated_at = timezone.now()
+            locked.save(
+                update_fields=[
+                    "public_key",
+                    "secret_hash",
+                    "secret_ciphertext",
+                    "upstream_api_key_id",
+                    "rotated_at",
+                    "gmt_modified",
+                ]
+            )
+            if locked.scope.upper() == "READ":
+                _sync_langfuse_datasource_credential(
+                    project, old_public_key, new_pair
                 )
-                if locked.scope.upper() == "READ":
-                    _sync_langfuse_datasource_credential(
-                        project, old_public_key, new_pair
+            if project.upstream_project_id and old_api_key_id:
+                if not provider.delete_api_key(
+                    project.upstream_project_id, old_api_key_id
+                ):
+                    remaining_key_id = provider.find_api_key_id(
+                        project.upstream_project_id, old_public_key
                     )
-                if project.upstream_project_id and old_api_key_id:
-                    if not provider.delete_api_key(
-                        project.upstream_project_id, old_api_key_id
-                    ):
-                        remaining_key_id = provider.find_api_key_id(
-                            project.upstream_project_id, old_public_key
+                    if remaining_key_id:
+                        raise CredentialRevocationError(
+                            "failed to revoke old upstream observation key"
                         )
-                        if remaining_key_id:
-                            raise CredentialRevocationError(
-                                "failed to revoke old upstream observation key"
-                            )
-            except Exception:
-                if project.upstream_project_id and new_pair.api_key_id:
-                    cleanup_candidate = (
-                        new_pair.api_key_id,
-                        new_pair.public_key,
-                    )
-                raise
 
-            return {
+            rotation_result = {
                 "public_key": new_pair.public_key,
                 "secret_key": new_pair.secret_key,
                 "scope": locked.scope,
             }
+        return rotation_result
     except Exception as exc:
-        if cleanup_candidate:
+        if replacement:
             try:
-                _cleanup_replacement_upstream_key(
+                if _reconcile_failed_replacement(
+                    credential.pk,
                     project,
                     provider,
-                    *cleanup_candidate,
+                    *replacement,
+                    old_public_key,
                     original_error=exc,
-                )
+                ):
+                    return rotation_result
             except Exception:
                 logger.exception(
-                    "Failed to retain upstream observation key cleanup record"
+                    "Failed to reconcile the upstream observation key replacement"
                 )
         raise
 
