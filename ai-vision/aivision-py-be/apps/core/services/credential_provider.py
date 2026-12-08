@@ -14,6 +14,10 @@ import requests as http_requests
 logger = logging.getLogger(__name__)
 
 
+class CredentialProviderResponseError(RuntimeError):
+    """Raised when an upstream response cannot confirm the requested state."""
+
+
 @dataclass
 class CredentialPair:
     public_key: str
@@ -121,9 +125,24 @@ class LangfuseCredentialProvider(CredentialProvider):
         )
         resp.raise_for_status()
         data = resp.json()
-        for key in data.get("apiKeys", []) if isinstance(data, dict) else []:
-            if key.get("publicKey") == public_key:
-                return key.get("id", "") or ""
+        if not isinstance(data, dict) or not isinstance(data.get("apiKeys"), list):
+            raise CredentialProviderResponseError(
+                "invalid Langfuse API key listing"
+            )
+        for key in data["apiKeys"]:
+            if not isinstance(key, dict) or not isinstance(
+                key.get("publicKey"), str
+            ):
+                raise CredentialProviderResponseError(
+                    "invalid Langfuse API key listing entry"
+                )
+            if key["publicKey"] == public_key:
+                key_id = key.get("id")
+                if not isinstance(key_id, str) or not key_id:
+                    raise CredentialProviderResponseError(
+                        "matching Langfuse API key has no id"
+                    )
+                return key_id
         return ""
 
     def delete_api_key(self, project_id: str, api_key_id: str) -> bool:

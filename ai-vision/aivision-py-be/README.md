@@ -45,7 +45,8 @@ Langfuse 扩展开通接口使用 `LANGFUSE_INTERNAL_AUTH_VALUE`、`LANGFUSE_INT
 重试删除；只有上游 Key 列表确认旧公钥已不存在时才会清除记录。重试任务会锁住清理记录，
 跳过仍被凭证或轨迹数据源引用的 Key，并在发送删除请求前持久化 `status=2`，避免与凭证恢复并发时
 删除刚恢复的 Key。创建响应缺少 Key ID 时会按 public key 反查；仍无法解析时保留按公钥索引的清理记录，
-由重试任务稍后解析 ID 并删除。未解决记录会刷新最后尝试时间并移到队尾，因此有界批量重试不会长期阻塞较新的待清理 Key。
+由重试任务稍后解析 ID 并删除。Key 列表响应缺少 `apiKeys`、条目格式无效或匹配项没有 ID 时视为撤销未确认，
+不会据此清除清理记录。未解决记录会刷新最后尝试时间并移到队尾，因此有界批量重试不会长期阻塞较新的待清理 Key。
 
 模型连接测试 `POST /api/v1/spaces/{space_id}/diagnose/model-connection/{uuid}/test`
 会同步等待 AgentLens 的单次模型 probe。该操作的上游 timeout 为 195 秒，给模型 probe

@@ -914,6 +914,68 @@ class CredentialRotationLifecycleTests(CredentialRotationFixture, TestCase):
         self.assertEqual(cleanup.public_key, "pk-new")
         self.assertEqual(cleanup.status, 1)
 
+    def _assert_inconclusive_listing_keeps_revocation_pending(self, listing):
+        self.project.upstream_project_id = "project-1"
+        self.project.save(update_fields=["upstream_project_id"])
+        self.credential.upstream_api_key_id = "key-old"
+        self.credential.save(update_fields=["upstream_api_key_id"])
+        provider = LangfuseCredentialProvider(
+            "https://langfuse.example.test",
+            "admin-pk",
+            "admin-sk",
+        )
+
+        with (
+            patch(
+                "apps.core.services.credential_provider.http_requests.post"
+            ) as post,
+            patch(
+                "apps.core.services.credential_provider.http_requests.get"
+            ) as get,
+            patch(
+                "apps.core.services.credential_provider.http_requests.delete"
+            ) as delete,
+        ):
+            post.return_value.json.return_value = {
+                "id": "key-new",
+                "publicKey": "pk-new",
+                "secretKey": "sk-new",
+            }
+            get.return_value.json.return_value = listing
+            delete.return_value.status_code = 404
+
+            with self.assertRaises(CredentialRevocationPending):
+                regenerate_credential(self.credential, provider)
+
+        self.credential.refresh_from_db()
+        self.assertEqual(self.credential.public_key, "pk-new")
+        self.assertEqual(self.credential.upstream_api_key_id, "key-new")
+        self.assertEqual(post.call_count, 1)
+        self.assertEqual(get.call_count, 1)
+        self.assertEqual(delete.call_count, 2)
+        cleanup = ObservationUpstreamKeyCleanup.objects.get()
+        self.assertEqual(cleanup.upstream_api_key_id, "key-old")
+        self.assertEqual(cleanup.public_key, self.old_public_key)
+        self.assertEqual(cleanup.status, 1)
+        self.assertIn(
+            "old-key-revocation-unconfirmed:CredentialProviderResponseError",
+            cleanup.last_error,
+        )
+
+    def test_delete_without_api_keys_listing_keeps_revocation_pending(self):
+        self._assert_inconclusive_listing_keeps_revocation_pending({})
+
+    def test_delete_with_matching_key_but_no_id_keeps_revocation_pending(self):
+        self._assert_inconclusive_listing_keeps_revocation_pending(
+            {
+                "apiKeys": [
+                    {
+                        "publicKey": self.old_public_key,
+                    }
+                ]
+            }
+        )
+
 
 @override_settings(CREDENTIAL_ENCRYPTION_KEY="credential-rotation-test")
 class CredentialRotationCommitFailureTests(
