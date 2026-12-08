@@ -587,12 +587,16 @@ def _provider_for_cleanup(
 
 
 def _pending_upstream_key_cleanup_ids(limit: int) -> list[int]:
+    # Processed rows get a fresh gmt_modified, so skipped or failed records
+    # move behind rows that have not been attempted yet. This lets bounded
+    # batches advance through the queue instead of retrying the same oldest
+    # unresolved keys forever.
     return list(
         ObservationUpstreamKeyCleanup.objects.filter(
             status__in=(1, 2),
             gmt_deleted__isnull=True,
         )
-        .order_by("gmt_create")
+        .order_by("gmt_modified", "gmt_create", "pk")
         .values_list("pk", flat=True)[:limit]
     )
 

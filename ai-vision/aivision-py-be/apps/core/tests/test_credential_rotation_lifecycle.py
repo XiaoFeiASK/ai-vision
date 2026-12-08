@@ -1,11 +1,13 @@
 """Observation credential rotation must be visible to every worker immediately."""
 
+from datetime import timedelta
 from io import StringIO
 from unittest.mock import Mock, patch
 
 from django.core.management import call_command
 from django.db import OperationalError, connection
 from django.test import SimpleTestCase, TestCase, TransactionTestCase, override_settings
+from django.utils import timezone
 
 from apps.core.models import (
     AgentTypeConfig,
@@ -426,6 +428,67 @@ class CredentialRotationLifecycleTests(CredentialRotationFixture, TestCase):
         self.assertEqual(cleanup.attempts, 1)
         self.assertEqual(cleanup.last_error, "key-is-current")
         self.assertEqual(cleanup.status, 1)
+
+    def test_bounded_retry_batches_advance_past_unresolved_rows(self):
+        self.project.upstream_project_id = "project-1"
+        self.project.save(update_fields=["upstream_project_id"])
+        self.credential.upstream_api_key_id = "key-old"
+        self.credential.save(update_fields=["upstream_api_key_id"])
+        current_cleanup = ObservationUpstreamKeyCleanup.objects.create(
+            endpoint_config=self.endpoint,
+            upstream_project_id="project-1",
+            upstream_api_key_id="key-old",
+            public_key=self.old_public_key,
+            status=1,
+        )
+        newer_cleanup = ObservationUpstreamKeyCleanup.objects.create(
+            endpoint_config=self.endpoint,
+            upstream_project_id="project-1",
+            upstream_api_key_id="key-new-stale",
+            public_key="pk-new-stale",
+            status=1,
+        )
+        now = timezone.now()
+        ObservationUpstreamKeyCleanup.objects.filter(
+            pk=current_cleanup.pk
+        ).update(
+            gmt_create=now - timedelta(minutes=2),
+            gmt_modified=now - timedelta(minutes=2),
+        )
+        ObservationUpstreamKeyCleanup.objects.filter(
+            pk=newer_cleanup.pk
+        ).update(
+            gmt_create=now - timedelta(minutes=1),
+            gmt_modified=now - timedelta(minutes=1),
+        )
+        provider = RecordingProvider(delete_result=True)
+
+        first = retry_pending_upstream_key_cleanups(
+            provider_factory=lambda endpoint: provider,
+            limit=1,
+        )
+        second = retry_pending_upstream_key_cleanups(
+            provider_factory=lambda endpoint: provider,
+            limit=1,
+        )
+
+        self.assertEqual(
+            first, {"attempted": 1, "resolved": 0, "pending": 1}
+        )
+        self.assertEqual(
+            second, {"attempted": 1, "resolved": 1, "pending": 0}
+        )
+        self.assertEqual(provider.deleted, [("project-1", "key-new-stale")])
+        self.assertTrue(
+            ObservationUpstreamKeyCleanup.objects.filter(
+                pk=current_cleanup.pk
+            ).exists()
+        )
+        self.assertFalse(
+            ObservationUpstreamKeyCleanup.objects.filter(
+                pk=newer_cleanup.pk
+            ).exists()
+        )
 
     def test_claimed_cleanup_blocks_a_later_restore(self):
         self.project.upstream_project_id = "project-1"
