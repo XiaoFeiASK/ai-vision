@@ -70,6 +70,17 @@ class LangfuseHTTPContractTests(TestCase):
                 path = urlparse(self.path).path
                 if path.endswith("/missing"):
                     self.respond({"message": "not found"}, 404)
+                elif path == "/api/public/projects/project-1/apiKeys":
+                    self.respond(
+                        {
+                            "apiKeys": [
+                                {
+                                    "id": "key-legacy",
+                                    "publicKey": "pk-legacy",
+                                }
+                            ]
+                        }
+                    )
                 elif path == "/api/public/traces/trace-1":
                     self.respond(trace)
                 elif path == "/api/public/traces":
@@ -96,12 +107,19 @@ class LangfuseHTTPContractTests(TestCase):
                     cls.key_counter += 1
                     self.respond(
                         {
+                            "id": f"key-{cls.key_counter}",
                             "publicKey": f"pk-{cls.key_counter}",
                             "secretKey": f"sk-{cls.key_counter}",
                         }
                     )
                 else:
                     self.respond({"error": "unexpected route"}, 404)
+
+            def do_DELETE(self):
+                cls.calls.append(
+                    ("DELETE", self.path, self.headers.get("Authorization"))
+                )
+                self.respond({"success": True})
 
         cls.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
@@ -226,12 +244,32 @@ class LangfuseHTTPContractTests(TestCase):
             space=self.space, endpoint_config=endpoint, **project_info
         )
         read, write = create_credential_records(project, read_pair, write_pair)
+        self.assertEqual(read.upstream_api_key_id, read_pair.api_key_id)
+        self.assertEqual(write.upstream_api_key_id, write_pair.api_key_id)
         self.assertTrue(verify_secret(read_pair.secret_key, read.secret_hash))
         self.assertEqual(decrypt_secret(write.secret_ciphertext), write_pair.secret_key)
         rotated = regenerate_credential(read, provider)
         self.assertNotEqual(rotated["public_key"], read_pair.public_key)
         read.refresh_from_db()
         self.assertEqual(decrypt_secret(read.secret_ciphertext), rotated["secret_key"])
+        self.assertNotEqual(read.upstream_api_key_id, read_pair.api_key_id)
         expected = "Basic " + base64.b64encode(b"admin-pk:admin-sk").decode()
-        self.assertEqual(len(self.calls), 4)
+        self.assertEqual(len(self.calls), 5)
         self.assertTrue(all(auth == expected for _, _, auth in self.calls))
+        self.assertIn(
+            (
+                "DELETE",
+                f"/api/public/projects/project-1/apiKeys/{read_pair.api_key_id}",
+                expected,
+            ),
+            self.calls,
+        )
+
+    def test_find_api_key_id_matches_the_public_key(self):
+        provider = LangfuseCredentialProvider(self.host, "admin-pk", "admin-sk")
+
+        self.assertEqual(
+            provider.find_api_key_id("project-1", "pk-legacy"),
+            "key-legacy",
+        )
+        self.assertEqual(provider.find_api_key_id("project-1", "pk-missing"), "")

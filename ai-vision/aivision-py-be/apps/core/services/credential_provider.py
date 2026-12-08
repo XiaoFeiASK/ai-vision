@@ -18,6 +18,7 @@ logger = logging.getLogger(__name__)
 class CredentialPair:
     public_key: str
     secret_key: str
+    api_key_id: str = ""
 
 
 class CredentialProvider(ABC):
@@ -42,8 +43,13 @@ class CredentialProvider(ABC):
         ...
 
     @abstractmethod
-    def delete_api_key(self, api_key_id: str) -> bool:
+    def delete_api_key(self, project_id: str, api_key_id: str) -> bool:
         """删除指定的 API Key"""
+        ...
+
+    @abstractmethod
+    def find_api_key_id(self, project_id: str, public_key: str) -> str:
+        """查找指定 public key 对应的上游 API Key ID"""
         ...
 
 
@@ -104,16 +110,38 @@ class LangfuseCredentialProvider(CredentialProvider):
         return CredentialPair(
             public_key=data["publicKey"],
             secret_key=data["secretKey"],
+            api_key_id=data.get("id", "") or "",
         )
 
-    def delete_api_key(self, api_key_id: str) -> bool:
+    def find_api_key_id(self, project_id: str, public_key: str) -> str:
+        resp = http_requests.get(
+            f"{self.base_url}/api/public/projects/{project_id}/apiKeys",
+            headers=self._auth_header(),
+            timeout=30,
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        for key in data.get("apiKeys", []) if isinstance(data, dict) else []:
+            if key.get("publicKey") == public_key:
+                return key.get("id", "") or ""
+        return ""
+
+    def delete_api_key(self, project_id: str, api_key_id: str) -> bool:
+        urls = (
+            f"{self.base_url}/api/public/projects/{project_id}/apiKeys/{api_key_id}",
+            f"{self.base_url}/api/public/api-keys/{api_key_id}",
+        )
         try:
-            resp = http_requests.delete(
-                f"{self.base_url}/api/public/api-keys/{api_key_id}",
-                headers=self._auth_header(),
-                timeout=30,
-            )
-            resp.raise_for_status()
+            for url in urls:
+                resp = http_requests.delete(
+                    url,
+                    headers=self._auth_header(),
+                    timeout=30,
+                )
+                if resp.status_code == 404:
+                    continue
+                resp.raise_for_status()
+                return True
             return True
         except http_requests.RequestException:
             logger.warning("Failed to delete Langfuse API key")

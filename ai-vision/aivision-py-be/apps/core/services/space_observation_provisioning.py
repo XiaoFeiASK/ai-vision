@@ -156,10 +156,12 @@ def _parse_provision_response(data: dict) -> tuple[dict, CredentialPair, Credent
     read_pair = CredentialPair(
         public_key=read["publicKey"],
         secret_key=read["secretKey"],
+        api_key_id=read.get("id", "") or "",
     )
     write_pair = CredentialPair(
         public_key=write["publicKey"],
         secret_key=write["secretKey"],
+        api_key_id=write.get("id", "") or "",
     )
     return project_info, read_pair, write_pair
 

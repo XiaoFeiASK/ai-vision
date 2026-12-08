@@ -1,9 +1,9 @@
-"""Credential auth cache and batched key usage updates.
+"""Credential auth lookups and batched key usage updates.
 
-SpaceKey validity is read from the database on every request so creation,
-revocation and space state changes take effect across workers immediately.
-Observation credentials refresh every 60 seconds. last_used_at writes remain
-batched to avoid per-request DB writes.
+SpaceKey and observation credential validity are read from the database on
+every request so creation, rotation, revocation and space state changes take
+effect across workers immediately. last_used_at writes remain batched to avoid
+per-request DB writes.
 """
 
 import logging
@@ -14,48 +14,28 @@ from django.utils import timezone
 
 logger = logging.getLogger(__name__)
 
-_REFRESH_INTERVAL = 60
+_FLUSH_INTERVAL = 60
 
 
 class _KeyCache:
     def __init__(self):
-        self._credentials: dict[str, object] = {}
-        self._last_refresh: float = 0
+        self._last_flush: float = 0
         self._lock = threading.Lock()
         self._pending_space_key_used: dict[int, object] = {}
         self._pending_credential_used: dict[int, tuple[object, str]] = {}
 
-    def _refresh_if_needed(self):
+    def _flush_if_needed(self):
         now = time.monotonic()
-        if now - self._last_refresh < _REFRESH_INTERVAL:
+        if now - self._last_flush < _FLUSH_INTERVAL:
             return
         with self._lock:
-            if now - self._last_refresh < _REFRESH_INTERVAL:
+            if now - self._last_flush < _FLUSH_INTERVAL:
                 return
-            self._do_refresh()
-            self._last_refresh = time.monotonic()
-
-    def _do_refresh(self):
-        try:
-            self._flush_pending_used()
-        except Exception:
-            logger.exception("key_cache: failed to flush pending used")
-
-        try:
-            from apps.core.models import SpaceObservationCredential
-            qs = SpaceObservationCredential.objects.select_related(
-                "space_observation_project__endpoint_config",
-                "space_observation_project__space",
-                "space_observation_project__space__creator",
-            ).filter(
-                status=1, gmt_deleted__isnull=True,
-                space_observation_project__space__status=1,
-                space_observation_project__space__gmt_deleted__isnull=True,
-            )
-            self._credentials = {c.public_key: c for c in qs}
-            logger.debug("key_cache: loaded %d credentials", len(self._credentials))
-        except Exception:
-            logger.exception("key_cache: failed to load credentials")
+            try:
+                self._flush_pending_used()
+            except Exception:
+                logger.exception("key_cache: failed to flush pending used")
+            self._last_flush = time.monotonic()
 
     def _flush_pending_used(self):
         from apps.core.models import SpaceKey, SpaceObservationCredential
@@ -75,7 +55,7 @@ class _KeyCache:
     def get_space_key(self, key_hash: str):
         from apps.core.models import SpaceKey
 
-        self._refresh_if_needed()
+        self._flush_if_needed()
         # A process-local cache cannot observe revocation handled by another
         # worker. Use the unique key_hash index and fail closed on DB errors.
         return SpaceKey.all_objects.select_related("space", "creator").filter(
@@ -87,8 +67,24 @@ class _KeyCache:
         ).first()
 
     def get_credential(self, public_key: str):
-        self._refresh_if_needed()
-        return self._credentials.get(public_key)
+        from apps.core.models import SpaceObservationCredential
+
+        self._flush_if_needed()
+        return (
+            SpaceObservationCredential.objects.select_related(
+                "space_observation_project__endpoint_config",
+                "space_observation_project__space",
+                "space_observation_project__space__creator",
+            )
+            .filter(
+                public_key=public_key,
+                status=1,
+                gmt_deleted__isnull=True,
+                space_observation_project__space__status=1,
+                space_observation_project__space__gmt_deleted__isnull=True,
+            )
+            .first()
+        )
 
     def mark_space_key_used(self, sk_id: int):
         with self._lock:
@@ -99,8 +95,9 @@ class _KeyCache:
             self._pending_credential_used[cred_id] = (timezone.now(), ip)
 
     def invalidate(self):
+        """Reset the usage-flush timer; credentials are read from the database."""
         with self._lock:
-            self._last_refresh = 0
+            self._last_flush = 0
 
 
 key_cache = _KeyCache()

@@ -148,6 +148,7 @@
 从 Langfuse 获取到 PK/SK 后，按以下规则存储：
 
 - `public_key`：直接存储 Langfuse 返回的 public key
+- `upstream_api_key_id`：保存 Langfuse 返回的 API Key ID，用于轮换时吊销旧 Key
 - `secret_hash = sha256(secret_key)`：用于 Basic Auth 鉴权比对
 - `secret_ciphertext`：对 secret_key 使用应用密钥或 KMS 加密后的密文，用于受控回显和运维恢复
 - Basic Auth 编码格式：`base64(public_key:secret_key)`，与 Langfuse 原生 Basic Auth 一致

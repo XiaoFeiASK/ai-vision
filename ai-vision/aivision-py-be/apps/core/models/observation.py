@@ -148,6 +148,7 @@ class SpaceObservationCredential(models.Model):
     )
     scope = models.CharField(max_length=16, choices=SCOPE_CHOICES)
     public_key = models.CharField(max_length=256, unique=True)
+    upstream_api_key_id = models.CharField(max_length=256, null=True, blank=True)
     secret_hash = models.CharField(max_length=128)
     secret_ciphertext = models.TextField()
     name = models.CharField(max_length=128, null=True, blank=True)

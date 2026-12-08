@@ -12,6 +12,7 @@ import secrets
 
 from cryptography.fernet import Fernet, MultiFernet
 from django.conf import settings
+from django.db import transaction
 from django.utils import timezone
 
 from apps.core.models import SpaceObservationCredential, SpaceObservationProject
@@ -29,6 +30,10 @@ _PUBLIC_CREDENTIAL_MATERIAL = frozenset(
         "your-shared-credential-encryption-key",
     }
 )
+
+
+class CredentialRevocationError(Exception):
+    """Raised when an upstream credential could not be revoked during rotation."""
 
 
 def _new_gateway_credential_pair(public_prefix: str, secret_prefix: str) -> CredentialPair:
@@ -123,22 +128,21 @@ def create_credential_records(
     write_pair: CredentialPair,
 ) -> tuple[SpaceObservationCredential, SpaceObservationCredential]:
     """为空间 project 创建或覆盖 READ + WRITE 两条凭证记录"""
-    read_defaults = {
-        "public_key": read_pair.public_key,
-        "secret_hash": hash_secret(read_pair.secret_key),
-        "secret_ciphertext": encrypt_secret(read_pair.secret_key),
-        "name": "default-read",
-        "status": 1,
-        "gmt_deleted": None,
-    }
-    write_defaults = {
-        "public_key": write_pair.public_key,
-        "secret_hash": hash_secret(write_pair.secret_key),
-        "secret_ciphertext": encrypt_secret(write_pair.secret_key),
-        "name": "default-write",
-        "status": 1,
-        "gmt_deleted": None,
-    }
+    def defaults(pair: CredentialPair, name: str) -> dict:
+        values = {
+            "public_key": pair.public_key,
+            "secret_hash": hash_secret(pair.secret_key),
+            "secret_ciphertext": encrypt_secret(pair.secret_key),
+            "name": name,
+            "status": 1,
+            "gmt_deleted": None,
+        }
+        if pair.api_key_id:
+            values["upstream_api_key_id"] = pair.api_key_id
+        return values
+
+    read_defaults = defaults(read_pair, "default-read")
+    write_defaults = defaults(write_pair, "default-write")
     read_cred, _ = SpaceObservationCredential.objects.update_or_create(
         space_observation_project=project,
         scope="READ",
@@ -189,10 +193,16 @@ def regenerate_credential(
     返回新生成的完整 Key（仅本次返回）。
     """
     project = credential.space_observation_project
+    old_public_key = credential.public_key
+    old_api_key_id = credential.upstream_api_key_id or ""
 
     if project.upstream_project_id:
         if not provider:
             raise ValueError("upstream 模式需要提供 CredentialProvider")
+        if not old_api_key_id:
+            old_api_key_id = provider.find_api_key_id(
+                project.upstream_project_id, old_public_key
+            )
         new_pair = provider.create_api_key(project.upstream_project_id)
     else:
         scope = credential.scope.upper()
@@ -204,16 +214,36 @@ def regenerate_credential(
     credential.public_key = new_pair.public_key
     credential.secret_hash = hash_secret(new_pair.secret_key)
     credential.secret_ciphertext = encrypt_secret(new_pair.secret_key)
+    credential.upstream_api_key_id = new_pair.api_key_id or ""
     credential.rotated_at = timezone.now()
-    credential.save(
-        update_fields=[
-            "public_key",
-            "secret_hash",
-            "secret_ciphertext",
-            "rotated_at",
-            "gmt_modified",
-        ]
-    )
+    try:
+        with transaction.atomic():
+            credential.save(
+                update_fields=[
+                    "public_key",
+                    "secret_hash",
+                    "secret_ciphertext",
+                    "upstream_api_key_id",
+                    "rotated_at",
+                    "gmt_modified",
+                ]
+            )
+            if project.upstream_project_id and old_api_key_id:
+                if not provider.delete_api_key(
+                    project.upstream_project_id, old_api_key_id
+                ):
+                    raise CredentialRevocationError(
+                        "failed to revoke old upstream observation key"
+                    )
+    except Exception:
+        if project.upstream_project_id and new_pair.api_key_id:
+            try:
+                provider.delete_api_key(
+                    project.upstream_project_id, new_pair.api_key_id
+                )
+            except Exception:
+                logger.warning("Failed to clean up new upstream observation key")
+        raise
 
     return {
         "public_key": new_pair.public_key,

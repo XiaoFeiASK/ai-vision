@@ -24,5 +24,7 @@ class UpstreamErrorRedactionTests(SimpleTestCase):
         delete.side_effect = requests.Timeout()
         provider = LangfuseCredentialProvider("https://provider.example.test", "demo", "fixture")
         with self.assertLogs("apps.core.services.credential_provider", "WARNING") as logs:
-            self.assertFalse(provider.delete_api_key("fixture-key-identifier"))
+            self.assertFalse(
+                provider.delete_api_key("project-id", "fixture-key-identifier")
+            )
         self.assertNotIn("fixture-key-identifier", " ".join(logs.output))
