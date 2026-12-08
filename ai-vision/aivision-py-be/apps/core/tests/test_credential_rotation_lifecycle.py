@@ -117,9 +117,10 @@ class DeleteThenLookupFailureProvider(RecordingProvider):
 class CreateWithoutIdProvider(RecordingProvider):
     """The create response omits the key ID, so it must be resolved by listing."""
 
-    def __init__(self, resolved_key_id):
+    def __init__(self, resolved_key_id="", lookup_error=False):
         super().__init__()
         self.resolved_key_id = resolved_key_id
+        self.lookup_error = lookup_error
 
     def create_api_key(self, project_id):
         self.created.append(project_id)
@@ -132,10 +133,18 @@ class CreateWithoutIdProvider(RecordingProvider):
     def find_api_key_id(self, project_id, public_key):
         self.find_calls.append((project_id, public_key))
         if public_key == "pk-new":
+            if self.lookup_error:
+                raise RuntimeError("key listing unavailable")
             return self.resolved_key_id
         if public_key == "pk-old":
             return self.old_api_key_id
         return ""
+
+    def delete_api_key(self, project_id, api_key_id):
+        self.deleted.append((project_id, api_key_id))
+        if api_key_id == self.resolved_key_id:
+            self.resolved_key_id = ""
+        return self.delete_result
 
 
 class CredentialRotationFixture:
@@ -238,7 +247,7 @@ class CredentialRotationLifecycleTests(CredentialRotationFixture, TestCase):
         self.assertEqual(self.credential.public_key, "pk-new")
         self.assertEqual(self.credential.upstream_api_key_id, "key-new")
 
-    def test_upstream_rotation_fails_when_created_key_id_is_unresolved(self):
+    def test_unresolved_created_key_id_is_queued_for_cleanup(self):
         self.project.upstream_project_id = "project-1"
         self.project.save(update_fields=["upstream_project_id"])
         self.credential.upstream_api_key_id = "key-old"
@@ -253,7 +262,61 @@ class CredentialRotationLifecycleTests(CredentialRotationFixture, TestCase):
         self.credential.refresh_from_db()
         self.assertEqual(self.credential.public_key, self.old_public_key)
         self.assertEqual(self.credential.upstream_api_key_id, "key-old")
+        cleanup = ObservationUpstreamKeyCleanup.objects.get()
+        self.assertEqual(cleanup.public_key, "pk-new")
+        self.assertEqual(cleanup.upstream_api_key_id, "")
+        self.assertEqual(cleanup.status, 1)
+        self.assertIn("new-key-id-unresolved:id-not-found", cleanup.last_error)
+
+        provider.resolved_key_id = "key-new"
+        summary = retry_pending_upstream_key_cleanups(
+            provider_factory=lambda endpoint: provider
+        )
+
+        self.assertEqual(
+            summary, {"attempted": 1, "resolved": 1, "pending": 0}
+        )
+        self.assertEqual(provider.deleted, [("project-1", "key-new")])
         self.assertFalse(ObservationUpstreamKeyCleanup.objects.exists())
+        self.credential.refresh_from_db()
+        self.assertEqual(self.credential.public_key, self.old_public_key)
+
+    def test_created_key_id_lookup_failure_is_queued_for_cleanup(self):
+        self.project.upstream_project_id = "project-1"
+        self.project.save(update_fields=["upstream_project_id"])
+        self.credential.upstream_api_key_id = "key-old"
+        self.credential.save(update_fields=["upstream_api_key_id"])
+        provider = CreateWithoutIdProvider(lookup_error=True)
+
+        with self.assertRaises(CredentialRevocationError):
+            regenerate_credential(self.credential, provider)
+
+        self.assertEqual(provider.deleted, [])
+        self.credential.refresh_from_db()
+        self.assertEqual(self.credential.public_key, self.old_public_key)
+        self.assertEqual(self.credential.upstream_api_key_id, "key-old")
+        cleanup = ObservationUpstreamKeyCleanup.objects.get()
+        self.assertEqual(cleanup.public_key, "pk-new")
+        self.assertEqual(cleanup.upstream_api_key_id, "")
+        self.assertEqual(cleanup.status, 1)
+        self.assertIn(
+            "new-key-id-unresolved:id-lookup=RuntimeError",
+            cleanup.last_error,
+        )
+
+        provider.lookup_error = False
+        provider.resolved_key_id = "key-new"
+        summary = retry_pending_upstream_key_cleanups(
+            provider_factory=lambda endpoint: provider
+        )
+
+        self.assertEqual(
+            summary, {"attempted": 1, "resolved": 1, "pending": 0}
+        )
+        self.assertEqual(provider.deleted, [("project-1", "key-new")])
+        self.assertFalse(ObservationUpstreamKeyCleanup.objects.exists())
+        self.credential.refresh_from_db()
+        self.assertEqual(self.credential.public_key, self.old_public_key)
 
     def test_upstream_rotation_looks_up_a_legacy_key_id(self):
         self.project.upstream_project_id = "project-1"

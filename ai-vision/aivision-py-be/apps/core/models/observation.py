@@ -187,7 +187,7 @@ class ObservationUpstreamKeyCleanup(models.Model):
         db_constraint=False,
     )
     upstream_project_id = models.CharField(max_length=128)
-    upstream_api_key_id = models.CharField(max_length=256)
+    upstream_api_key_id = models.CharField(max_length=256, blank=True)
     public_key = models.CharField(max_length=256, blank=True)
     status = models.SmallIntegerField(default=1, choices=STATUS_CHOICES)
     attempts = models.PositiveIntegerField(default=0)
@@ -201,7 +201,7 @@ class ObservationUpstreamKeyCleanup(models.Model):
         unique_together = [
             "endpoint_config",
             "upstream_project_id",
-            "upstream_api_key_id",
+            "public_key",
         ]
         ordering = ["-gmt_create"]
 

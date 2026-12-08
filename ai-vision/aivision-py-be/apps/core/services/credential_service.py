@@ -52,6 +52,15 @@ class CredentialRevocationPending(CredentialRevocationError):
         self.rotation_result = rotation_result
 
 
+class CredentialKeyIdUnavailable(CredentialRevocationError):
+    """Raised when a created upstream key cannot be identified for cleanup."""
+
+    def __init__(self, public_key: str, detail: str):
+        super().__init__("new upstream observation key id is unavailable")
+        self.public_key = public_key
+        self.detail = detail
+
+
 def _new_gateway_credential_pair(public_prefix: str, secret_prefix: str) -> CredentialPair:
     return CredentialPair(
         public_key=f"{public_prefix}_{secrets.token_urlsafe(24)}",
@@ -238,20 +247,21 @@ def _upsert_upstream_key_cleanup(
     cleanup, created = ObservationUpstreamKeyCleanup.objects.get_or_create(
         endpoint_config=project.endpoint_config,
         upstream_project_id=project.upstream_project_id,
-        upstream_api_key_id=api_key_id,
+        public_key=public_key,
         defaults={
-            "public_key": public_key,
+            "upstream_api_key_id": api_key_id,
             "status": 1,
             "last_error": detail,
         },
     )
     if created:
         return cleanup
-    cleanup.public_key = public_key
+    if api_key_id:
+        cleanup.upstream_api_key_id = api_key_id
     cleanup.last_error = detail
     cleanup.save(
         update_fields=[
-            "public_key",
+            "upstream_api_key_id",
             "last_error",
             "gmt_modified",
         ]
@@ -300,13 +310,13 @@ def _stage_upstream_key_cleanup(
 
 def _try_clear_upstream_key_cleanup(
     project: SpaceObservationProject,
-    api_key_id: str,
+    public_key: str,
 ) -> None:
     try:
         ObservationUpstreamKeyCleanup.objects.filter(
             endpoint_config=project.endpoint_config,
             upstream_project_id=project.upstream_project_id,
-            upstream_api_key_id=api_key_id,
+            public_key=public_key,
         ).delete()
     except Exception:
         logger.exception("Failed to clear upstream observation key cleanup record")
@@ -412,6 +422,7 @@ def _restore_rotated_credential(
     """Restore the pre-rotation state after an old-key revocation failure."""
     from apps.core.models import DataSource
 
+    old_public_key = old_values.get("public_key", "")
     try:
         with transaction.atomic():
             cleanup = (
@@ -419,7 +430,7 @@ def _restore_rotated_credential(
                 .filter(
                     endpoint_config=project.endpoint_config,
                     upstream_project_id=project.upstream_project_id,
-                    upstream_api_key_id=old_api_key_id,
+                    public_key=old_public_key,
                 )
                 .first()
             )
@@ -487,7 +498,7 @@ def _revoke_old_upstream_key_after_commit(
     except Exception:
         logger.warning("Failed to revoke old upstream observation key")
     if revoked:
-        _try_clear_upstream_key_cleanup(project, old_api_key_id)
+        _try_clear_upstream_key_cleanup(project, old_public_key)
         return True
 
     try:
@@ -503,7 +514,7 @@ def _revoke_old_upstream_key_after_commit(
         )
         return False
     if not remaining_key_id:
-        _try_clear_upstream_key_cleanup(project, old_api_key_id)
+        _try_clear_upstream_key_cleanup(project, old_public_key)
         return True
 
     if _restore_rotated_credential(
@@ -538,7 +549,7 @@ def _revoke_old_upstream_key_after_commit(
     except Exception:
         state = None
     if state is not None and state["public_key"] == old_public_key:
-        _try_clear_upstream_key_cleanup(project, old_api_key_id)
+        _try_clear_upstream_key_cleanup(project, old_public_key)
         try:
             _cleanup_replacement_upstream_key(
                 project,
@@ -603,18 +614,17 @@ def _pending_upstream_key_cleanup_ids(limit: int) -> list[int]:
 
 def _cleanup_key_is_current(record: ObservationUpstreamKeyCleanup) -> bool:
     """Return True when local configuration still references the queued key."""
-    credentials = SpaceObservationCredential.objects.filter(
+    if record.upstream_api_key_id and SpaceObservationCredential.objects.filter(
         status=1,
         gmt_deleted__isnull=True,
         upstream_api_key_id=record.upstream_api_key_id,
-    )
-    if record.public_key:
-        credentials = credentials | SpaceObservationCredential.objects.filter(
-            status=1,
-            gmt_deleted__isnull=True,
-            public_key=record.public_key,
-        )
-    if credentials.exists():
+    ).exists():
+        return True
+    if record.public_key and SpaceObservationCredential.objects.filter(
+        status=1,
+        gmt_deleted__isnull=True,
+        public_key=record.public_key,
+    ).exists():
         return True
     if not record.public_key:
         return False
@@ -699,29 +709,54 @@ def retry_pending_upstream_key_cleanups(
             continue
         upstream_project_id, upstream_api_key_id, public_key, provider = claimed
         errors: list[str] = []
-        removed = False
-        try:
-            removed = bool(
-                provider.delete_api_key(
-                    upstream_project_id,
-                    upstream_api_key_id,
-                )
-            )
-        except Exception as exc:
-            errors.append(f"delete={type(exc).__name__}")
-
-        remaining_key_id = None
-        lookup_succeeded = False
-        if public_key:
+        resolved_api_key_id = upstream_api_key_id
+        if not resolved_api_key_id:
             try:
-                remaining_key_id = provider.find_api_key_id(
+                resolved_api_key_id = provider.find_api_key_id(
                     upstream_project_id,
                     public_key,
                 )
             except Exception as exc:
-                errors.append(f"lookup={type(exc).__name__}")
+                errors.append(f"id-lookup={type(exc).__name__}")
             else:
-                lookup_succeeded = True
+                if not resolved_api_key_id:
+                    errors.append("id-not-found")
+
+        if resolved_api_key_id and resolved_api_key_id != upstream_api_key_id:
+            # Persist the resolved ID before deletion so a later retry can
+            # verify the key is gone even if this process stops mid-cleanup.
+            ObservationUpstreamKeyCleanup.objects.filter(
+                pk=cleanup_id,
+                status=2,
+            ).update(
+                upstream_api_key_id=resolved_api_key_id,
+                gmt_modified=timezone.now(),
+            )
+
+        removed = False
+        remaining_key_id = None
+        lookup_succeeded = False
+        if resolved_api_key_id:
+            try:
+                removed = bool(
+                    provider.delete_api_key(
+                        upstream_project_id,
+                        resolved_api_key_id,
+                    )
+                )
+            except Exception as exc:
+                errors.append(f"delete={type(exc).__name__}")
+
+            if public_key:
+                try:
+                    remaining_key_id = provider.find_api_key_id(
+                        upstream_project_id,
+                        public_key,
+                    )
+                except Exception as exc:
+                    errors.append(f"lookup={type(exc).__name__}")
+                else:
+                    lookup_succeeded = True
 
         with transaction.atomic():
             current = (
@@ -732,28 +767,37 @@ def retry_pending_upstream_key_cleanups(
             if current is None:
                 summary["resolved"] += 1
                 continue
-            if public_key and lookup_succeeded and not remaining_key_id:
+            if (
+                resolved_api_key_id
+                and public_key
+                and lookup_succeeded
+                and not remaining_key_id
+            ):
                 current.delete()
                 summary["resolved"] += 1
                 continue
-            if not public_key and removed:
+            if not public_key and resolved_api_key_id and removed:
                 current.delete()
                 summary["resolved"] += 1
                 continue
-            if public_key and lookup_succeeded:
+            if resolved_api_key_id and public_key and lookup_succeeded:
                 errors.append("old-key-still-present")
             elif not public_key:
                 errors.append("old-key-unverified")
 
+            update_fields = [
+                "attempts",
+                "last_error",
+                "gmt_modified",
+            ]
+            if resolved_api_key_id and (
+                resolved_api_key_id != current.upstream_api_key_id
+            ):
+                current.upstream_api_key_id = resolved_api_key_id
+                update_fields.append("upstream_api_key_id")
             current.attempts = (current.attempts or 0) + 1
             current.last_error = "; ".join(errors)
-            current.save(
-                update_fields=[
-                    "attempts",
-                    "last_error",
-                    "gmt_modified",
-                ]
-            )
+            current.save(update_fields=update_fields)
             summary["pending"] += 1
     return summary
 
@@ -806,15 +850,22 @@ def regenerate_credential(
                     )
                 new_pair = provider.create_api_key(project.upstream_project_id)
                 if not new_pair.api_key_id:
-                    new_pair.api_key_id = provider.find_api_key_id(
-                        project.upstream_project_id,
-                        new_pair.public_key,
-                    )
+                    try:
+                        new_pair.api_key_id = provider.find_api_key_id(
+                            project.upstream_project_id,
+                            new_pair.public_key,
+                        )
+                    except Exception as exc:
+                        raise CredentialKeyIdUnavailable(
+                            new_pair.public_key,
+                            f"id-lookup={type(exc).__name__}",
+                        ) from exc
                 if new_pair.api_key_id:
                     replacement = (new_pair.api_key_id, new_pair.public_key)
                 else:
-                    raise CredentialRevocationError(
-                        "new upstream observation key id is unavailable"
+                    raise CredentialKeyIdUnavailable(
+                        new_pair.public_key,
+                        "id-not-found",
                     )
             else:
                 scope = locked.scope.upper()
@@ -855,6 +906,14 @@ def regenerate_credential(
                 _stage_upstream_key_cleanup(
                     project, old_api_key_id, old_public_key
                 )
+    except CredentialKeyIdUnavailable as exc:
+        _try_record_upstream_key_cleanup(
+            project,
+            "",
+            exc.public_key,
+            f"new-key-id-unresolved:{exc.detail}",
+        )
+        raise
     except Exception as exc:
         if not replacement:
             raise

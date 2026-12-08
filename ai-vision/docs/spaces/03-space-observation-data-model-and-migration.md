@@ -162,6 +162,7 @@
 3. 提交成功后吊销旧 Key，避免旧 Key 已吊销但数据库回滚
 4. 如果旧 Key 吊销失败且确认旧 Key 仍存在，恢复原凭证和 `DataSource` 并删除新 Key；清理任务在发送 DELETE 前必须先把清理记录标记为 `status=2`（已发起吊销），此后即使删除或列表校验结果未知，也不再允许恢复旧 Key，而是保留新 Key 并继续重试
 5. 事务回滚或提交结果未知时按持久化状态对账：已提交则继续吊销旧 Key；未提交则清理新 Key；无法确认时保留 `ObservationUpstreamKeyCleanup` 记录，便于后续清理
+6. 新 Key 创建响应缺少 ID 时按 public key 反查；仍无法解析时回滚本地凭证变更，但按 endpoint、upstream project 和 public key 持久化清理记录。重试任务先解析 ID，再执行 DELETE 和列表校验
 
 ## 3. 状态机设计
 
