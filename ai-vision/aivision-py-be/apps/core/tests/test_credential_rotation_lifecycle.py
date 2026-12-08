@@ -3,6 +3,8 @@
 from django.test import TestCase, override_settings
 
 from apps.core.models import (
+    AgentTypeConfig,
+    DataSource,
     ObservationEndpointConfig,
     Space,
     SpaceObservationCredential,
@@ -43,6 +45,21 @@ class RecordingProvider:
     def delete_api_key(self, project_id, api_key_id):
         self.deleted.append((project_id, api_key_id))
         return self.delete_result
+
+
+class SequencedProvider(RecordingProvider):
+    def __init__(self):
+        super().__init__()
+        self._counter = 0
+
+    def create_api_key(self, project_id):
+        self._counter += 1
+        self.created.append(project_id)
+        return CredentialPair(
+            public_key=f"pk-new-{self._counter}",
+            secret_key=f"sk-new-{self._counter}",
+            api_key_id=f"key-new-{self._counter}",
+        )
 
 
 @override_settings(CREDENTIAL_ENCRYPTION_KEY="credential-rotation-test")
@@ -127,12 +144,36 @@ class CredentialRotationLifecycleTests(TestCase):
         )
         self.assertEqual(provider.deleted, [("project-1", "key-legacy")])
 
+    def test_overlapping_rotations_revoke_the_intermediate_key(self):
+        self.project.upstream_project_id = "project-1"
+        self.project.save(update_fields=["upstream_project_id"])
+        self.credential.upstream_api_key_id = "key-old"
+        self.credential.save(update_fields=["upstream_api_key_id"])
+        stale = SpaceObservationCredential.objects.get(pk=self.credential.pk)
+        provider = SequencedProvider()
+
+        first = regenerate_credential(self.credential, provider)
+        second = regenerate_credential(stale, provider)
+
+        self.assertEqual(first["public_key"], "pk-new-1")
+        self.assertEqual(second["public_key"], "pk-new-2")
+        self.credential.refresh_from_db()
+        self.assertEqual(self.credential.public_key, "pk-new-2")
+        self.assertEqual(self.credential.upstream_api_key_id, "key-new-2")
+        self.assertEqual(
+            provider.deleted,
+            [("project-1", "key-old"), ("project-1", "key-new-1")],
+        )
+
     def test_revocation_failure_rolls_back_the_local_rotation(self):
         self.project.upstream_project_id = "project-1"
         self.project.save(update_fields=["upstream_project_id"])
         self.credential.upstream_api_key_id = "key-old"
         self.credential.save(update_fields=["upstream_api_key_id"])
-        provider = RecordingProvider(delete_result=False)
+        provider = RecordingProvider(
+            old_api_key_id="key-old",
+            delete_result=False,
+        )
 
         with self.assertRaises(CredentialRevocationError):
             regenerate_credential(self.credential, provider)
@@ -145,4 +186,80 @@ class CredentialRotationLifecycleTests(TestCase):
         self.assertEqual(
             provider.deleted,
             [("project-1", "key-old"), ("project-1", "key-new")],
+        )
+        self.assertEqual(
+            provider.find_calls,
+            [("project-1", self.old_public_key)],
+        )
+
+    def test_timeout_after_successful_delete_keeps_the_new_key(self):
+        self.project.upstream_project_id = "project-1"
+        self.project.save(update_fields=["upstream_project_id"])
+        self.credential.upstream_api_key_id = "key-old"
+        self.credential.save(update_fields=["upstream_api_key_id"])
+        provider = RecordingProvider(old_api_key_id="", delete_result=False)
+
+        rotated = regenerate_credential(self.credential, provider)
+
+        self.credential.refresh_from_db()
+        self.assertEqual(rotated["public_key"], "pk-new")
+        self.assertEqual(self.credential.public_key, "pk-new")
+        self.assertEqual(provider.deleted, [("project-1", "key-old")])
+        self.assertEqual(
+            provider.find_calls,
+            [("project-1", self.old_public_key)],
+        )
+
+    def test_read_rotation_updates_langfuse_datasource_config(self):
+        self.project.upstream_project_id = "project-1"
+        self.project.save(update_fields=["upstream_project_id"])
+        self.credential.upstream_api_key_id = "key-old"
+        self.credential.save(update_fields=["upstream_api_key_id"])
+        agent_type = AgentTypeConfig.objects.create(
+            agent_name="rotation-datasource",
+            agent_product="RotationDatasource",
+        )
+        other_agent_type = AgentTypeConfig.objects.create(
+            agent_name="rotation-datasource-other",
+            agent_product="RotationDatasourceOther",
+        )
+        datasource = DataSource.objects.create(
+            agent_type=agent_type,
+            datasource_type="traces",
+            source_system="langfuse",
+            enabled=1,
+            config={
+                "langfuse_host": self.endpoint.base_url,
+                "langfuse_project_id": "project-1",
+                "langfuse_public_key": self.old_public_key,
+                "langfuse_secret_key": self.old_secret_key,
+            },
+        )
+        other_datasource = DataSource.objects.create(
+            agent_type=other_agent_type,
+            datasource_type="traces",
+            source_system="langfuse",
+            enabled=1,
+            config={
+                "langfuse_host": self.endpoint.base_url,
+                "langfuse_project_id": "project-2",
+                "langfuse_public_key": "pk-other",
+                "langfuse_secret_key": "sk-other",
+            },
+        )
+
+        regenerate_credential(self.credential, RecordingProvider())
+
+        datasource.refresh_from_db()
+        other_datasource.refresh_from_db()
+        self.assertEqual(datasource.config["langfuse_public_key"], "pk-new")
+        self.assertEqual(datasource.config["langfuse_secret_key"], "sk-new")
+        self.assertEqual(
+            other_datasource.config,
+            {
+                "langfuse_host": self.endpoint.base_url,
+                "langfuse_project_id": "project-2",
+                "langfuse_public_key": "pk-other",
+                "langfuse_secret_key": "sk-other",
+            },
         )

@@ -181,6 +181,36 @@ def reveal_credential(credential: SpaceObservationCredential) -> dict:
     }
 
 
+def _sync_langfuse_datasource_credential(
+    project: SpaceObservationProject,
+    old_public_key: str,
+    new_pair: CredentialPair,
+) -> None:
+    """Keep DataSource copies of the READ key in sync with credential rotation."""
+    from apps.core.models import DataSource
+
+    project_id = project.upstream_project_id or ""
+    for datasource in DataSource.objects.filter(
+        datasource_type="traces",
+        source_system="langfuse",
+        gmt_deleted__isnull=True,
+    ):
+        config = datasource.config if isinstance(datasource.config, dict) else {}
+        matches_key = bool(old_public_key) and (
+            config.get("langfuse_public_key") == old_public_key
+        )
+        matches_project = bool(project_id) and (
+            config.get("langfuse_project_id") == project_id
+        )
+        if not (matches_key or matches_project):
+            continue
+        updated = dict(config)
+        updated["langfuse_public_key"] = new_pair.public_key
+        updated["langfuse_secret_key"] = new_pair.secret_key
+        datasource.config = updated
+        datasource.save(update_fields=["config", "gmt_modified"])
+
+
 def regenerate_credential(
     credential: SpaceObservationCredential,
     provider: CredentialProvider | None = None,
@@ -192,33 +222,42 @@ def regenerate_credential(
 
     返回新生成的完整 Key（仅本次返回）。
     """
-    project = credential.space_observation_project
-    old_public_key = credential.public_key
-    old_api_key_id = credential.upstream_api_key_id or ""
-
-    if project.upstream_project_id:
-        if not provider:
-            raise ValueError("upstream 模式需要提供 CredentialProvider")
-        if not old_api_key_id:
-            old_api_key_id = provider.find_api_key_id(
-                project.upstream_project_id, old_public_key
+    with transaction.atomic():
+        locked = (
+            SpaceObservationCredential.objects.select_for_update()
+            .select_related("space_observation_project")
+            .get(
+                pk=credential.pk,
+                status=1,
+                gmt_deleted__isnull=True,
             )
-        new_pair = provider.create_api_key(project.upstream_project_id)
-    else:
-        scope = credential.scope.upper()
-        if scope == "READ":
-            new_pair = _new_gateway_credential_pair("pk_aiv_read", "sk_aiv_read")
-        else:
-            new_pair = _new_gateway_credential_pair("pk_aiv_write", "sk_aiv_write")
+        )
+        project = locked.space_observation_project
+        old_public_key = locked.public_key
+        old_api_key_id = locked.upstream_api_key_id or ""
 
-    credential.public_key = new_pair.public_key
-    credential.secret_hash = hash_secret(new_pair.secret_key)
-    credential.secret_ciphertext = encrypt_secret(new_pair.secret_key)
-    credential.upstream_api_key_id = new_pair.api_key_id or ""
-    credential.rotated_at = timezone.now()
-    try:
-        with transaction.atomic():
-            credential.save(
+        if project.upstream_project_id:
+            if not provider:
+                raise ValueError("upstream 模式需要提供 CredentialProvider")
+            if not old_api_key_id:
+                old_api_key_id = provider.find_api_key_id(
+                    project.upstream_project_id, old_public_key
+                )
+            new_pair = provider.create_api_key(project.upstream_project_id)
+        else:
+            scope = locked.scope.upper()
+            if scope == "READ":
+                new_pair = _new_gateway_credential_pair("pk_aiv_read", "sk_aiv_read")
+            else:
+                new_pair = _new_gateway_credential_pair("pk_aiv_write", "sk_aiv_write")
+
+        locked.public_key = new_pair.public_key
+        locked.secret_hash = hash_secret(new_pair.secret_key)
+        locked.secret_ciphertext = encrypt_secret(new_pair.secret_key)
+        locked.upstream_api_key_id = new_pair.api_key_id or ""
+        locked.rotated_at = timezone.now()
+        try:
+            locked.save(
                 update_fields=[
                     "public_key",
                     "secret_hash",
@@ -228,28 +267,36 @@ def regenerate_credential(
                     "gmt_modified",
                 ]
             )
+            if locked.scope.upper() == "READ":
+                _sync_langfuse_datasource_credential(
+                    project, old_public_key, new_pair
+                )
             if project.upstream_project_id and old_api_key_id:
                 if not provider.delete_api_key(
                     project.upstream_project_id, old_api_key_id
                 ):
-                    raise CredentialRevocationError(
-                        "failed to revoke old upstream observation key"
+                    remaining_key_id = provider.find_api_key_id(
+                        project.upstream_project_id, old_public_key
                     )
-    except Exception:
-        if project.upstream_project_id and new_pair.api_key_id:
-            try:
-                provider.delete_api_key(
-                    project.upstream_project_id, new_pair.api_key_id
-                )
-            except Exception:
-                logger.warning("Failed to clean up new upstream observation key")
-        raise
+                    if remaining_key_id:
+                        raise CredentialRevocationError(
+                            "failed to revoke old upstream observation key"
+                        )
+        except Exception:
+            if project.upstream_project_id and new_pair.api_key_id:
+                try:
+                    provider.delete_api_key(
+                        project.upstream_project_id, new_pair.api_key_id
+                    )
+                except Exception:
+                    logger.warning("Failed to clean up new upstream observation key")
+            raise
 
-    return {
-        "public_key": new_pair.public_key,
-        "secret_key": new_pair.secret_key,
-        "scope": credential.scope,
-    }
+        return {
+            "public_key": new_pair.public_key,
+            "secret_key": new_pair.secret_key,
+            "scope": locked.scope,
+        }
 
 
 def mask_public_key(public_key: str) -> str:
