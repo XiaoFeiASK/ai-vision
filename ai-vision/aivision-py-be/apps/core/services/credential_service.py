@@ -229,13 +229,13 @@ def _sync_langfuse_datasource_credential(
     return snapshots
 
 
-def _record_upstream_key_cleanup(
+def _upsert_upstream_key_cleanup(
     project: SpaceObservationProject,
     api_key_id: str,
     public_key: str,
     detail: str,
-) -> None:
-    ObservationUpstreamKeyCleanup.objects.update_or_create(
+) -> ObservationUpstreamKeyCleanup:
+    cleanup, created = ObservationUpstreamKeyCleanup.objects.get_or_create(
         endpoint_config=project.endpoint_config,
         upstream_project_id=project.upstream_project_id,
         upstream_api_key_id=api_key_id,
@@ -245,6 +245,31 @@ def _record_upstream_key_cleanup(
             "last_error": detail,
         },
     )
+    if created:
+        return cleanup
+    cleanup.public_key = public_key
+    cleanup.last_error = detail
+    cleanup.save(
+        update_fields=[
+            "public_key",
+            "last_error",
+            "gmt_modified",
+        ]
+    )
+    ObservationUpstreamKeyCleanup.objects.filter(
+        pk=cleanup.pk,
+        status=0,
+    ).update(status=1, gmt_modified=timezone.now())
+    return cleanup
+
+
+def _record_upstream_key_cleanup(
+    project: SpaceObservationProject,
+    api_key_id: str,
+    public_key: str,
+    detail: str,
+) -> None:
+    _upsert_upstream_key_cleanup(project, api_key_id, public_key, detail)
     logger.warning("Retained upstream observation key cleanup record")
 
 
@@ -265,15 +290,11 @@ def _stage_upstream_key_cleanup(
     api_key_id: str,
     public_key: str,
 ) -> None:
-    ObservationUpstreamKeyCleanup.objects.update_or_create(
-        endpoint_config=project.endpoint_config,
-        upstream_project_id=project.upstream_project_id,
-        upstream_api_key_id=api_key_id,
-        defaults={
-            "public_key": public_key,
-            "status": 1,
-            "last_error": "old-key-revocation-pending",
-        },
+    _upsert_upstream_key_cleanup(
+        project,
+        api_key_id,
+        public_key,
+        "old-key-revocation-pending",
     )
 
 
@@ -381,6 +402,7 @@ def _reconcile_failed_replacement(
 
 def _restore_rotated_credential(
     credential_id: int,
+    project: SpaceObservationProject,
     old_values: dict,
     old_api_key_id: str,
     datasource_snapshots: list[tuple[int, dict]],
@@ -392,6 +414,20 @@ def _restore_rotated_credential(
 
     try:
         with transaction.atomic():
+            cleanup = (
+                ObservationUpstreamKeyCleanup.objects.select_for_update()
+                .filter(
+                    endpoint_config=project.endpoint_config,
+                    upstream_project_id=project.upstream_project_id,
+                    upstream_api_key_id=old_api_key_id,
+                )
+                .first()
+            )
+            if cleanup is None or cleanup.status != 1:
+                # A cleanup worker may have claimed the old key before this
+                # restore started. Its revocation attempt may have succeeded,
+                # so keep the replacement instead of restoring the old key.
+                return False
             current = SpaceObservationCredential.objects.select_for_update().get(
                 pk=credential_id
             )
@@ -419,13 +455,7 @@ def _restore_rotated_credential(
                     continue
                 datasource.config = old_config
                 datasource.save(update_fields=["config", "gmt_modified"])
-            ObservationUpstreamKeyCleanup.objects.filter(
-                endpoint_config=current.space_observation_project.endpoint_config,
-                upstream_project_id=(
-                    current.space_observation_project.upstream_project_id
-                ),
-                upstream_api_key_id=old_api_key_id,
-            ).delete()
+            cleanup.delete()
     except Exception:
         logger.exception("Failed to restore the previous observation credential")
         return False
@@ -478,6 +508,7 @@ def _revoke_old_upstream_key_after_commit(
 
     if _restore_rotated_credential(
         credential_id,
+        project,
         old_values,
         old_api_key_id,
         datasource_snapshots,
@@ -555,70 +586,171 @@ def _provider_for_cleanup(
     )
 
 
+def _pending_upstream_key_cleanup_ids(limit: int) -> list[int]:
+    return list(
+        ObservationUpstreamKeyCleanup.objects.filter(
+            status__in=(1, 2),
+            gmt_deleted__isnull=True,
+        )
+        .order_by("gmt_create")
+        .values_list("pk", flat=True)[:limit]
+    )
+
+
+def _cleanup_key_is_current(record: ObservationUpstreamKeyCleanup) -> bool:
+    """Return True when local configuration still references the queued key."""
+    credentials = SpaceObservationCredential.objects.filter(
+        status=1,
+        gmt_deleted__isnull=True,
+        upstream_api_key_id=record.upstream_api_key_id,
+    )
+    if record.public_key:
+        credentials = credentials | SpaceObservationCredential.objects.filter(
+            status=1,
+            gmt_deleted__isnull=True,
+            public_key=record.public_key,
+        )
+    if credentials.exists():
+        return True
+    if not record.public_key:
+        return False
+
+    from apps.core.models import DataSource
+
+    for datasource in DataSource.objects.filter(
+        datasource_type="traces",
+        source_system="langfuse",
+        gmt_deleted__isnull=True,
+    ):
+        config = datasource.config if isinstance(datasource.config, dict) else {}
+        if config.get("langfuse_public_key") == record.public_key:
+            return True
+    return False
+
+
 def retry_pending_upstream_key_cleanups(
     provider_factory=None,
     limit: int = 100,
 ) -> dict[str, int]:
     """Retry upstream key revocations that were not confirmed.
 
-    A record is cleared only after the upstream key listing confirms that the
-    old public key is gone. Unconfirmed records remain pending with an updated
-    attempt count and last error so operators can investigate.
+    Each record is re-read under a row lock before use so a concurrent
+    credential restore can win the race safely. Before sending DELETE, the
+    worker durably claims the record (status 2), which prevents a concurrent
+    rollback from restoring a key whose deletion may have succeeded. A record
+    is cleared only after the upstream key listing confirms that the public key
+    is gone, and a key still referenced by local configuration is never
+    deleted. Unresolved records remain pending with an updated attempt count
+    and last error so operators can investigate.
     """
-    records = list(
-        ObservationUpstreamKeyCleanup.objects.select_related("endpoint_config")
-        .filter(status=1, gmt_deleted__isnull=True)
-        .order_by("gmt_create")[:limit]
-    )
     summary = {"attempted": 0, "resolved": 0, "pending": 0}
-    for record in records:
-        summary["attempted"] += 1
-        endpoint = record.endpoint_config
-        provider = (
-            provider_factory(endpoint)
-            if provider_factory
-            else _provider_for_cleanup(endpoint)
-        )
+    for cleanup_id in _pending_upstream_key_cleanup_ids(limit):
+        claimed = None
+        with transaction.atomic():
+            record = (
+                ObservationUpstreamKeyCleanup.objects.select_for_update()
+                .select_related("endpoint_config")
+                .filter(
+                    pk=cleanup_id,
+                    status__in=(1, 2),
+                    gmt_deleted__isnull=True,
+                )
+                .first()
+            )
+            if record is None:
+                continue
+            summary["attempted"] += 1
+            if _cleanup_key_is_current(record):
+                record.attempts = (record.attempts or 0) + 1
+                record.last_error = "key-is-current"
+                record.save(
+                    update_fields=[
+                        "attempts",
+                        "last_error",
+                        "gmt_modified",
+                    ]
+                )
+                summary["pending"] += 1
+                continue
+
+            endpoint = record.endpoint_config
+            provider = (
+                provider_factory(endpoint)
+                if provider_factory
+                else _provider_for_cleanup(endpoint)
+            )
+            record.status = 2
+            record.last_error = "revocation-claimed"
+            record.save(
+                update_fields=["status", "attempts", "last_error", "gmt_modified"]
+            )
+            claimed = (
+                record.upstream_project_id,
+                record.upstream_api_key_id,
+                record.public_key,
+                provider,
+            )
+
+        if claimed is None:
+            continue
+        upstream_project_id, upstream_api_key_id, public_key, provider = claimed
         errors: list[str] = []
         removed = False
         try:
             removed = bool(
                 provider.delete_api_key(
-                    record.upstream_project_id,
-                    record.upstream_api_key_id,
+                    upstream_project_id,
+                    upstream_api_key_id,
                 )
             )
         except Exception as exc:
             errors.append(f"delete={type(exc).__name__}")
 
-        if record.public_key:
+        remaining_key_id = None
+        lookup_succeeded = False
+        if public_key:
             try:
                 remaining_key_id = provider.find_api_key_id(
-                    record.upstream_project_id,
-                    record.public_key,
+                    upstream_project_id,
+                    public_key,
                 )
             except Exception as exc:
                 errors.append(f"lookup={type(exc).__name__}")
             else:
-                if not remaining_key_id:
-                    record.delete()
-                    summary["resolved"] += 1
-                    continue
-                errors.append("old-key-still-present")
-        elif removed:
-            record.delete()
-            summary["resolved"] += 1
-            continue
-        else:
-            errors.append("old-key-unverified")
+                lookup_succeeded = True
 
-        record.status = 1
-        record.attempts = (record.attempts or 0) + 1
-        record.last_error = "; ".join(errors)
-        record.save(
-            update_fields=["status", "attempts", "last_error", "gmt_modified"]
-        )
-        summary["pending"] += 1
+        with transaction.atomic():
+            current = (
+                ObservationUpstreamKeyCleanup.objects.select_for_update()
+                .filter(pk=cleanup_id, status=2, gmt_deleted__isnull=True)
+                .first()
+            )
+            if current is None:
+                summary["resolved"] += 1
+                continue
+            if public_key and lookup_succeeded and not remaining_key_id:
+                current.delete()
+                summary["resolved"] += 1
+                continue
+            if not public_key and removed:
+                current.delete()
+                summary["resolved"] += 1
+                continue
+            if public_key and lookup_succeeded:
+                errors.append("old-key-still-present")
+            elif not public_key:
+                errors.append("old-key-unverified")
+
+            current.attempts = (current.attempts or 0) + 1
+            current.last_error = "; ".join(errors)
+            current.save(
+                update_fields=[
+                    "attempts",
+                    "last_error",
+                    "gmt_modified",
+                ]
+            )
+            summary["pending"] += 1
     return summary
 
 

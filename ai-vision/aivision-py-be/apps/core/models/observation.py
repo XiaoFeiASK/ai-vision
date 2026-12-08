@@ -177,6 +177,7 @@ class ObservationUpstreamKeyCleanup(models.Model):
     STATUS_CHOICES = [
         (0, "Resolved"),
         (1, "Pending"),
+        (2, "Revocation claimed"),
     ]
 
     endpoint_config = models.ForeignKey(

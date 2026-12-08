@@ -23,6 +23,9 @@ from apps.core.services.credential_provider import (
 from apps.core.services.credential_service import (
     CredentialRevocationError,
     CredentialRevocationPending,
+    _pending_upstream_key_cleanup_ids,
+    _record_upstream_key_cleanup,
+    _restore_rotated_credential,
     encrypt_secret,
     hash_secret,
     regenerate_credential,
@@ -98,6 +101,17 @@ class UnknownStateProvider(RecordingProvider):
         raise RuntimeError("key listing unavailable")
 
 
+class DeleteThenLookupFailureProvider(RecordingProvider):
+    """DELETE succeeds, but the key listing cannot be read afterwards."""
+
+    def __init__(self):
+        super().__init__(delete_result=True)
+
+    def find_api_key_id(self, project_id, public_key):
+        self.find_calls.append((project_id, public_key))
+        raise RuntimeError("key listing unavailable")
+
+
 class CredentialRotationFixture:
     def setUp(self):
         self.user = create_local_user("credential-rotation-owner")
@@ -131,6 +145,20 @@ class CredentialRotationFixture:
             secret_hash=hash_secret(self.old_secret_key),
             secret_ciphertext=encrypt_secret(self.old_secret_key),
             status=1,
+        )
+
+    def activate_replacement(self):
+        self.credential.public_key = "pk-current"
+        self.credential.secret_hash = hash_secret("sk-current")
+        self.credential.secret_ciphertext = encrypt_secret("sk-current")
+        self.credential.upstream_api_key_id = "key-current"
+        self.credential.save(
+            update_fields=[
+                "public_key",
+                "secret_hash",
+                "secret_ciphertext",
+                "upstream_api_key_id",
+            ]
         )
 
 
@@ -301,6 +329,7 @@ class CredentialRotationLifecycleTests(CredentialRotationFixture, TestCase):
         )
 
     def test_retry_pending_cleanup_resolves_after_old_key_is_gone(self):
+        self.activate_replacement()
         cleanup = ObservationUpstreamKeyCleanup.objects.create(
             endpoint_config=self.endpoint,
             upstream_project_id="project-1",
@@ -324,6 +353,7 @@ class CredentialRotationLifecycleTests(CredentialRotationFixture, TestCase):
         )
 
     def test_retry_pending_cleanup_keeps_record_while_old_key_remains(self):
+        self.activate_replacement()
         cleanup = ObservationUpstreamKeyCleanup.objects.create(
             endpoint_config=self.endpoint,
             upstream_project_id="project-1",
@@ -343,11 +373,12 @@ class CredentialRotationLifecycleTests(CredentialRotationFixture, TestCase):
         self.assertEqual(
             summary, {"attempted": 1, "resolved": 0, "pending": 1}
         )
-        self.assertEqual(cleanup.status, 1)
+        self.assertEqual(cleanup.status, 2)
         self.assertEqual(cleanup.attempts, 1)
         self.assertIn("old-key-still-present", cleanup.last_error)
 
     def test_retry_pending_cleanup_keeps_record_when_lookup_fails(self):
+        self.activate_replacement()
         cleanup = ObservationUpstreamKeyCleanup.objects.create(
             endpoint_config=self.endpoint,
             upstream_project_id="project-1",
@@ -365,8 +396,172 @@ class CredentialRotationLifecycleTests(CredentialRotationFixture, TestCase):
         self.assertEqual(
             summary, {"attempted": 1, "resolved": 0, "pending": 1}
         )
+        self.assertEqual(cleanup.status, 2)
         self.assertEqual(cleanup.attempts, 1)
         self.assertIn("lookup=RuntimeError", cleanup.last_error)
+
+    def test_retry_pending_cleanup_does_not_delete_a_current_key(self):
+        self.project.upstream_project_id = "project-1"
+        self.project.save(update_fields=["upstream_project_id"])
+        self.credential.upstream_api_key_id = "key-old"
+        self.credential.save(update_fields=["upstream_api_key_id"])
+        cleanup = ObservationUpstreamKeyCleanup.objects.create(
+            endpoint_config=self.endpoint,
+            upstream_project_id="project-1",
+            upstream_api_key_id="key-old",
+            public_key=self.old_public_key,
+            status=1,
+        )
+        provider = RecordingProvider(delete_result=True)
+
+        summary = retry_pending_upstream_key_cleanups(
+            provider_factory=lambda endpoint: provider
+        )
+
+        cleanup.refresh_from_db()
+        self.assertEqual(provider.deleted, [])
+        self.assertEqual(
+            summary, {"attempted": 1, "resolved": 0, "pending": 1}
+        )
+        self.assertEqual(cleanup.attempts, 1)
+        self.assertEqual(cleanup.last_error, "key-is-current")
+        self.assertEqual(cleanup.status, 1)
+
+    def test_claimed_cleanup_blocks_a_later_restore(self):
+        self.project.upstream_project_id = "project-1"
+        self.project.save(update_fields=["upstream_project_id"])
+        self.credential.upstream_api_key_id = "key-old"
+        self.credential.save(update_fields=["upstream_api_key_id"])
+        self.credential.refresh_from_db()
+        old_values = {
+            "public_key": self.credential.public_key,
+            "secret_hash": self.credential.secret_hash,
+            "secret_ciphertext": self.credential.secret_ciphertext,
+            "upstream_api_key_id": self.credential.upstream_api_key_id,
+            "rotated_at": self.credential.rotated_at,
+        }
+        self.credential.public_key = "pk-new"
+        self.credential.secret_hash = hash_secret("sk-new")
+        self.credential.secret_ciphertext = encrypt_secret("sk-new")
+        self.credential.upstream_api_key_id = "key-new"
+        self.credential.save(
+            update_fields=[
+                "public_key",
+                "secret_hash",
+                "secret_ciphertext",
+                "upstream_api_key_id",
+            ]
+        )
+        cleanup = ObservationUpstreamKeyCleanup.objects.create(
+            endpoint_config=self.endpoint,
+            upstream_project_id="project-1",
+            upstream_api_key_id="key-old",
+            public_key=self.old_public_key,
+            status=1,
+        )
+        provider = DeleteThenLookupFailureProvider()
+
+        summary = retry_pending_upstream_key_cleanups(
+            provider_factory=lambda endpoint: provider
+        )
+
+        cleanup.refresh_from_db()
+        self.assertEqual(
+            summary, {"attempted": 1, "resolved": 0, "pending": 1}
+        )
+        self.assertEqual(cleanup.status, 2)
+        self.assertEqual(provider.deleted, [("project-1", "key-old")])
+        _record_upstream_key_cleanup(
+            self.project,
+            "key-old",
+            self.old_public_key,
+            "old-key-revocation-unconfirmed-after-restore",
+        )
+        cleanup.refresh_from_db()
+        self.assertEqual(cleanup.status, 2)
+        self.assertFalse(
+            _restore_rotated_credential(
+                self.credential.pk,
+                self.project,
+                old_values,
+                "key-old",
+                [],
+                "key-new",
+                "pk-new",
+            )
+        )
+        self.credential.refresh_from_db()
+        self.assertEqual(self.credential.public_key, "pk-new")
+        self.assertEqual(self.credential.upstream_api_key_id, "key-new")
+
+    def test_retry_reloads_cleanup_after_rotation_restores_old_key(self):
+        self.project.upstream_project_id = "project-1"
+        self.project.save(update_fields=["upstream_project_id"])
+        self.credential.upstream_api_key_id = "key-old"
+        self.credential.save(update_fields=["upstream_api_key_id"])
+        self.credential.refresh_from_db()
+        old_values = {
+            "public_key": self.credential.public_key,
+            "secret_hash": self.credential.secret_hash,
+            "secret_ciphertext": self.credential.secret_ciphertext,
+            "upstream_api_key_id": self.credential.upstream_api_key_id,
+            "rotated_at": self.credential.rotated_at,
+        }
+        self.credential.public_key = "pk-new"
+        self.credential.secret_hash = hash_secret("sk-new")
+        self.credential.secret_ciphertext = encrypt_secret("sk-new")
+        self.credential.upstream_api_key_id = "key-new"
+        self.credential.save(
+            update_fields=[
+                "public_key",
+                "secret_hash",
+                "secret_ciphertext",
+                "upstream_api_key_id",
+            ]
+        )
+        cleanup = ObservationUpstreamKeyCleanup.objects.create(
+            endpoint_config=self.endpoint,
+            upstream_project_id="project-1",
+            upstream_api_key_id="key-old",
+            public_key=self.old_public_key,
+            status=1,
+        )
+        provider = RecordingProvider(old_api_key_id="key-old", delete_result=True)
+
+        def select_then_restore(limit):
+            selected_ids = _pending_upstream_key_cleanup_ids(limit)
+            self.assertTrue(
+                _restore_rotated_credential(
+                    self.credential.pk,
+                    self.project,
+                    old_values,
+                    "key-old",
+                    [],
+                    "key-new",
+                    "pk-new",
+                )
+            )
+            return selected_ids
+
+        with patch(
+            "apps.core.services.credential_service."
+            "_pending_upstream_key_cleanup_ids",
+            side_effect=select_then_restore,
+        ):
+            summary = retry_pending_upstream_key_cleanups(
+                provider_factory=lambda endpoint: provider
+            )
+
+        self.assertEqual(provider.deleted, [])
+        self.assertEqual(
+            summary, {"attempted": 0, "resolved": 0, "pending": 0}
+        )
+        self.assertFalse(
+            ObservationUpstreamKeyCleanup.objects.filter(pk=cleanup.pk).exists()
+        )
+        self.credential.refresh_from_db()
+        self.assertEqual(self.credential.public_key, self.old_public_key)
+        self.assertEqual(self.credential.upstream_api_key_id, "key-old")
 
     def test_read_rotation_updates_langfuse_datasource_config(self):
         self.project.upstream_project_id = "project-1"

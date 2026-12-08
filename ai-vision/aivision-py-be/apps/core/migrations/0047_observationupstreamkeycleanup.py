@@ -18,7 +18,7 @@ class Migration(migrations.Migration):
                 ('upstream_project_id', models.CharField(max_length=128)),
                 ('upstream_api_key_id', models.CharField(max_length=256)),
                 ('public_key', models.CharField(blank=True, max_length=256)),
-                ('status', models.SmallIntegerField(choices=[(0, 'Resolved'), (1, 'Pending')], default=1)),
+                ('status', models.SmallIntegerField(choices=[(0, 'Resolved'), (1, 'Pending'), (2, 'Revocation claimed')], default=1)),
                 ('attempts', models.PositiveIntegerField(default=0)),
                 ('last_error', models.TextField(blank=True, null=True)),
                 ('gmt_create', models.DateTimeField(auto_now_add=True)),

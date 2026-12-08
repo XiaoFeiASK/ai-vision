@@ -160,7 +160,7 @@
 1. 通过 `CredentialProvider` 在 Langfuse 创建新 API Key
 2. 在一个事务中更新 `SpaceObservationCredential` 和 READ `DataSource`，同时写入旧 Key 的 pending 清理记录并提交，确保新 Key 和恢复状态先持久化
 3. 提交成功后吊销旧 Key，避免旧 Key 已吊销但数据库回滚
-4. 如果旧 Key 吊销失败且确认旧 Key 仍存在，恢复原凭证和 `DataSource` 并删除新 Key；结果未知时保留新 Key，并记录待清理的旧 Key
+4. 如果旧 Key 吊销失败且确认旧 Key 仍存在，恢复原凭证和 `DataSource` 并删除新 Key；清理任务在发送 DELETE 前必须先把清理记录标记为 `status=2`（已发起吊销），此后即使删除或列表校验结果未知，也不再允许恢复旧 Key，而是保留新 Key 并继续重试
 5. 事务回滚或提交结果未知时按持久化状态对账：已提交则继续吊销旧 Key；未提交则清理新 Key；无法确认时保留 `ObservationUpstreamKeyCleanup` 记录，便于后续清理
 
 ## 3. 状态机设计

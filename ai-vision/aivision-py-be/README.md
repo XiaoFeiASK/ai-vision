@@ -42,7 +42,9 @@ Langfuse 扩展开通接口使用 `LANGFUSE_INTERNAL_AUTH_VALUE`、`LANGFUSE_INT
 观测密钥轮换后，如果上游 Key 删除和列表校验都无法确认旧 Key 已失效，后端保留持久化清理记录，
 `POST /api/v1/spaces/{space_id}/credentials/{credential_id}/regenerate` 返回业务码 `3023`
 而不是成功。运维可运行 `python manage.py retry_upstream_key_cleanup`（可用 `--limit` 限制批量）
-重试删除；只有上游 Key 列表确认旧公钥已不存在时才会清除记录。
+重试删除；只有上游 Key 列表确认旧公钥已不存在时才会清除记录。重试任务会锁住清理记录，
+跳过仍被凭证或轨迹数据源引用的 Key，并在发送删除请求前持久化 `status=2`，避免与凭证恢复并发时
+删除刚恢复的 Key。
 
 模型连接测试 `POST /api/v1/spaces/{space_id}/diagnose/model-connection/{uuid}/test`
 会同步等待 AgentLens 的单次模型 probe。该操作的上游 timeout 为 195 秒，给模型 probe
