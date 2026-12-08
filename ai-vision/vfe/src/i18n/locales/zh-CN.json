@@ -2527,6 +2527,7 @@
       "regenerated": "观测密钥已重新生成",
       "regenerateFailed": "重新生成观测密钥失败",
       "regenerateProviderFailed": "重新生成观测密钥失败。请检查观测服务配置后重试。",
+      "regenerateRevocationPending": "观测密钥已更新，但旧密钥尚未确认撤销，已记录待重试。",
       "regenerateSpaceNotFound": "该空间已不存在。",
       "regenerateSpaceAccessLost": "你已无权访问该空间。",
       "credentialNotFound": "未找到观测密钥",

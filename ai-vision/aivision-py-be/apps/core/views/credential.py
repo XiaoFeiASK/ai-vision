@@ -5,7 +5,7 @@ import logging
 from rest_framework.views import APIView
 
 from ..models import Space, SpaceMember, SpaceOperationLog
-from ..services.operation_log_service import log_op
+from ..services.operation_log_service import log_op, log_operation
 from .common import success_response, error_response, check_space_access_or_error
 
 logger = logging.getLogger(__name__)
@@ -89,7 +89,10 @@ class CredentialRegenerateView(APIView):
             return error_response("仅管理员可重新生成凭证", 3020, status=403)
 
         from apps.core.models import SpaceObservationCredential
-        from apps.core.services.credential_service import regenerate_credential
+        from apps.core.services.credential_service import (
+            CredentialRevocationPending,
+            regenerate_credential,
+        )
         from apps.core.services.credential_provider import LangfuseCredentialProvider
 
         try:
@@ -121,6 +124,25 @@ class CredentialRegenerateView(APIView):
                 "detail": "重新生成 Key",
             }
             return success_response(result)
+        except CredentialRevocationPending as exc:
+            logger.warning(
+                "Credential regenerated with pending revocation "
+                "(credential_id=%s)",
+                credential.id,
+            )
+            log_operation(
+                space=space,
+                operator=request.user,
+                category=SpaceOperationLog.CATEGORY_KEY_OPERATION,
+                action="regenerate_key",
+                target_display=_scope_label(credential.scope),
+                detail="重新生成 Key（旧 Key 撤销待确认）",
+            )
+            return error_response(
+                "凭证已更新，但旧 Key 的撤销尚未确认，已记录待重试",
+                3023,
+                data=exc.rotation_result,
+            )
         except Exception as exc:
             logger.warning(
                 "Credential regeneration failed (credential_id=%s, error=%s)",

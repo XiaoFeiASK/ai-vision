@@ -2514,6 +2514,7 @@
       "regenerated": "観測キーを再生成しました",
       "regenerateFailed": "観測キーを再生成できませんでした",
       "regenerateProviderFailed": "観測キーを再生成できませんでした。観測サービスの設定を確認してから、もう一度お試しください。",
+      "regenerateRevocationPending": "観測キーは更新されましたが、古いキーの失効を確認できませんでした。再試行待ちとして記録しました。",
       "regenerateSpaceNotFound": "このスペースは存在しません。",
       "regenerateSpaceAccessLost": "このスペースへのアクセス権がありません。",
       "credentialNotFound": "観測キーが見つかりません",

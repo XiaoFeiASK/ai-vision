@@ -2535,6 +2535,7 @@
       "regenerated": "Observation key regenerated",
       "regenerateFailed": "Failed to regenerate observation key",
       "regenerateProviderFailed": "Failed to regenerate the observation key. Check the observability service configuration and try again.",
+      "regenerateRevocationPending": "Observation key updated, but the old key could not be confirmed revoked. A cleanup retry has been recorded.",
       "regenerateSpaceNotFound": "This space no longer exists.",
       "regenerateSpaceAccessLost": "You no longer have access to this space.",
       "credentialNotFound": "Observation key not found",

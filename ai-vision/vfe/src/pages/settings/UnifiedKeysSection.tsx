@@ -85,6 +85,8 @@ function regenerateErrorKey(code?: number | string) {
       return "spaceSettings.keys.credentialNotFound"
     case 3022:
       return "spaceSettings.keys.regenerateProviderFailed"
+    case 3023:
+      return "spaceSettings.keys.regenerateRevocationPending"
     default:
       return "spaceSettings.keys.regenerateFailed"
   }
@@ -237,14 +239,17 @@ export default function UnifiedKeysSection({
         toast.error(t(regenerateErrorKey(response.code)))
       }
     },
-    onError: (err) =>
-      toast.error(
-        t(
-          regenerateErrorKey(
-            err instanceof ApiBusinessError ? err.code : undefined
-          )
-        )
-      ),
+    onError: (err) => {
+      const code = err instanceof ApiBusinessError ? err.code : undefined
+      if (Number(code) === 3023) {
+        setRegenerateTarget(null)
+        queryClient.invalidateQueries({ queryKey: ["settings", spaceId] })
+        queryClient.invalidateQueries({ queryKey: ["space-keys", spaceId] })
+        toast.warning(t("spaceSettings.keys.regenerateRevocationPending"))
+        return
+      }
+      toast.error(t(regenerateErrorKey(code)))
+    },
   })
 
   const handleCopyCredential = async (

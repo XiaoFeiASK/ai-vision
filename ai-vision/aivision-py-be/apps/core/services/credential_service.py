@@ -20,7 +20,11 @@ from apps.core.models import (
     SpaceObservationCredential,
     SpaceObservationProject,
 )
-from apps.core.services.credential_provider import CredentialPair, CredentialProvider
+from apps.core.services.credential_provider import (
+    CredentialPair,
+    CredentialProvider,
+    LangfuseCredentialProvider,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -38,6 +42,14 @@ _PUBLIC_CREDENTIAL_MATERIAL = frozenset(
 
 class CredentialRevocationError(Exception):
     """Raised when an upstream credential could not be revoked during rotation."""
+
+
+class CredentialRevocationPending(CredentialRevocationError):
+    """Raised when the replacement is durable but old-key revocation is unconfirmed."""
+
+    def __init__(self, message: str, rotation_result: dict | None):
+        super().__init__(message)
+        self.rotation_result = rotation_result
 
 
 def _new_gateway_credential_pair(public_prefix: str, secret_prefix: str) -> CredentialPair:
@@ -430,8 +442,12 @@ def _revoke_old_upstream_key_after_commit(
     datasource_snapshots: list[tuple[int, dict]],
     new_api_key_id: str,
     new_public_key: str,
-) -> None:
-    """Revoke the old key after the replacement is durable."""
+) -> bool:
+    """Revoke the old key after the replacement is durable.
+
+    Returns False when the old key may still be valid and its revocation was
+    retained for a later retry. Raises when the rotation itself was rolled back.
+    """
     revocation_error = CredentialRevocationError(
         "failed to revoke old upstream observation key"
     )
@@ -442,7 +458,7 @@ def _revoke_old_upstream_key_after_commit(
         logger.warning("Failed to revoke old upstream observation key")
     if revoked:
         _try_clear_upstream_key_cleanup(project, old_api_key_id)
-        return
+        return True
 
     try:
         remaining_key_id = provider.find_api_key_id(
@@ -455,10 +471,10 @@ def _revoke_old_upstream_key_after_commit(
             old_public_key,
             f"old-key-revocation-unconfirmed:{type(exc).__name__}",
         )
-        return
+        return False
     if not remaining_key_id:
         _try_clear_upstream_key_cleanup(project, old_api_key_id)
-        return
+        return True
 
     if _restore_rotated_credential(
         credential_id,
@@ -512,6 +528,7 @@ def _revoke_old_upstream_key_after_commit(
         old_public_key,
         "old-key-revocation-unconfirmed-after-restore",
     )
+    return False
 
 
 def _replacement_is_current(credential_id: int, public_key: str) -> bool:
@@ -526,6 +543,83 @@ def _replacement_is_current(credential_id: int, public_key: str) -> bool:
         logger.exception("Failed to verify the current observation credential")
         return True
     return current_public_key == public_key
+
+
+def _provider_for_cleanup(
+    endpoint,
+) -> LangfuseCredentialProvider:
+    return LangfuseCredentialProvider(
+        base_url=endpoint.base_url,
+        admin_public_key=endpoint.admin_public_key or "",
+        admin_secret_ciphertext=endpoint.admin_secret_ciphertext or "",
+    )
+
+
+def retry_pending_upstream_key_cleanups(
+    provider_factory=None,
+    limit: int = 100,
+) -> dict[str, int]:
+    """Retry upstream key revocations that were not confirmed.
+
+    A record is cleared only after the upstream key listing confirms that the
+    old public key is gone. Unconfirmed records remain pending with an updated
+    attempt count and last error so operators can investigate.
+    """
+    records = list(
+        ObservationUpstreamKeyCleanup.objects.select_related("endpoint_config")
+        .filter(status=1, gmt_deleted__isnull=True)
+        .order_by("gmt_create")[:limit]
+    )
+    summary = {"attempted": 0, "resolved": 0, "pending": 0}
+    for record in records:
+        summary["attempted"] += 1
+        endpoint = record.endpoint_config
+        provider = (
+            provider_factory(endpoint)
+            if provider_factory
+            else _provider_for_cleanup(endpoint)
+        )
+        errors: list[str] = []
+        removed = False
+        try:
+            removed = bool(
+                provider.delete_api_key(
+                    record.upstream_project_id,
+                    record.upstream_api_key_id,
+                )
+            )
+        except Exception as exc:
+            errors.append(f"delete={type(exc).__name__}")
+
+        if record.public_key:
+            try:
+                remaining_key_id = provider.find_api_key_id(
+                    record.upstream_project_id,
+                    record.public_key,
+                )
+            except Exception as exc:
+                errors.append(f"lookup={type(exc).__name__}")
+            else:
+                if not remaining_key_id:
+                    record.delete()
+                    summary["resolved"] += 1
+                    continue
+                errors.append("old-key-still-present")
+        elif removed:
+            record.delete()
+            summary["resolved"] += 1
+            continue
+        else:
+            errors.append("old-key-unverified")
+
+        record.status = 1
+        record.attempts = (record.attempts or 0) + 1
+        record.last_error = "; ".join(errors)
+        record.save(
+            update_fields=["status", "attempts", "last_error", "gmt_modified"]
+        )
+        summary["pending"] += 1
+    return summary
 
 
 def regenerate_credential(
@@ -603,6 +697,11 @@ def regenerate_credential(
                     "gmt_modified",
                 ]
             )
+            rotation_result = {
+                "public_key": new_pair.public_key,
+                "secret_key": new_pair.secret_key,
+                "scope": locked.scope,
+            }
             if locked.scope.upper() == "READ":
                 datasource_snapshots = _sync_langfuse_datasource_credential(
                     project, old_public_key, new_pair
@@ -611,12 +710,6 @@ def regenerate_credential(
                 _stage_upstream_key_cleanup(
                     project, old_api_key_id, old_public_key
                 )
-
-            rotation_result = {
-                "public_key": new_pair.public_key,
-                "secret_key": new_pair.secret_key,
-                "scope": locked.scope,
-            }
     except Exception as exc:
         if not replacement:
             raise
@@ -637,8 +730,9 @@ def regenerate_credential(
         if not committed:
             raise
 
+    revocation_confirmed = True
     if project.upstream_project_id and old_api_key_id and replacement:
-        _revoke_old_upstream_key_after_commit(
+        revocation_confirmed = _revoke_old_upstream_key_after_commit(
             credential.pk,
             project,
             provider,
@@ -651,6 +745,11 @@ def regenerate_credential(
     if replacement and not _replacement_is_current(credential.pk, replacement[1]):
         raise CredentialRevocationError(
             "observation credential changed during rotation"
+        )
+    if not revocation_confirmed:
+        raise CredentialRevocationPending(
+            "old upstream observation key revocation is pending",
+            rotation_result,
         )
     return rotation_result
 

@@ -9,6 +9,7 @@ from apps.core.models import (
     Space,
     SpaceKey,
     SpaceMember,
+    SpaceOperationLog,
     SpaceObservationCredential,
     SpaceObservationProject,
     User,
@@ -182,3 +183,28 @@ class KeyPermissionTests(SpaceKeyTestCase):
         self.assertIn("RuntimeError", "\n".join(logs.output))
         self.assertNotIn(provider_detail, "\n".join(logs.output))
         regenerate.assert_called_once_with(self.credential, None)
+
+    @patch("apps.core.services.credential_service.regenerate_credential")
+    def test_admin_regeneration_reports_pending_revocation(self, regenerate):
+        from apps.core.services.credential_service import (
+            CredentialRevocationPending,
+        )
+
+        regenerate.side_effect = CredentialRevocationPending(
+            "old key revocation pending",
+            {"public_key": "pk-new", "secret_key": "sk-new", "scope": "READ"},
+        )
+        self.authenticate(self.admin)
+
+        response = self.client.post(self.regenerate_url)
+
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json()["code"], 3023)
+        self.assertEqual(response.json()["data"]["public_key"], "pk-new")
+        self.assertIn("撤销尚未确认", response.json()["message"])
+        self.assertTrue(
+            SpaceOperationLog.objects.filter(
+                space=self.space,
+                action="regenerate_key",
+            ).exists()
+        )

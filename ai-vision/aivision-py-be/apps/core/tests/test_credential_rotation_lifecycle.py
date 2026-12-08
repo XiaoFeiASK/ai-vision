@@ -1,9 +1,11 @@
 """Observation credential rotation must be visible to every worker immediately."""
 
+from io import StringIO
 from unittest.mock import Mock, patch
 
+from django.core.management import call_command
 from django.db import OperationalError, connection
-from django.test import TestCase, TransactionTestCase, override_settings
+from django.test import SimpleTestCase, TestCase, TransactionTestCase, override_settings
 
 from apps.core.models import (
     AgentTypeConfig,
@@ -20,9 +22,11 @@ from apps.core.services.credential_provider import (
 )
 from apps.core.services.credential_service import (
     CredentialRevocationError,
+    CredentialRevocationPending,
     encrypt_secret,
     hash_secret,
     regenerate_credential,
+    retry_pending_upstream_key_cleanups,
     verify_secret,
 )
 from apps.core.services.key_cache import _KeyCache
@@ -81,6 +85,17 @@ class CommitFailureProvider(RecordingProvider):
     def delete_api_key(self, project_id, api_key_id):
         self.deleted.append((project_id, api_key_id))
         return api_key_id != "key-new"
+
+
+class UnknownStateProvider(RecordingProvider):
+    """DELETE fails and the key listing cannot confirm the old key is gone."""
+
+    def __init__(self):
+        super().__init__(delete_result=False)
+
+    def find_api_key_id(self, project_id, public_key):
+        self.find_calls.append((project_id, public_key))
+        raise RuntimeError("key listing unavailable")
 
 
 class CredentialRotationFixture:
@@ -259,6 +274,99 @@ class CredentialRotationLifecycleTests(CredentialRotationFixture, TestCase):
             provider.find_calls,
             [("project-1", self.old_public_key)],
         )
+
+    def test_unconfirmed_old_key_revocation_surfaces_pending(self):
+        self.project.upstream_project_id = "project-1"
+        self.project.save(update_fields=["upstream_project_id"])
+        self.credential.upstream_api_key_id = "key-old"
+        self.credential.save(update_fields=["upstream_api_key_id"])
+        provider = UnknownStateProvider()
+
+        with self.assertRaises(CredentialRevocationPending) as raised:
+            regenerate_credential(self.credential, provider)
+
+        self.assertEqual(
+            raised.exception.rotation_result["public_key"], "pk-new"
+        )
+        self.credential.refresh_from_db()
+        self.assertEqual(self.credential.public_key, "pk-new")
+        self.assertEqual(self.credential.upstream_api_key_id, "key-new")
+        self.assertEqual(provider.deleted, [("project-1", "key-old")])
+        cleanup = ObservationUpstreamKeyCleanup.objects.get()
+        self.assertEqual(cleanup.upstream_api_key_id, "key-old")
+        self.assertEqual(cleanup.public_key, self.old_public_key)
+        self.assertEqual(cleanup.status, 1)
+        self.assertIn(
+            "old-key-revocation-unconfirmed", cleanup.last_error
+        )
+
+    def test_retry_pending_cleanup_resolves_after_old_key_is_gone(self):
+        cleanup = ObservationUpstreamKeyCleanup.objects.create(
+            endpoint_config=self.endpoint,
+            upstream_project_id="project-1",
+            upstream_api_key_id="key-old",
+            public_key=self.old_public_key,
+            status=1,
+        )
+        provider = RecordingProvider(old_api_key_id="", delete_result=True)
+
+        summary = retry_pending_upstream_key_cleanups(
+            provider_factory=lambda endpoint: provider
+        )
+
+        self.assertEqual(
+            summary, {"attempted": 1, "resolved": 1, "pending": 0}
+        )
+        self.assertFalse(
+            ObservationUpstreamKeyCleanup.objects.filter(
+                pk=cleanup.pk
+            ).exists()
+        )
+
+    def test_retry_pending_cleanup_keeps_record_while_old_key_remains(self):
+        cleanup = ObservationUpstreamKeyCleanup.objects.create(
+            endpoint_config=self.endpoint,
+            upstream_project_id="project-1",
+            upstream_api_key_id="key-old",
+            public_key=self.old_public_key,
+            status=1,
+        )
+        provider = RecordingProvider(
+            old_api_key_id="key-old", delete_result=False
+        )
+
+        summary = retry_pending_upstream_key_cleanups(
+            provider_factory=lambda endpoint: provider
+        )
+
+        cleanup.refresh_from_db()
+        self.assertEqual(
+            summary, {"attempted": 1, "resolved": 0, "pending": 1}
+        )
+        self.assertEqual(cleanup.status, 1)
+        self.assertEqual(cleanup.attempts, 1)
+        self.assertIn("old-key-still-present", cleanup.last_error)
+
+    def test_retry_pending_cleanup_keeps_record_when_lookup_fails(self):
+        cleanup = ObservationUpstreamKeyCleanup.objects.create(
+            endpoint_config=self.endpoint,
+            upstream_project_id="project-1",
+            upstream_api_key_id="key-old",
+            public_key=self.old_public_key,
+            status=1,
+        )
+        provider = UnknownStateProvider()
+
+        summary = retry_pending_upstream_key_cleanups(
+            provider_factory=lambda endpoint: provider
+        )
+
+        cleanup.refresh_from_db()
+        self.assertEqual(
+            summary, {"attempted": 1, "resolved": 0, "pending": 1}
+        )
+        self.assertEqual(cleanup.attempts, 1)
+        self.assertIn("lookup=RuntimeError", cleanup.last_error)
 
     def test_read_rotation_updates_langfuse_datasource_config(self):
         self.project.upstream_project_id = "project-1"
@@ -488,3 +596,20 @@ class CredentialRotationCommitFailureTests(
         self.assertEqual(self.credential.upstream_api_key_id, "key-new")
         self.assertEqual(provider.deleted, [("project-1", "key-old")])
         self.assertFalse(ObservationUpstreamKeyCleanup.objects.exists())
+
+
+class RetryUpstreamKeyCleanupCommandTests(SimpleTestCase):
+    @patch(
+        "apps.core.management.commands.retry_upstream_key_cleanup."
+        "retry_pending_upstream_key_cleanups"
+    )
+    def test_command_reports_retry_summary(self, retry):
+        retry.return_value = {"attempted": 2, "resolved": 1, "pending": 1}
+        output = StringIO()
+
+        call_command("retry_upstream_key_cleanup", "--limit", "5", stdout=output)
+
+        retry.assert_called_once_with(limit=5)
+        self.assertIn(
+            "attempted=2 resolved=1 pending=1", output.getvalue()
+        )

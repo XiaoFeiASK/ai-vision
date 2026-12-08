@@ -39,6 +39,11 @@ MySQL 探针使用现有驱动与连接配置创建独立连接，连接、读�
 
 Langfuse 扩展开通接口使用 `LANGFUSE_INTERNAL_AUTH_VALUE`、`LANGFUSE_INTERNAL_API_TIMEOUT`。这些变量只影响配置了该扩展接口的项目，不改变已有 Basic 查询凭证。
 
+观测密钥轮换后，如果上游 Key 删除和列表校验都无法确认旧 Key 已失效，后端保留持久化清理记录，
+`POST /api/v1/spaces/{space_id}/credentials/{credential_id}/regenerate` 返回业务码 `3023`
+而不是成功。运维可运行 `python manage.py retry_upstream_key_cleanup`（可用 `--limit` 限制批量）
+重试删除；只有上游 Key 列表确认旧公钥已不存在时才会清除记录。
+
 模型连接测试 `POST /api/v1/spaces/{space_id}/diagnose/model-connection/{uuid}/test`
 会同步等待 AgentLens 的单次模型 probe。该操作的上游 timeout 为 195 秒，给模型 probe
 的 180 秒 HTTP 阶段 timeout 留出转发余量；其他诊断代理请求保持 15 秒。HTTP 阶段 timeout
