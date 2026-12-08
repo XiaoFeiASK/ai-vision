@@ -168,6 +168,28 @@ class CredentialRotationLifecycleTests(CredentialRotationFixture, TestCase):
         self.assertFalse(ObservationUpstreamKeyCleanup.objects.exists())
         self.assertEqual(provider.deleted, [("project-1", "key-legacy")])
 
+    @patch(
+        "apps.core.services.credential_service._revoke_old_upstream_key_after_commit"
+    )
+    def test_committed_rotation_stages_the_old_key_for_recovery(self, revoke_old):
+        self.project.upstream_project_id = "project-1"
+        self.project.save(update_fields=["upstream_project_id"])
+        self.credential.upstream_api_key_id = "key-old"
+        self.credential.save(update_fields=["upstream_api_key_id"])
+        provider = RecordingProvider()
+        revoke_old.side_effect = RuntimeError("simulated process stop")
+
+        with self.assertRaises(RuntimeError):
+            regenerate_credential(self.credential, provider)
+
+        self.credential.refresh_from_db()
+        self.assertEqual(self.credential.public_key, "pk-new")
+        self.assertEqual(provider.deleted, [])
+        cleanup = ObservationUpstreamKeyCleanup.objects.get()
+        self.assertEqual(cleanup.upstream_api_key_id, "key-old")
+        self.assertEqual(cleanup.public_key, self.old_public_key)
+        self.assertEqual(cleanup.last_error, "old-key-revocation-pending")
+
     def test_overlapping_rotations_revoke_the_intermediate_key(self):
         self.project.upstream_project_id = "project-1"
         self.project.save(update_fields=["upstream_project_id"])
@@ -318,6 +340,41 @@ class CredentialRotationLifecycleTests(CredentialRotationFixture, TestCase):
             },
         )
 
+    def test_failed_old_key_revocation_restores_datasource_credentials(self):
+        self.project.upstream_project_id = "project-1"
+        self.project.save(update_fields=["upstream_project_id"])
+        self.credential.upstream_api_key_id = "key-old"
+        self.credential.save(update_fields=["upstream_api_key_id"])
+        agent_type = AgentTypeConfig.objects.create(
+            agent_name="rotation-restore-datasource",
+            agent_product="RotationRestoreDatasource",
+        )
+        original_config = {
+            "langfuse_host": self.endpoint.base_url,
+            "langfuse_project_id": "project-1",
+            "langfuse_public_key": self.old_public_key,
+            "langfuse_secret_key": self.old_secret_key,
+        }
+        datasource = DataSource.objects.create(
+            agent_type=agent_type,
+            datasource_type="traces",
+            source_system="langfuse",
+            enabled=1,
+            config=original_config,
+        )
+        provider = RecordingProvider(
+            old_api_key_id="key-old",
+            delete_result=False,
+        )
+
+        with self.assertRaises(CredentialRevocationError):
+            regenerate_credential(self.credential, provider)
+
+        self.credential.refresh_from_db()
+        datasource.refresh_from_db()
+        self.assertEqual(self.credential.public_key, self.old_public_key)
+        self.assertEqual(datasource.config, original_config)
+
     @patch("apps.core.services.credential_provider.http_requests.delete")
     @patch("apps.core.services.credential_provider.http_requests.get")
     @patch("apps.core.services.credential_provider.http_requests.post")
@@ -384,7 +441,7 @@ class CredentialRotationCommitFailureTests(
         self.credential.upstream_api_key_id = "key-old"
         self.credential.save(update_fields=["upstream_api_key_id"])
 
-    def test_commit_rollback_retains_the_unconfirmed_replacement(self):
+    def test_commit_rollback_keeps_the_old_key_unrevoked(self):
         self._enable_upstream_rotation()
         provider = CommitFailureProvider()
         original_commit = connection.commit
@@ -403,10 +460,7 @@ class CredentialRotationCommitFailureTests(
 
         self.credential.refresh_from_db()
         self.assertEqual(self.credential.public_key, self.old_public_key)
-        self.assertEqual(
-            provider.deleted,
-            [("project-1", "key-old"), ("project-1", "key-new")],
-        )
+        self.assertEqual(provider.deleted, [("project-1", "key-new")])
         cleanup = ObservationUpstreamKeyCleanup.objects.get()
         self.assertEqual(cleanup.upstream_api_key_id, "key-new")
         self.assertIn("OperationalError", cleanup.last_error)

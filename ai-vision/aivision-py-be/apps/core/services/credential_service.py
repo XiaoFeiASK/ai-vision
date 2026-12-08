@@ -189,13 +189,14 @@ def _sync_langfuse_datasource_credential(
     project: SpaceObservationProject,
     old_public_key: str,
     new_pair: CredentialPair,
-) -> None:
+) -> list[tuple[int, dict]]:
     """Keep DataSource copies of the READ key in sync with credential rotation."""
     from apps.core.models import DataSource
 
+    snapshots = []
     endpoint_host = (project.endpoint_config.base_url or "").rstrip("/")
     if not endpoint_host:
-        return
+        return snapshots
     for datasource in DataSource.objects.filter(
         datasource_type="traces",
         source_system="langfuse",
@@ -207,11 +208,13 @@ def _sync_langfuse_datasource_credential(
             continue
         if not old_public_key or config.get("langfuse_public_key") != old_public_key:
             continue
+        snapshots.append((datasource.pk, dict(config)))
         updated = dict(config)
         updated["langfuse_public_key"] = new_pair.public_key
         updated["langfuse_secret_key"] = new_pair.secret_key
         datasource.config = updated
         datasource.save(update_fields=["config", "gmt_modified"])
+    return snapshots
 
 
 def _record_upstream_key_cleanup(
@@ -231,6 +234,49 @@ def _record_upstream_key_cleanup(
         },
     )
     logger.warning("Retained upstream observation key cleanup record")
+
+
+def _try_record_upstream_key_cleanup(
+    project: SpaceObservationProject,
+    api_key_id: str,
+    public_key: str,
+    detail: str,
+) -> None:
+    try:
+        _record_upstream_key_cleanup(project, api_key_id, public_key, detail)
+    except Exception:
+        logger.exception("Failed to retain upstream observation key cleanup record")
+
+
+def _stage_upstream_key_cleanup(
+    project: SpaceObservationProject,
+    api_key_id: str,
+    public_key: str,
+) -> None:
+    ObservationUpstreamKeyCleanup.objects.update_or_create(
+        endpoint_config=project.endpoint_config,
+        upstream_project_id=project.upstream_project_id,
+        upstream_api_key_id=api_key_id,
+        defaults={
+            "public_key": public_key,
+            "status": 1,
+            "last_error": "old-key-revocation-pending",
+        },
+    )
+
+
+def _try_clear_upstream_key_cleanup(
+    project: SpaceObservationProject,
+    api_key_id: str,
+) -> None:
+    try:
+        ObservationUpstreamKeyCleanup.objects.filter(
+            endpoint_config=project.endpoint_config,
+            upstream_project_id=project.upstream_project_id,
+            upstream_api_key_id=api_key_id,
+        ).delete()
+    except Exception:
+        logger.exception("Failed to clear upstream observation key cleanup record")
 
 
 def _cleanup_replacement_upstream_key(
@@ -321,6 +367,167 @@ def _reconcile_failed_replacement(
     return False
 
 
+def _restore_rotated_credential(
+    credential_id: int,
+    old_values: dict,
+    old_api_key_id: str,
+    datasource_snapshots: list[tuple[int, dict]],
+    new_api_key_id: str,
+    new_public_key: str,
+) -> bool:
+    """Restore the pre-rotation state after an old-key revocation failure."""
+    from apps.core.models import DataSource
+
+    try:
+        with transaction.atomic():
+            current = SpaceObservationCredential.objects.select_for_update().get(
+                pk=credential_id
+            )
+            if (
+                current.public_key != new_public_key
+                or (current.upstream_api_key_id or "") != new_api_key_id
+            ):
+                return False
+            for field, value in old_values.items():
+                setattr(current, field, value)
+            current.save(update_fields=[*old_values, "gmt_modified"])
+            for datasource_id, old_config in datasource_snapshots:
+                try:
+                    datasource = DataSource.objects.select_for_update().get(
+                        pk=datasource_id
+                    )
+                except DataSource.DoesNotExist:
+                    continue
+                config = (
+                    datasource.config
+                    if isinstance(datasource.config, dict)
+                    else {}
+                )
+                if config.get("langfuse_public_key") != new_public_key:
+                    continue
+                datasource.config = old_config
+                datasource.save(update_fields=["config", "gmt_modified"])
+            ObservationUpstreamKeyCleanup.objects.filter(
+                endpoint_config=current.space_observation_project.endpoint_config,
+                upstream_project_id=(
+                    current.space_observation_project.upstream_project_id
+                ),
+                upstream_api_key_id=old_api_key_id,
+            ).delete()
+    except Exception:
+        logger.exception("Failed to restore the previous observation credential")
+        return False
+    return True
+
+
+def _revoke_old_upstream_key_after_commit(
+    credential_id: int,
+    project: SpaceObservationProject,
+    provider: CredentialProvider,
+    old_api_key_id: str,
+    old_public_key: str,
+    old_values: dict,
+    datasource_snapshots: list[tuple[int, dict]],
+    new_api_key_id: str,
+    new_public_key: str,
+) -> None:
+    """Revoke the old key after the replacement is durable."""
+    revocation_error = CredentialRevocationError(
+        "failed to revoke old upstream observation key"
+    )
+    revoked = False
+    try:
+        revoked = provider.delete_api_key(project.upstream_project_id, old_api_key_id)
+    except Exception:
+        logger.warning("Failed to revoke old upstream observation key")
+    if revoked:
+        _try_clear_upstream_key_cleanup(project, old_api_key_id)
+        return
+
+    try:
+        remaining_key_id = provider.find_api_key_id(
+            project.upstream_project_id, old_public_key
+        )
+    except Exception as exc:
+        _try_record_upstream_key_cleanup(
+            project,
+            old_api_key_id,
+            old_public_key,
+            f"old-key-revocation-unconfirmed:{type(exc).__name__}",
+        )
+        return
+    if not remaining_key_id:
+        _try_clear_upstream_key_cleanup(project, old_api_key_id)
+        return
+
+    if _restore_rotated_credential(
+        credential_id,
+        old_values,
+        old_api_key_id,
+        datasource_snapshots,
+        new_api_key_id,
+        new_public_key,
+    ):
+        try:
+            _cleanup_replacement_upstream_key(
+                project,
+                provider,
+                new_api_key_id,
+                new_public_key,
+                revocation_error,
+            )
+        except Exception:
+            logger.exception(
+                "Failed to clean up the replacement observation key"
+            )
+        raise revocation_error
+
+    try:
+        state = (
+            SpaceObservationCredential.objects.filter(pk=credential_id)
+            .values("public_key")
+            .first()
+        )
+    except Exception:
+        state = None
+    if state is not None and state["public_key"] == old_public_key:
+        _try_clear_upstream_key_cleanup(project, old_api_key_id)
+        try:
+            _cleanup_replacement_upstream_key(
+                project,
+                provider,
+                new_api_key_id,
+                new_public_key,
+                revocation_error,
+            )
+        except Exception:
+            logger.exception(
+                "Failed to clean up the replacement observation key"
+            )
+        raise revocation_error
+
+    _try_record_upstream_key_cleanup(
+        project,
+        old_api_key_id,
+        old_public_key,
+        "old-key-revocation-unconfirmed-after-restore",
+    )
+
+
+def _replacement_is_current(credential_id: int, public_key: str) -> bool:
+    """Check that a concurrent rotation did not supersede this replacement."""
+    try:
+        current_public_key = (
+            SpaceObservationCredential.objects.filter(pk=credential_id)
+            .values_list("public_key", flat=True)
+            .first()
+        )
+    except Exception:
+        logger.exception("Failed to verify the current observation credential")
+        return True
+    return current_public_key == public_key
+
+
 def regenerate_credential(
     credential: SpaceObservationCredential,
     provider: CredentialProvider | None = None,
@@ -334,6 +541,8 @@ def regenerate_credential(
     """
     rotation_result: dict | None = None
     replacement: tuple[str, str] | None = None
+    old_values: dict = {}
+    datasource_snapshots: list[tuple[int, dict]] = []
     try:
         with transaction.atomic():
             locked = (
@@ -350,6 +559,13 @@ def regenerate_credential(
             project = locked.space_observation_project
             old_public_key = locked.public_key
             old_api_key_id = locked.upstream_api_key_id or ""
+            old_values = {
+                "public_key": locked.public_key,
+                "secret_hash": locked.secret_hash,
+                "secret_ciphertext": locked.secret_ciphertext,
+                "upstream_api_key_id": locked.upstream_api_key_id,
+                "rotated_at": locked.rotated_at,
+            }
 
             if project.upstream_project_id:
                 if not provider:
@@ -364,9 +580,13 @@ def regenerate_credential(
             else:
                 scope = locked.scope.upper()
                 if scope == "READ":
-                    new_pair = _new_gateway_credential_pair("pk_aiv_read", "sk_aiv_read")
+                    new_pair = _new_gateway_credential_pair(
+                        "pk_aiv_read", "sk_aiv_read"
+                    )
                 else:
-                    new_pair = _new_gateway_credential_pair("pk_aiv_write", "sk_aiv_write")
+                    new_pair = _new_gateway_credential_pair(
+                        "pk_aiv_write", "sk_aiv_write"
+                    )
 
             locked.public_key = new_pair.public_key
             locked.secret_hash = hash_secret(new_pair.secret_key)
@@ -384,44 +604,55 @@ def regenerate_credential(
                 ]
             )
             if locked.scope.upper() == "READ":
-                _sync_langfuse_datasource_credential(
+                datasource_snapshots = _sync_langfuse_datasource_credential(
                     project, old_public_key, new_pair
                 )
             if project.upstream_project_id and old_api_key_id:
-                if not provider.delete_api_key(
-                    project.upstream_project_id, old_api_key_id
-                ):
-                    remaining_key_id = provider.find_api_key_id(
-                        project.upstream_project_id, old_public_key
-                    )
-                    if remaining_key_id:
-                        raise CredentialRevocationError(
-                            "failed to revoke old upstream observation key"
-                        )
+                _stage_upstream_key_cleanup(
+                    project, old_api_key_id, old_public_key
+                )
 
             rotation_result = {
                 "public_key": new_pair.public_key,
                 "secret_key": new_pair.secret_key,
                 "scope": locked.scope,
             }
-        return rotation_result
     except Exception as exc:
-        if replacement:
-            try:
-                if _reconcile_failed_replacement(
-                    credential.pk,
-                    project,
-                    provider,
-                    *replacement,
-                    old_public_key,
-                    original_error=exc,
-                ):
-                    return rotation_result
-            except Exception:
-                logger.exception(
-                    "Failed to reconcile the upstream observation key replacement"
-                )
-        raise
+        if not replacement:
+            raise
+        try:
+            committed = _reconcile_failed_replacement(
+                credential.pk,
+                project,
+                provider,
+                *replacement,
+                old_public_key,
+                original_error=exc,
+            )
+        except Exception:
+            logger.exception(
+                "Failed to reconcile the upstream observation key replacement"
+            )
+            raise exc
+        if not committed:
+            raise
+
+    if project.upstream_project_id and old_api_key_id and replacement:
+        _revoke_old_upstream_key_after_commit(
+            credential.pk,
+            project,
+            provider,
+            old_api_key_id,
+            old_public_key,
+            old_values,
+            datasource_snapshots,
+            *replacement,
+        )
+    if replacement and not _replacement_is_current(credential.pk, replacement[1]):
+        raise CredentialRevocationError(
+            "observation credential changed during rotation"
+        )
+    return rotation_result
 
 
 def mask_public_key(public_key: str) -> str:

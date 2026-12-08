@@ -157,10 +157,11 @@
 
 重新生成 Key 时：
 
-1. 通过 `CredentialProvider.regenerate_credential()` 在 Langfuse 创建新 API Key 并吊销旧 Key
-2. 更新 `SpaceObservationCredential` 中的 `public_key`、`secret_hash`、`secret_ciphertext`、`rotated_at`
-3. 旧 Key 在 Langfuse 侧和 AIVision 侧同时失效
-4. 事务回滚或提交结果未知时按持久化状态对账：已提交则保留新 Key；无法确认新 Key 已删除时保留 `ObservationUpstreamKeyCleanup` 记录，便于后续清理
+1. 通过 `CredentialProvider` 在 Langfuse 创建新 API Key
+2. 在一个事务中更新 `SpaceObservationCredential` 和 READ `DataSource`，同时写入旧 Key 的 pending 清理记录并提交，确保新 Key 和恢复状态先持久化
+3. 提交成功后吊销旧 Key，避免旧 Key 已吊销但数据库回滚
+4. 如果旧 Key 吊销失败且确认旧 Key 仍存在，恢复原凭证和 `DataSource` 并删除新 Key；结果未知时保留新 Key，并记录待清理的旧 Key
+5. 事务回滚或提交结果未知时按持久化状态对账：已提交则继续吊销旧 Key；未提交则清理新 Key；无法确认时保留 `ObservationUpstreamKeyCleanup` 记录，便于后续清理
 
 ## 3. 状态机设计
 
