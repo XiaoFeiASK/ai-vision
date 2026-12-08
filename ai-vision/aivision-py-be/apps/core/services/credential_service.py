@@ -805,8 +805,17 @@ def regenerate_credential(
                         project.upstream_project_id, old_public_key
                     )
                 new_pair = provider.create_api_key(project.upstream_project_id)
+                if not new_pair.api_key_id:
+                    new_pair.api_key_id = provider.find_api_key_id(
+                        project.upstream_project_id,
+                        new_pair.public_key,
+                    )
                 if new_pair.api_key_id:
                     replacement = (new_pair.api_key_id, new_pair.public_key)
+                else:
+                    raise CredentialRevocationError(
+                        "new upstream observation key id is unavailable"
+                    )
             else:
                 scope = locked.scope.upper()
                 if scope == "READ":

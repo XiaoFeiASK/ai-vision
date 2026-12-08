@@ -114,6 +114,30 @@ class DeleteThenLookupFailureProvider(RecordingProvider):
         raise RuntimeError("key listing unavailable")
 
 
+class CreateWithoutIdProvider(RecordingProvider):
+    """The create response omits the key ID, so it must be resolved by listing."""
+
+    def __init__(self, resolved_key_id):
+        super().__init__()
+        self.resolved_key_id = resolved_key_id
+
+    def create_api_key(self, project_id):
+        self.created.append(project_id)
+        return CredentialPair(
+            public_key="pk-new",
+            secret_key="sk-new",
+            api_key_id="",
+        )
+
+    def find_api_key_id(self, project_id, public_key):
+        self.find_calls.append((project_id, public_key))
+        if public_key == "pk-new":
+            return self.resolved_key_id
+        if public_key == "pk-old":
+            return self.old_api_key_id
+        return ""
+
+
 class CredentialRotationFixture:
     def setUp(self):
         self.user = create_local_user("credential-rotation-owner")
@@ -198,6 +222,38 @@ class CredentialRotationLifecycleTests(CredentialRotationFixture, TestCase):
         self.assertEqual(provider.deleted, [("project-1", "key-old")])
         self.credential.refresh_from_db()
         self.assertEqual(self.credential.upstream_api_key_id, "key-new")
+
+    def test_upstream_rotation_resolves_a_missing_created_key_id(self):
+        self.project.upstream_project_id = "project-1"
+        self.project.save(update_fields=["upstream_project_id"])
+        self.credential.upstream_api_key_id = "key-old"
+        self.credential.save(update_fields=["upstream_api_key_id"])
+        provider = CreateWithoutIdProvider("key-new")
+
+        regenerate_credential(self.credential, provider)
+
+        self.assertEqual(provider.find_calls, [("project-1", "pk-new")])
+        self.assertEqual(provider.deleted, [("project-1", "key-old")])
+        self.credential.refresh_from_db()
+        self.assertEqual(self.credential.public_key, "pk-new")
+        self.assertEqual(self.credential.upstream_api_key_id, "key-new")
+
+    def test_upstream_rotation_fails_when_created_key_id_is_unresolved(self):
+        self.project.upstream_project_id = "project-1"
+        self.project.save(update_fields=["upstream_project_id"])
+        self.credential.upstream_api_key_id = "key-old"
+        self.credential.save(update_fields=["upstream_api_key_id"])
+        provider = CreateWithoutIdProvider("")
+
+        with self.assertRaises(CredentialRevocationError):
+            regenerate_credential(self.credential, provider)
+
+        self.assertEqual(provider.find_calls, [("project-1", "pk-new")])
+        self.assertEqual(provider.deleted, [])
+        self.credential.refresh_from_db()
+        self.assertEqual(self.credential.public_key, self.old_public_key)
+        self.assertEqual(self.credential.upstream_api_key_id, "key-old")
+        self.assertFalse(ObservationUpstreamKeyCleanup.objects.exists())
 
     def test_upstream_rotation_looks_up_a_legacy_key_id(self):
         self.project.upstream_project_id = "project-1"
