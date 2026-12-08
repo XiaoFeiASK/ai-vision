@@ -142,7 +142,9 @@ class LangfuseCredentialProvider(CredentialProvider):
                     continue
                 resp.raise_for_status()
                 return True
-            return True
+            # A 404 may mean the DELETE route is unavailable rather than the
+            # key being absent. Let the caller verify against the key listing.
+            return False
         except http_requests.RequestException:
             logger.warning("Failed to delete Langfuse API key")
             return False

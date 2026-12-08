@@ -189,20 +189,19 @@ def _sync_langfuse_datasource_credential(
     """Keep DataSource copies of the READ key in sync with credential rotation."""
     from apps.core.models import DataSource
 
-    project_id = project.upstream_project_id or ""
+    endpoint_host = (project.endpoint_config.base_url or "").rstrip("/")
+    if not endpoint_host:
+        return
     for datasource in DataSource.objects.filter(
         datasource_type="traces",
         source_system="langfuse",
         gmt_deleted__isnull=True,
     ):
         config = datasource.config if isinstance(datasource.config, dict) else {}
-        matches_key = bool(old_public_key) and (
-            config.get("langfuse_public_key") == old_public_key
-        )
-        matches_project = bool(project_id) and (
-            config.get("langfuse_project_id") == project_id
-        )
-        if not (matches_key or matches_project):
+        datasource_host = str(config.get("langfuse_host") or "").rstrip("/")
+        if datasource_host != endpoint_host:
+            continue
+        if not old_public_key or config.get("langfuse_public_key") != old_public_key:
             continue
         updated = dict(config)
         updated["langfuse_public_key"] = new_pair.public_key
@@ -225,7 +224,9 @@ def regenerate_credential(
     with transaction.atomic():
         locked = (
             SpaceObservationCredential.objects.select_for_update()
-            .select_related("space_observation_project")
+            .select_related(
+                "space_observation_project__endpoint_config",
+            )
             .get(
                 pk=credential.pk,
                 status=1,

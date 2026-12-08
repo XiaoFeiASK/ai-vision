@@ -1,5 +1,7 @@
 """Observation credential rotation must be visible to every worker immediately."""
 
+from unittest.mock import Mock, patch
+
 from django.test import TestCase, override_settings
 
 from apps.core.models import (
@@ -10,7 +12,10 @@ from apps.core.models import (
     SpaceObservationCredential,
     SpaceObservationProject,
 )
-from apps.core.services.credential_provider import CredentialPair
+from apps.core.services.credential_provider import (
+    CredentialPair,
+    LangfuseCredentialProvider,
+)
 from apps.core.services.credential_service import (
     CredentialRevocationError,
     encrypt_secret,
@@ -223,6 +228,10 @@ class CredentialRotationLifecycleTests(TestCase):
             agent_name="rotation-datasource-other",
             agent_product="RotationDatasourceOther",
         )
+        other_endpoint_agent_type = AgentTypeConfig.objects.create(
+            agent_name="rotation-datasource-other-endpoint",
+            agent_product="RotationDatasourceOtherEndpoint",
+        )
         datasource = DataSource.objects.create(
             agent_type=agent_type,
             datasource_type="traces",
@@ -242,9 +251,21 @@ class CredentialRotationLifecycleTests(TestCase):
             enabled=1,
             config={
                 "langfuse_host": self.endpoint.base_url,
-                "langfuse_project_id": "project-2",
+                "langfuse_project_id": "project-1",
                 "langfuse_public_key": "pk-other",
                 "langfuse_secret_key": "sk-other",
+            },
+        )
+        same_project_other_endpoint = DataSource.objects.create(
+            agent_type=other_endpoint_agent_type,
+            datasource_type="traces",
+            source_system="langfuse",
+            enabled=1,
+            config={
+                "langfuse_host": "https://other-langfuse.example.test",
+                "langfuse_project_id": "project-1",
+                "langfuse_public_key": "pk-other-endpoint",
+                "langfuse_secret_key": "sk-other-endpoint",
             },
         )
 
@@ -252,14 +273,69 @@ class CredentialRotationLifecycleTests(TestCase):
 
         datasource.refresh_from_db()
         other_datasource.refresh_from_db()
+        same_project_other_endpoint.refresh_from_db()
         self.assertEqual(datasource.config["langfuse_public_key"], "pk-new")
         self.assertEqual(datasource.config["langfuse_secret_key"], "sk-new")
         self.assertEqual(
             other_datasource.config,
             {
                 "langfuse_host": self.endpoint.base_url,
-                "langfuse_project_id": "project-2",
+                "langfuse_project_id": "project-1",
                 "langfuse_public_key": "pk-other",
                 "langfuse_secret_key": "sk-other",
             },
         )
+        self.assertEqual(
+            same_project_other_endpoint.config,
+            {
+                "langfuse_host": "https://other-langfuse.example.test",
+                "langfuse_project_id": "project-1",
+                "langfuse_public_key": "pk-other-endpoint",
+                "langfuse_secret_key": "sk-other-endpoint",
+            },
+        )
+
+    @patch("apps.core.services.credential_provider.http_requests.delete")
+    @patch("apps.core.services.credential_provider.http_requests.get")
+    @patch("apps.core.services.credential_provider.http_requests.post")
+    def test_unavailable_delete_routes_do_not_report_revocation(
+        self,
+        post,
+        get,
+        delete,
+    ):
+        self.project.upstream_project_id = "project-1"
+        self.project.save(update_fields=["upstream_project_id"])
+        self.credential.upstream_api_key_id = "key-old"
+        self.credential.save(update_fields=["upstream_api_key_id"])
+        post.return_value.json.return_value = {
+            "id": "key-new",
+            "publicKey": "pk-new",
+            "secretKey": "sk-new",
+        }
+        get.return_value.json.return_value = {
+            "apiKeys": [
+                {
+                    "id": "key-old",
+                    "publicKey": self.old_public_key,
+                }
+            ]
+        }
+        delete.return_value.status_code = 404
+        provider = LangfuseCredentialProvider(
+            "https://langfuse.example.test",
+            "admin-pk",
+            "admin-sk",
+        )
+
+        with self.assertRaises(CredentialRevocationError):
+            regenerate_credential(self.credential, provider)
+
+        self.credential.refresh_from_db()
+        self.assertEqual(self.credential.public_key, self.old_public_key)
+        self.assertTrue(
+            verify_secret(self.old_secret_key, self.credential.secret_hash)
+        )
+        self.assertEqual(post.call_count, 1)
+        self.assertEqual(get.call_count, 1)
+        self.assertEqual(delete.call_count, 4)
