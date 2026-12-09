@@ -218,21 +218,51 @@ func DockerDaemonUnavailable(output string) bool {
 	return false
 }
 
-// ContainerState returns the container state string ("" when it does not
-// exist). It reports an actionable error when Docker cannot reach its daemon
-// so callers do not mistake an unreachable daemon for an absent container.
+// DockerContainerMissing reports whether Docker explicitly confirmed that the
+// requested container does not exist.
+func DockerContainerMissing(output string) bool {
+	lowered := strings.ToLower(output)
+	return strings.Contains(lowered, "no such object") || strings.Contains(lowered, "no such container")
+}
+
+// DockerPermissionDenied reports whether Docker could not access its socket.
+func DockerPermissionDenied(output string) bool {
+	lowered := strings.ToLower(output)
+	if !strings.Contains(lowered, "permission denied") {
+		return false
+	}
+	return strings.Contains(lowered, "docker daemon socket") || strings.Contains(lowered, "docker.sock")
+}
+
+// ContainerState returns the container state string ("" when Docker confirms
+// that the container does not exist). Any other inspection failure returns an
+// error so callers do not mistake an unqueryable daemon for an absent
+// container.
 func (d *Docker) ContainerState(ctx context.Context, name string) (string, error) {
 	out, err := d.Run(ctx, true, "inspect", "-f", "{{.State.Status}}", name)
-	if err != nil {
-		if DockerDaemonUnavailable(out) {
-			return "", ErrDockerDaemonUnavailable
-		}
-		if errors.Is(err, os.ErrNotExist) || errors.Is(err, exec.ErrNotFound) {
-			return "", fmt.Errorf("docker binary %q not found; install Docker or set DOCKER_BIN", d.Bin)
-		}
+	if err == nil {
+		return out, nil
+	}
+	if DockerDaemonUnavailable(out) {
+		return "", ErrDockerDaemonUnavailable
+	}
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, exec.ErrNotFound) {
+		return "", fmt.Errorf("docker binary %q not found; install Docker or set DOCKER_BIN", d.Bin)
+	}
+	if ctx.Err() != nil {
+		return "", fmt.Errorf("inspect container %s: %w", name, ctx.Err())
+	}
+	if DockerContainerMissing(out) {
 		return "", nil
 	}
-	return out, nil
+	if DockerPermissionDenied(out) {
+		return "", errors.New("permission denied connecting to the Docker daemon socket; check Docker socket permissions and retry")
+	}
+	detail := FirstLine(out)
+	if detail == "" {
+		detail = FirstLine(err.Error())
+	}
+	return "", fmt.Errorf("inspect container %s: %s", name, detail)
 }
 
 func (d *Docker) ContainerExists(ctx context.Context, name string) bool {
