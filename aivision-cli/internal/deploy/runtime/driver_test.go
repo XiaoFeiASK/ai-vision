@@ -49,7 +49,7 @@ func TestPhysicalComposeOwnershipPreventsDockerMutationsWithFreshState(t *testin
 }
 
 func TestPhysicalOwnershipInspectionFailsClosedAndAllowsNativeResources(t *testing.T) {
-	for _, mode := range []string{"permission", "ambiguous", "malformed", "absent", "native"} {
+	for _, mode := range []string{"permission", "ambiguous", "malformed", "absent", "native", "unreachable"} {
 		t.Run(mode, func(t *testing.T) {
 			app, err := datastoreApp(t, "aivision.yaml", nil)
 			if err != nil {
@@ -64,6 +64,9 @@ func TestPhysicalOwnershipInspectionFailsClosedAndAllowsNativeResources(t *testi
 			} else if err == nil {
 				t.Fatal("ambiguous or failed Docker ownership inspection was treated as absence")
 			}
+			if mode == "unreachable" && (err == nil || !strings.Contains(err.Error(), "docker daemon is not reachable; start Docker and retry")) {
+				t.Fatalf("unreachable daemon did not produce an actionable error: %v", err)
+			}
 			if err != nil && strings.Contains(err.Error(), "private-fixture-detail") {
 				t.Fatal("ownership error exposed Docker inspection output")
 			}
@@ -71,6 +74,53 @@ func TestPhysicalOwnershipInspectionFailsClosedAndAllowsNativeResources(t *testi
 				t.Fatal("ownership inspection performed a mutation")
 			}
 		})
+	}
+}
+
+func TestDockerUnavailableFailsLifecycleCommandsWithActionableError(t *testing.T) {
+	for _, action := range []string{"cast", "deploy", "destroy", "redeploy", "gauge", "forge"} {
+		t.Run(action, func(t *testing.T) {
+			app, err := datastoreApp(t, "aivision.yaml", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			mutation := installOwnershipDockerFixture(t, app, "unreachable")
+			switch action {
+			case "cast":
+				err = app.Cast(true, true)
+			case "deploy":
+				err = app.Deploy()
+			case "destroy":
+				err = app.Destroy(DestroyOpts{Purge: true})
+			case "redeploy":
+				err = app.Redeploy(true, true)
+			case "gauge":
+				err = app.Gauge()
+			case "forge":
+				err = app.Forge()
+			}
+			if err == nil || !strings.Contains(err.Error(), "docker daemon is not reachable; start Docker and retry") {
+				t.Fatalf("%s did not report an actionable Docker error: %v", action, err)
+			}
+			if strings.Contains(err.Error(), "ownership before Docker operations") {
+				t.Fatalf("%s exposed the internal ownership preflight: %v", action, err)
+			}
+			if _, statErr := os.Stat(mutation); !os.IsNotExist(statErr) {
+				t.Fatalf("%s performed a Docker mutation while the daemon was unreachable", action)
+			}
+		})
+	}
+}
+
+func TestDeploymentDriverReportsMissingDockerBinary(t *testing.T) {
+	app, err := datastoreApp(t, "aivision.yaml", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	app.Docker.Bin = filepath.Join(t.TempDir(), "missing-docker")
+	err = app.checkDeploymentDriver()
+	if err == nil || !strings.Contains(err.Error(), "docker binary") || !strings.Contains(err.Error(), "install Docker") {
+		t.Fatalf("missing Docker binary did not produce an actionable error: %v", err)
 	}
 }
 
@@ -204,6 +254,9 @@ func TestOwnershipDockerProcess(t *testing.T) {
 	}
 	kind, name, mode := args[0], args[2], os.Getenv("AIV_OWNER_TEST_MODE")
 	switch mode {
+	case "unreachable":
+		fmt.Fprintln(os.Stderr, "Cannot connect to the Docker daemon at unix:///tmp/docker.sock. Is the docker daemon running?")
+		os.Exit(1)
 	case "permission":
 		fmt.Fprintln(os.Stderr, "permission denied: private-fixture-detail")
 		os.Exit(1)

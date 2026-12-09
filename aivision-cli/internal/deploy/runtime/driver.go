@@ -88,6 +88,12 @@ func (a *App) checkPhysicalOwner(kind, name string) (bool, error) {
 		if errors.As(err, &exit) && exit.ExitCode() == 1 && exactMissingResource(kind, name, stdout.String(), stderr.String()) {
 			return false, nil
 		}
+		if errors.Is(err, os.ErrNotExist) || errors.Is(err, exec.ErrNotFound) {
+			return false, fmt.Errorf("docker binary %q not found; install Docker or set DOCKER_BIN", a.Docker.Bin)
+		}
+		if dockerDaemonUnavailable(stderr.String()) {
+			return false, errDockerDaemonUnavailable
+		}
 		return false, fmt.Errorf("inspect %s %s ownership before Docker operations: %w", kind, name, err)
 	}
 	var labels map[string]string

@@ -48,6 +48,9 @@ var (
 	NewDocker = runner.NewDocker
 	LookPath  = runner.LookPath
 
+	errDockerDaemonUnavailable = runner.ErrDockerDaemonUnavailable
+	dockerDaemonUnavailable    = runner.DockerDaemonUnavailable
+
 	NewState = state.NewState
 	PidAlive = state.PidAlive
 

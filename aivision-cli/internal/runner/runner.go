@@ -6,6 +6,7 @@ package runner
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -196,13 +197,42 @@ func (d *Docker) Run(ctx context.Context, capture bool, args ...string) (string,
 	return strings.TrimSpace(out.String()), err
 }
 
-// ContainerState returns the container state string ("" when it does not exist).
-func (d *Docker) ContainerState(ctx context.Context, name string) string {
+// ErrDockerDaemonUnavailable reports that Docker cannot reach its daemon.
+var ErrDockerDaemonUnavailable = errors.New("docker daemon is not reachable; start Docker and retry")
+
+// DockerDaemonUnavailable reports whether Docker output indicates that the
+// daemon could not be reached.
+func DockerDaemonUnavailable(output string) bool {
+	lowered := strings.ToLower(output)
+	for _, marker := range []string{
+		"cannot connect to the docker daemon",
+		"error during connect",
+		"failed to connect to the docker api",
+		"is the docker daemon running",
+		"docker daemon is not running",
+	} {
+		if strings.Contains(lowered, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+// ContainerState returns the container state string ("" when it does not
+// exist). It reports an actionable error when Docker cannot reach its daemon
+// so callers do not mistake an unreachable daemon for an absent container.
+func (d *Docker) ContainerState(ctx context.Context, name string) (string, error) {
 	out, err := d.Run(ctx, true, "inspect", "-f", "{{.State.Status}}", name)
 	if err != nil {
-		return ""
+		if DockerDaemonUnavailable(out) {
+			return "", ErrDockerDaemonUnavailable
+		}
+		if errors.Is(err, os.ErrNotExist) || errors.Is(err, exec.ErrNotFound) {
+			return "", fmt.Errorf("docker binary %q not found; install Docker or set DOCKER_BIN", d.Bin)
+		}
+		return "", nil
 	}
-	return out
+	return out, nil
 }
 
 func (d *Docker) ContainerExists(ctx context.Context, name string) bool {

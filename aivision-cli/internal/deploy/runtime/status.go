@@ -39,7 +39,11 @@ func (a *App) Status() error {
 		switch c.Kind {
 		case "container":
 			name := a.ContainerName(c)
-			if st := a.Docker.ContainerState(ctx, name); st != "" {
+			st, err := a.Docker.ContainerState(ctx, name)
+			if err != nil {
+				return err
+			}
+			if st != "" {
 				state = st
 			} else {
 				state = "absent"
