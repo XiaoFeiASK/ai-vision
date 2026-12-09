@@ -95,3 +95,11 @@ func TestStatusTreatsOnlyConfirmedMissingContainerAsAbsent(t *testing.T) {
 		t.Fatalf("confirmed missing container must be absent, not an error: %v", err)
 	}
 }
+
+func TestStatusTreatsSlashPrefixedMissingContainerAsAbsent(t *testing.T) {
+	app := newStatusApp(t, statusDockerFailure("Error: No such container: gateway"))
+	app.BP.Component("gateway").ContainerName = "/gateway"
+	if err := app.Status(); err != nil {
+		t.Fatalf("slash-prefixed missing container must be absent, not an error: %v", err)
+	}
+}

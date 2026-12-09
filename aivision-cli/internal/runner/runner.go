@@ -222,11 +222,23 @@ func DockerDaemonUnavailable(output string) bool {
 // DockerContainerMissing reports whether Docker explicitly confirmed that the
 // requested container does not exist. The name must match so unrelated errors
 // that happen to contain a not-found phrase are not treated as absence.
+// Docker accepts a slash-prefixed reference but reports the normalized name,
+// so both forms of the requested reference are accepted.
 func DockerContainerMissing(output, name string) bool {
-	pattern := regexp.MustCompile(`(?i)^\s*(?:Error response from daemon:\s*)?(?:Error:\s*)?No such (?:container|object):\s*` + regexp.QuoteMeta(name) + `\s*$`)
+	names := []string{name}
+	if normalized := strings.TrimPrefix(name, "/"); normalized != name && normalized != "" {
+		names = append(names, normalized)
+	}
+	patterns := make([]*regexp.Regexp, 0, len(names))
+	for _, candidate := range names {
+		patterns = append(patterns, regexp.MustCompile(`(?i)^\s*(?:Error response from daemon:\s*)?(?:Error:\s*)?No such (?:container|object):\s*`+regexp.QuoteMeta(candidate)+`\s*$`))
+	}
 	for _, line := range strings.Split(output, "\n") {
-		if pattern.MatchString(strings.TrimSpace(line)) {
-			return true
+		line = strings.TrimSpace(line)
+		for _, pattern := range patterns {
+			if pattern.MatchString(line) {
+				return true
+			}
 		}
 	}
 	return false

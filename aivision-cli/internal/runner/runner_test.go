@@ -109,6 +109,23 @@ exit 1
 	}
 }
 
+func TestContainerStateTreatsSlashPrefixedMissingContainerAsAbsent(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "docker")
+	script := `#!/bin/sh
+echo "Error: No such container: gateway" >&2
+exit 1
+`
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	docker := NewDocker(NewLogger(false))
+	docker.Bin = bin
+	state, err := docker.ContainerState(context.Background(), "/gateway")
+	if err != nil || state != "" {
+		t.Fatalf("slash-prefixed missing container must be absent: state=%q err=%v", state, err)
+	}
+}
+
 func TestContainerStateReportsMissingDockerBinary(t *testing.T) {
 	docker := NewDocker(NewLogger(false))
 	docker.Bin = filepath.Join(t.TempDir(), "missing-docker")
