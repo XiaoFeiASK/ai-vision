@@ -38,6 +38,16 @@ func TestContainerStateDistinguishesAbsenceFromInspectFailure(t *testing.T) {
 			wantErr: "client version 1.52 is too new",
 		},
 		{
+			name:    "unrelated not-found phrase",
+			script:  "#!/bin/sh\necho \"open /certs/no such container/ca.pem: no such file or directory\" >&2\nexit 1\n",
+			wantErr: "ca.pem",
+		},
+		{
+			name:    "different container missing",
+			script:  "#!/bin/sh\necho \"Error: No such object: other\" >&2\nexit 1\n",
+			wantErr: "No such object: other",
+		},
+		{
 			name:    "inspection deadline",
 			script:  "#!/bin/sh\nsleep 5\nexit 0\n",
 			timeout: 50 * time.Millisecond,
@@ -75,6 +85,27 @@ func TestContainerStateDistinguishesAbsenceFromInspectFailure(t *testing.T) {
 				t.Fatalf("inspection failure = %v, want error containing %q", err, tc.wantErr)
 			}
 		})
+	}
+}
+
+func TestContainerStateUsesContainerOnlyInspection(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "docker")
+	script := `#!/bin/sh
+if [ "$1" != container ] || [ "$2" != inspect ]; then
+  echo "generic inspect used: $*" >&2
+  exit 42
+fi
+echo "Error: No such object: gateway" >&2
+exit 1
+`
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	docker := NewDocker(NewLogger(false))
+	docker.Bin = bin
+	state, err := docker.ContainerState(context.Background(), "gateway")
+	if err != nil || state != "" {
+		t.Fatalf("container-only inspection failed: state=%q err=%v", state, err)
 	}
 }
 

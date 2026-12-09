@@ -70,7 +70,9 @@ with client.open(os.environ["AIV_DATA_BACKEND_PROBE_URL"] + endpoint, timeout=2)
 // must execute the probe inside the resolved container with intact argv.
 const nativeProbeDockerFixture = `#!/bin/sh
 case "$1 $2" in
-  'container inspect') echo "Error: No such container: $3" >&2; exit 1;;
+  'container inspect')
+    if [ "$3" = "-f" ]; then echo running; exit 0; fi
+    echo "Error: No such container: $3" >&2; exit 1;;
   'network inspect'|'image inspect') exit 0;;
   'inspect -f') echo running; exit 0;;
   inspect*) exit 1;;

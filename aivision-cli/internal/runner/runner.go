@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"regexp"
 	"strings"
 	"time"
 
@@ -219,10 +220,16 @@ func DockerDaemonUnavailable(output string) bool {
 }
 
 // DockerContainerMissing reports whether Docker explicitly confirmed that the
-// requested container does not exist.
-func DockerContainerMissing(output string) bool {
-	lowered := strings.ToLower(output)
-	return strings.Contains(lowered, "no such object") || strings.Contains(lowered, "no such container")
+// requested container does not exist. The name must match so unrelated errors
+// that happen to contain a not-found phrase are not treated as absence.
+func DockerContainerMissing(output, name string) bool {
+	pattern := regexp.MustCompile(`(?i)^\s*(?:Error response from daemon:\s*)?(?:Error:\s*)?No such (?:container|object):\s*` + regexp.QuoteMeta(name) + `\s*$`)
+	for _, line := range strings.Split(output, "\n") {
+		if pattern.MatchString(strings.TrimSpace(line)) {
+			return true
+		}
+	}
+	return false
 }
 
 // DockerPermissionDenied reports whether Docker could not access its socket.
@@ -239,7 +246,7 @@ func DockerPermissionDenied(output string) bool {
 // error so callers do not mistake an unqueryable daemon for an absent
 // container.
 func (d *Docker) ContainerState(ctx context.Context, name string) (string, error) {
-	out, err := d.Run(ctx, true, "inspect", "-f", "{{.State.Status}}", name)
+	out, err := d.Run(ctx, true, "container", "inspect", "-f", "{{.State.Status}}", name)
 	if err == nil {
 		return out, nil
 	}
@@ -252,7 +259,7 @@ func (d *Docker) ContainerState(ctx context.Context, name string) (string, error
 	if ctx.Err() != nil {
 		return "", fmt.Errorf("inspect container %s: %w", name, ctx.Err())
 	}
-	if DockerContainerMissing(out) {
+	if DockerContainerMissing(out, name) {
 		return "", nil
 	}
 	if DockerPermissionDenied(out) {
