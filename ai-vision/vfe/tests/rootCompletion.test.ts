@@ -358,10 +358,68 @@ test("complete span trees require exact count, unique IDs and source revisions",
       "missing revision",
       trace([valid.spans[0], { ...valid.spans[1], source_row_revision: "" }]),
     ],
+    [
+      "parent cycle",
+      trace([{ ...valid.spans[0], parent_span_id: "child" }, valid.spans[1]]),
+    ],
   ] as const) {
     assert.equal(isVerifiedCompleteSpanTree(candidate, "trace"), false, name)
   }
   assert.equal(isVerifiedCompleteSpanTree(valid, "other-trace"), false)
+})
+
+test("child tool errors become unavailable when parent membership is uncertain", () => {
+  const root = span("root", {
+    status: { code: "UNSET", message: "" },
+    end_time_unix_nano: END,
+  })
+  const failedTool = span("failed-tool", {
+    parent_span_id: "root",
+    status: { code: "ERROR", message: "" },
+    attributes: { "gen_ai.operation.name": "execute_tool" },
+    end_time_unix_nano: END,
+  })
+  const connected = trace([root, failedTool])
+  assert.deepEqual(summarizeChildToolErrors(connected, "root"), {
+    state: "verified",
+    count: 1,
+    spanIds: ["failed-tool"],
+  })
+
+  const orphan = {
+    ...failedTool,
+    parent_span_id: "missing",
+  }
+  const uncertain = trace([root, orphan])
+  uncertain.semantics = {
+    missingParentIds: ["missing"],
+  } as NativeTraceDetailResponse["semantics"]
+  assert.deepEqual(summarizeChildToolErrors(uncertain, "root"), {
+    state: "unavailable",
+  })
+  assert.deepEqual(summarizeChildToolErrors(trace([root, orphan]), "root"), {
+    state: "unavailable",
+  })
+  assert.deepEqual(summarizeChildToolErrors(connected, "root"), {
+    state: "verified",
+    count: 1,
+    spanIds: ["failed-tool"],
+  })
+  assert.deepEqual(
+    summarizeChildToolErrors(
+      trace([
+        root,
+        span("ok-tool", {
+          parent_span_id: "root",
+          status: { code: "OK", message: "" },
+          attributes: { "gen_ai.operation.name": "execute_tool" },
+          end_time_unix_nano: END,
+        }),
+      ]),
+      "root"
+    ),
+    { state: "verified", count: 0, spanIds: [] }
+  )
 })
 
 test("child tool errors count only verified root descendants and never clear earlier errors", () => {

@@ -162,6 +162,26 @@ export function isVerifiedCompleteSpanTree(
       return false
     ids.add(span.span_id)
   }
+  if (trace.semantics?.missingParentIds?.length) return false
+  for (const span of trace.spans) {
+    const parent = span.parent_span_id?.trim()
+    if (!parent || /^0+$/.test(parent)) continue
+    if (parent === span.span_id || !ids.has(parent)) return false
+  }
+  const visiting = new Set<string>()
+  const visited = new Set<string>()
+  const spanById = new Map(trace.spans.map((span) => [span.span_id, span]))
+  const hasCycle = (spanId: string): boolean => {
+    if (visiting.has(spanId)) return true
+    if (visited.has(spanId)) return false
+    visiting.add(spanId)
+    const parentId = spanById.get(spanId)?.parent_span_id?.trim()
+    if (parentId && !/^0+$/.test(parentId) && hasCycle(parentId)) return true
+    visiting.delete(spanId)
+    visited.add(spanId)
+    return false
+  }
+  if (trace.spans.some((span) => hasCycle(span.span_id))) return false
   return true
 }
 
