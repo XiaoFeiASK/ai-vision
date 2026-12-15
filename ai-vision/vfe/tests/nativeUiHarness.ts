@@ -121,6 +121,7 @@ export function nativeUiHarness(boundaries: Record<string, unknown> = {}) {
       "components/traces/shared/TraceDisplaySwitch.tsx",
     "@/agents/traces/useTraceListRefresh":
       "agents/traces/useTraceListRefresh.ts",
+    "@/agents/traces/traceRetryAfter": "agents/traces/traceRetryAfter.ts",
     "./traceRetryAfter": "agents/traces/traceRetryAfter.ts",
     "./tracePreparation": "agents/traces/tracePreparation.ts",
     "@/agents/traces/TraceListRetryNotice":
