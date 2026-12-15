@@ -25,13 +25,23 @@ export type TraceListRefresh = {
   admit: () => void
 }
 
-// List keys end with the request window and refresh generation. The other
-// fields identify the selected list independently of polling.
+// Retention keeps the effective request bounds and excludes only the refresh
+// generation, so a failed window cannot reuse confirmed rows from another
+// interval.
 export function traceListSelection(queryKey: QueryKey, identity?: string) {
-  const selection = queryKey.slice(0, -1)
+  const window = queryKey[queryKey.length - 1]
+  const selection = Array.isArray(window)
+    ? [...queryKey.slice(0, -1), window.slice(0, 2)]
+    : queryKey.slice(0, -1)
   return JSON.stringify(
     identity === undefined ? selection : [selection, identity]
   )
+}
+
+// Rolling refreshes and placeholder reuse stay scoped to the selected list
+// while polling advances the request window and generation.
+function traceListRefreshScope(queryKey: QueryKey) {
+  return JSON.stringify(queryKey.slice(0, -1))
 }
 
 export function keepTraceListPage<T>(
@@ -41,7 +51,7 @@ export function keepTraceListPage<T>(
 ) {
   if (
     previousQueryKey &&
-    traceListSelection(queryKey) === traceListSelection(previousQueryKey)
+    traceListRefreshScope(queryKey) === traceListRefreshScope(previousQueryKey)
   ) {
     return previousData
   }
@@ -226,7 +236,7 @@ export function useTraceListRefresh({
 }) {
   const queryClient = useQueryClient()
   const selection =
-    selectionKey ?? JSON.stringify([traceListSelection(queryKey), localSort])
+    selectionKey ?? JSON.stringify([traceListRefreshScope(queryKey), localSort])
   const last = useRef({
     requestedTick: refresh?.requestedTick,
     manualTick: refresh?.manualTick,

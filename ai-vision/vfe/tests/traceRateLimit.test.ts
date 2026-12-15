@@ -682,6 +682,9 @@ test("busy retention is scoped to the full query identity and excludes capacity 
         queryKey: [...baseKey.slice(0, 6), "time-b", ...baseKey.slice(7)],
       },
       {
+        queryKey: [...baseKey.slice(0, 9), ["from-b", "to-b", 2]],
+      },
+      {
         queryKey: [...baseKey.slice(0, 3), "other-source", ...baseKey.slice(4)],
       },
       {
@@ -704,6 +707,17 @@ test("busy retention is scoped to the full query identity and excludes capacity 
       assert.equal(latest!.isStale, false)
       assert.equal(latest!.staleData, undefined)
     }
+
+    await render({
+      queryKey: [...baseKey.slice(0, 9), ["from-a", "to-a", 2]],
+      data,
+      dataUpdatedAt: 1_000,
+      error: busy,
+      failureReason: busy,
+      isError: true,
+    })
+    assert.equal(latest!.isStale, true)
+    assert.equal(latest!.staleData, data)
 
     // Returning to the same cached payload under a new client-side sort must
     // not relabel it as confirmed data for that new selection.
