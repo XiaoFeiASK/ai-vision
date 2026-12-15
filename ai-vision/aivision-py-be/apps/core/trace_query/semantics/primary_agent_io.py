@@ -125,18 +125,120 @@ def _primary_agents(trace, subtree):
     root_id = trace.get("rootObservationId")
     candidates = []
     for item in trace.get("observations") or []:
-        if item["id"] == root_id or item["id"] not in subtree or item.get("type") != "AGENT":
-            continue
-        attrs = item.get("attributes") or {}
-        if attrs.get("agentic.decision.type") is not None:
-            continue
-        if _is_subagent(attrs):
-            continue
-        role = attrs.get("openinference.metadata.call_role") or attrs.get("hermes.call_role")
-        if role not in (None, "") and str(role).strip().lower() not in {"", "primary"}:
-            continue
-        candidates.append(item)
+        if _is_primary_agent_candidate(item, root_id, subtree):
+            candidates.append(item)
     return candidates
+
+
+def _is_primary_agent_candidate(item, root_id, subtree):
+    if item["id"] == root_id or item["id"] not in subtree or item.get("type") != "AGENT":
+        return False
+    attrs = item.get("attributes") or {}
+    if attrs.get("agentic.decision.type") is not None:
+        return False
+    if _is_subagent(attrs):
+        return False
+    role = attrs.get("openinference.metadata.call_role") or attrs.get("hermes.call_role")
+    return role in (None, "") or str(role).strip().lower() in {"", "primary"}
+
+
+def has_competing_primary_agents(spans):
+    """Report source-level ambiguity even when a time window omits a candidate.
+
+    Prepared Trace rows may inspect only a filtered Span window while the
+    complete source snapshot is already available. Derivation must not promote
+    the remaining primary agent when another candidate existed in that source.
+    """
+    if not isinstance(spans, list) or not spans:
+        return False
+    from .observations import observation_source, reported_observation_kinds, timestamp_ns
+
+    observations = []
+    for span in spans:
+        if not isinstance(span, dict):
+            return True
+        merged, attrs = observation_source(span)
+        identifier = next(
+            (merged[key] for key in ("span_id", "spanId", "id") if merged.get(key) is not None),
+            None,
+        )
+        parent = next(
+            (
+                merged[key]
+                for key in ("parent_span_id", "parentSpanId", "parentObservationId")
+                if merged.get(key) is not None
+            ),
+            None,
+        )
+        parent = None if not parent or set(str(parent)) == {"0"} else str(parent)
+        start = next(
+            (
+                merged[key]
+                for key in ("start_time_unix_nano", "startTime", "startTimeUnixNano")
+                if merged.get(key) is not None
+            ),
+            None,
+        )
+        start_ns = timestamp_ns(start)
+        if not identifier or start_ns is None:
+            return True
+        kind, _ = reported_observation_kinds(attrs)
+        if kind == "LLM":
+            kind = "GENERATION"
+        elif kind == "CHAT":
+            kind = "AGENT"
+        observations.append({
+            "id": str(identifier),
+            "parentObservationId": parent,
+            "type": kind,
+            "attributes": attrs,
+            "startTime": start_ns,
+        })
+
+    ids = [item["id"] for item in observations]
+    if len(set(ids)) != len(ids):
+        return True
+    by_id = {item["id"]: item for item in observations}
+    observations.sort(key=lambda item: (item["startTime"], item["id"]))
+    roots = [item for item in observations if not item["parentObservationId"]]
+    if len(roots) != 1 or any(
+        item["parentObservationId"] and item["parentObservationId"] not in by_id
+        for item in observations
+    ):
+        return True
+    children = {identifier: [] for identifier in ids}
+    for item in observations:
+        if item["parentObservationId"]:
+            children[item["parentObservationId"]].append(item["id"])
+    visited, pending = set(), [roots[0]["id"]]
+    while pending:
+        identifier = pending.pop()
+        if identifier in visited:
+            return True
+        visited.add(identifier)
+        pending.extend(children[identifier])
+    if len(visited) != len(observations):
+        return True
+
+    explicit = [
+        item for item in observations
+        if (
+            item["attributes"].get("langfuse.internal.is_app_root") in (True, "true", "1")
+            or item["attributes"].get("langfuse.internal.as_root") in (True, "true", "1")
+        )
+    ]
+    if len(explicit) > 1:
+        return True
+    selected_root = explicit[0]["id"] if explicit else roots[0]["id"]
+    subtree, pending = set(), [selected_root]
+    while pending:
+        identifier = pending.pop()
+        subtree.add(identifier)
+        pending.extend(children[identifier])
+    return sum(
+        _is_primary_agent_candidate(item, selected_root, subtree)
+        for item in observations
+    ) > 1
 
 
 def _field_attribute(attrs, field):
@@ -274,7 +376,12 @@ def _response_messages(value):
         return []
     messages = []
     for item in output:
-        if not isinstance(item, dict) or item.get("type") not in (None, "message"):
+        if not isinstance(item, dict):
+            continue
+        if item.get("type") in _TOOL_CALL_PART_TYPES:
+            messages.append({"role": "assistant", "tool_calls": [item]})
+            continue
+        if item.get("type") not in (None, "message"):
             continue
         role = item.get("role")
         if not isinstance(role, str) or role.strip().lower() not in _LANGCHAIN_ROLES:
@@ -383,6 +490,8 @@ def apply_primary_agent_io(trace, detail):
     authoritative. This helper only runs on a complete, non-outline tree and
     records per-field provenance for values it actually derives.
     """
+    if detail.get("_sourcePrimaryAgentAmbiguous") is True:
+        return
     subtree = _complete_tree(trace, detail)
     if "ioSources" in trace or not subtree:
         return
@@ -408,7 +517,11 @@ def apply_primary_agent_io(trace, detail):
     if len(candidates) != 1:
         return
     agent = candidates[0]
-    if agent.get("endTime") is None:
+    from .observations import timestamp_ns
+
+    start_ns = timestamp_ns(agent.get("startTime"))
+    end_ns = timestamp_ns(agent.get("endTime"))
+    if start_ns is None or end_ns is None or end_ns <= 0 or end_ns < start_ns:
         return
     derived = {"input": None, "output": None}
     attrs = agent["attributes"]

@@ -65,20 +65,26 @@ does not promise that every physical column is publicly queryable.
 - Native primary-agent IO resolves each absent field independently from one
   unambiguous, finished primary `AGENT` child Span in a complete, non-outline
   tree whose reported expected span count, when present, matches the delivered
-  span count. Explicit trace values and selected-root IO attributes, including
-  empty, null, `[REDACTED]` and media-filtered values, are preserved and block
-  derivation. The selected root, decision spans, auxiliary call roles and
-  nested model or tool Spans never supply IO. Missing parents, cycles, multiple
-  roots, competing primary agent Spans, contradictory completeness evidence,
-  unfinished agents, outline responses and incomplete previews leave the field
-  unresolved. Output takes an assistant reply only when it follows the latest
-  user turn in the selected Span's output, so a trailing unanswered user turn
-  leaves output unresolved. Input is derived only when that Span's own messages
-  contain exactly one user message, so earlier conversation history is never
+  span count. An agent is finished only when its end time is positive and not
+  earlier than its start time. Explicit trace values and selected-root IO
+  attributes, including empty, null, `[REDACTED]` and media-filtered values,
+  are preserved and block derivation. The selected root, decision spans,
+  auxiliary call roles and nested model or tool Spans never supply IO. Missing
+  parents, cycles, multiple roots, competing primary agent Spans, contradictory
+  completeness evidence, unfinished agents, outline responses and incomplete
+  previews leave the field unresolved. A competing primary agent excluded by a
+  list time window still disqualifies derivation in the remaining window.
+  Output takes a final assistant reply only when it follows the latest user
+  turn and does not require a pending tool call, so a trailing unanswered user
+  turn or an intermediate response ending in a function call leaves output
+  unresolved. Input is derived only when that Span's own messages contain
+  exactly one user message, so earlier conversation history is never
   substituted. Structured messages and
   JSON-encoded strings are supported, including text parts carrying `.text` or
   `.content` in `content` or `parts`; tool arguments/results, reasoning,
-  attachments and media payloads are excluded. `semantics.ioSources` records
+  attachments and media payloads are excluded. Literal JSON-shaped answer text
+  is preserved in display previews instead of being decoded a second time.
+  `semantics.ioSources` records
   `{spanId, rule}` per derived field with rules
   `primary_agent_input_user_message` and
   `primary_agent_output_final_assistant`, or null when the value was preserved
@@ -87,7 +93,7 @@ does not promise that every physical column is publicly queryable.
   previews (`native-session-preview-v2`) use the first Trace's input and the
   last Trace's output and expose nullable `{traceId, spanId, rule}` sources.
   Stored summaries use projection semantics
-  `native-trace-summary-v26-primary-agent-io`; older projection contexts are
+  `native-trace-summary-v27-primary-agent-io`; older projection contexts are
   invalidated and rebuilt. The public Langfuse v1 facade and observation IO
   remain unchanged.
 - Canonical IO, usage summaries and environment are trace-level fields. Other

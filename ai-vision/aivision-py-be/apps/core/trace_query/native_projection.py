@@ -110,7 +110,7 @@ def message_content(raw):
     return raw
 
 
-def _display_preview(value):
+def _display_preview(value, *, literal=False):
     from .media_visibility import redact_trace_media
 
     # Filter complete values before slicing: truncated serialized media cannot
@@ -118,7 +118,7 @@ def _display_preview(value):
     raw = io_text(redact_trace_media(value))
     if raw in (None, ""):
         return raw, False
-    display = message_content(raw)
+    display = raw if literal else message_content(raw)
     if display == "":
         return "", False
     encode = lambda count: json.dumps({"content": display[:count]}, ensure_ascii=False, separators=(",", ":"))
@@ -135,7 +135,6 @@ def _display_preview(value):
 
 
 def io_preview(trace):
-    values = {field: _display_preview(trace[field]) for field in ("input", "output")}
     ioSources = trace.get("ioSources") if isinstance(trace.get("ioSources"), dict) else {}
 
     def source(field):
@@ -147,10 +146,15 @@ def io_preview(trace):
             isinstance(span_id, str) and span_id and isinstance(rule, str) and rule
         ) else None
 
+    sources = {field: source(field) for field in ("input", "output")}
+    values = {
+        field: _display_preview(trace[field], literal=sources[field] is not None)
+        for field in ("input", "output")
+    }
     return {"version": PREVIEW_VERSION, "format": "message-content-v1", "complete": True,
             "rootObservationId": trace["rootObservationId"],
             **({"rootSelectionReason": trace["rootSelectionReason"]}
                if trace.get("rootSelectionReason") == "hermes_turn" else {}),
             **{field: value[0] for field, value in values.items()},
             **{field + "Truncated": value[1] for field, value in values.items()},
-            "inputSource": source("input"), "outputSource": source("output")}
+            "inputSource": sources["input"], "outputSource": sources["output"]}

@@ -171,6 +171,103 @@ class PrimaryAgentIOTests(SimpleTestCase):
             "output": {"spanId": "agent", "rule": OUTPUT_RULE},
         })
 
+    def test_output_requires_valid_bounds_and_a_final_assistant_response(self):
+        for end_time in ("0", str(BASE + 200_000_000)):
+            with self.subTest(end_time=end_time):
+                detail = agent_tree(
+                    input_messages=[message("user", "Current question")],
+                    output_messages=[message("assistant", "Timed answer")],
+                )
+                agent = next(item for item in detail["spans"] if item["span_id"] == "agent")
+                agent["end_time_unix_nano"] = end_time
+                self.assert_views_leave_io_unresolved(detail)
+
+        pending = {
+            "object": "response",
+            "output": [
+                {"type": "message", "role": "assistant", "content": "I will check"},
+                {
+                    "type": "function_call",
+                    "name": "get_weather",
+                    "arguments": "{}",
+                },
+            ],
+        }
+        self.assert_views_leave_io_unresolved(
+            agent_tree(agent_extra={"output.value": json.dumps(pending)})
+        )
+
+        final = {
+            "object": "response",
+            "output": [
+                {"type": "message", "role": "assistant", "content": "Done"},
+            ],
+        }
+        detail = agent_tree(agent_extra={"output.value": json.dumps(final)})
+        detail["spans"][0]["attributes"]["langfuse.session.id"] = "session-primary"
+        trace = project_native_trace(detail, project_id="space")
+        self.assertEqual(trace["output"], "Done")
+        self.assertEqual(
+            trace["ioSources"]["output"],
+            {"spanId": "agent", "rule": OUTPUT_RULE},
+        )
+        trace_preview = NativeTraceWindow(
+            [detail], project_id="space", include_previews=True
+        ).list({"fields": ["ioPreview"]})["data"][0]["ioPreview"]
+        session_preview = CanonicalSessionWindow.from_details(
+            [detail], project_id="space"
+        ).list({"session_semantics": "canonical-trace-v1"})["data"][0]["ioPreview"]
+        for preview in (trace_preview, session_preview):
+            self.assertEqual(json.loads(preview["output"])["content"], "Done")
+            self.assertEqual(preview["outputSource"]["spanId"], "agent")
+            self.assertEqual(preview["outputSource"]["rule"], OUTPUT_RULE)
+
+    def assert_views_leave_io_unresolved(self, detail):
+        detail["spans"][0]["attributes"]["langfuse.session.id"] = "session-primary"
+        trace = project_native_trace(detail, project_id="space")
+        self.assertIsNone(trace["input"])
+        self.assertIsNone(trace["output"])
+        self.assertNotIn("ioSources", trace)
+        trace_preview = NativeTraceWindow(
+            [detail], project_id="space", include_previews=True
+        ).list({"fields": ["ioPreview"]})["data"][0]["ioPreview"]
+        session_preview = CanonicalSessionWindow.from_details(
+            [detail], project_id="space"
+        ).list({"session_semantics": "canonical-trace-v1"})["data"][0]["ioPreview"]
+        for preview in (trace_preview, session_preview):
+            for field in ("input", "output", "inputSource", "outputSource"):
+                self.assertIsNone(preview[field])
+
+    def test_json_shaped_agent_answer_is_preserved_in_trace_and_session_previews(self):
+        answer = '{"content":"Alice","score":95}'
+        detail = agent_tree(output_messages=[message("assistant", answer)])
+        detail["spans"][0]["attributes"]["langfuse.session.id"] = "session-primary"
+        trace = project_native_trace(detail, project_id="space")
+
+        self.assertEqual(trace["output"], answer)
+        trace_preview = NativeTraceWindow(
+            [detail], project_id="space", include_previews=True
+        ).list({"fields": ["ioPreview"]})["data"][0]["ioPreview"]
+        session_preview = CanonicalSessionWindow.from_details(
+            [detail], project_id="space"
+        ).list({"session_semantics": "canonical-trace-v1"})["data"][0]["ioPreview"]
+
+        self.assertEqual(json.loads(trace_preview["output"])["content"], answer)
+        self.assertEqual(
+            trace_preview["outputSource"],
+            {"spanId": "agent", "rule": OUTPUT_RULE},
+        )
+        self.assertEqual(json.loads(session_preview["output"])["content"], answer)
+        self.assertEqual(session_preview["outputTraceId"], "trace-primary")
+        self.assertEqual(
+            session_preview["outputSource"],
+            {
+                "traceId": "trace-primary",
+                "spanId": "agent",
+                "rule": OUTPUT_RULE,
+            },
+        )
+
     def test_recognized_langchain_and_response_envelopes_are_parsed_safely(self):
         detail = agent_tree()
         attrs = next(item for item in detail["spans"] if item["span_id"] == "agent")["attributes"]
@@ -659,12 +756,19 @@ class PrimaryAgentIOTests(SimpleTestCase):
         })
 
     def test_projection_contract_requires_current_preview_provenance(self):
-        self.assertNotEqual(
-            projection_context([]),
-            __import__("hashlib").sha256(
-                b'{"prices":[],"semantics":"native-trace-summary-v25-content-visibility"}'
-            ).hexdigest(),
-        )
+        for semantics in (
+            "native-trace-summary-v25-content-visibility",
+            "native-trace-summary-v26-primary-agent-io",
+        ):
+            with self.subTest(semantics=semantics):
+                previous = json.dumps(
+                    {"prices": [], "semantics": semantics},
+                    separators=(",", ":"),
+                ).encode()
+                self.assertNotEqual(
+                    projection_context([]),
+                    __import__("hashlib").sha256(previous).hexdigest(),
+                )
         trace = project_native_trace(
             agent_tree(output_messages=[message("assistant", "Answer")]), project_id="space"
         )

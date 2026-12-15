@@ -14,8 +14,9 @@ from apps.core.services.model_pricing import get_space_model_prices
 from ..content import CONTENT_PARAMS, CONTENT_TYPES, FILE_TYPES, native_trace_content_types, parse_content_filter
 from ..native_query import (FIELDS, NativeTraceWindow, _decode, normalized_agent_params,
                             requests_input_evidence, validate_params, TOTAL_TOKEN_FIELDS)
-from ..types import TraceListQuery, TraceQueryServiceError
 from ..semantics.observations import observation_source, timestamp_ns
+from ..semantics.primary_agent_io import has_competing_primary_agents
+from ..types import TraceListQuery, TraceQueryServiceError
 from .read_model import MODEL_FIELD, PATH, fold_scene_equality, projection_context, _validate_summary, valid_preview
 from .snapshot_window import matches_agent_scope
 
@@ -396,7 +397,10 @@ def build_prepared_row(snapshot, job, *, prices):
             else:
                 if content.matching_types(topics) is None:
                     return {**item, 'eligible': True}
-    window = NativeTraceWindow([{'traceId': trace_id, 'spans': selected}], project_id=job['space_id'],
+    detail = {'traceId': trace_id, 'spans': selected}
+    if len(selected) != len(spans) and has_competing_primary_agents(spans):
+        detail['_sourcePrimaryAgentAmbiguous'] = True
+    window = NativeTraceWindow([detail], project_id=job['space_id'],
                                prices=prices, include_previews=True)
     return _prepared_window_row(window, job, revision)
 
