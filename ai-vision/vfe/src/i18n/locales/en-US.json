@@ -4702,6 +4702,8 @@
     "traceNotFoundInWindow": "No trace data was found in the searched time range.",
     "searchedTimeRange": "Searched time range: {{start}} – {{end}}",
     "timeZone": "Time zone: {{timeZone}} ({{offset}})",
+    "repeatedLocalTime": "This local time occurs twice when clocks fall back. Choose the UTC offset to use.",
+    "selectLocalTimeOffset": "Choose UTC offset",
     "adjustTimeRange": "Adjust time range",
     "invalidTimeRange": "Enter a valid start and end time. The end must be after the start.",
     "outlineLoaded": "The call tree is available. Select a node to load its input and output.",

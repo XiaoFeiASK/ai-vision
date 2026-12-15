@@ -30,8 +30,9 @@ import {
 } from "@/agents/traces/traceContentFilter"
 import {
   formatTraceTimeRangeDisplay,
+  getDateTimeLocalInputOptions,
   isValidTraceTimeRange,
-  parseDateTimeLocalInputValue,
+  resolveDateTimeLocalInputValue,
   toDateTimeLocalInputValue,
 } from "@/agents/traces/sofaTraceTime"
 import {
@@ -254,6 +255,29 @@ interface NativeTraceDetailProps {
   shareBanner?: React.ReactNode
 }
 
+interface AdjustRangeInitialState {
+  from: string | undefined
+  to: string | undefined
+  fromInput: string
+  toInput: string
+  fromOffset: string
+  toOffset: string
+}
+
+function matchingDateTimeLocalOffset(
+  value: string | undefined,
+  input: string
+): string {
+  const targetMs = value ? parseTimestampMs(value) : null
+  if (targetMs === null) return ""
+  return (
+    getDateTimeLocalInputOptions(input).find((option) => {
+      const optionMs = parseTimestampMs(option.value)
+      return optionMs !== null && optionMs === targetMs
+    })?.value ?? ""
+  )
+}
+
 const KNOWN_IO_KEYS = new Set([
   "gen_ai.input.messages",
   "gen_ai.output.messages",
@@ -432,6 +456,12 @@ export function NativeTraceDetail({
   const [adjustOpenKey, setAdjustOpenKey] = useState<string | null>(null)
   const [adjustFrom, setAdjustFrom] = useState("")
   const [adjustTo, setAdjustTo] = useState("")
+  const [adjustInitialRange, setAdjustInitialRange] =
+    useState<AdjustRangeInitialState | null>(null)
+  const [adjustFromTouched, setAdjustFromTouched] = useState(false)
+  const [adjustToTouched, setAdjustToTouched] = useState(false)
+  const [adjustFromOffset, setAdjustFromOffset] = useState("")
+  const [adjustToOffset, setAdjustToOffset] = useState("")
   const [adjustError, setAdjustError] = useState(false)
   const boundsKey = `${traceId ?? ""}|${fromTimestamp ?? ""}|${toTimestamp ?? ""}`
   const adjustOpen = adjustOpenKey === boundsKey
@@ -693,16 +723,55 @@ export function NativeTraceDetail({
       i18n.resolvedLanguage,
     ]
   )
+  const adjustFromOptions = useMemo(
+    () => getDateTimeLocalInputOptions(adjustFrom),
+    [adjustFrom]
+  )
+  const adjustToOptions = useMemo(
+    () => getDateTimeLocalInputOptions(adjustTo),
+    [adjustTo]
+  )
+  const adjustFromId = `${readId}-adjust-from`
+  const adjustToId = `${readId}-adjust-to`
+  const adjustFromHelpId = `${readId}-adjust-from-offset-help`
+  const adjustToHelpId = `${readId}-adjust-to-offset-help`
   const openAdjustRange = () => {
-    setAdjustFrom(toDateTimeLocalInputValue(effectiveFromTimestamp))
-    setAdjustTo(toDateTimeLocalInputValue(effectiveToTimestamp))
+    const fromInput = toDateTimeLocalInputValue(effectiveFromTimestamp)
+    const toInput = toDateTimeLocalInputValue(effectiveToTimestamp)
+    const fromOffset = matchingDateTimeLocalOffset(
+      effectiveFromTimestamp,
+      fromInput
+    )
+    const toOffset = matchingDateTimeLocalOffset(effectiveToTimestamp, toInput)
+    setAdjustInitialRange({
+      from: effectiveFromTimestamp,
+      to: effectiveToTimestamp,
+      fromInput,
+      toInput,
+      fromOffset,
+      toOffset,
+    })
+    setAdjustFrom(fromInput)
+    setAdjustTo(toInput)
+    setAdjustFromTouched(false)
+    setAdjustToTouched(false)
+    setAdjustFromOffset(fromOffset)
+    setAdjustToOffset(toOffset)
     setAdjustError(false)
     setAdjustOpenKey(boundsKey)
   }
   const handleAdjustSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
-    const from = parseDateTimeLocalInputValue(adjustFrom)
-    const to = parseDateTimeLocalInputValue(adjustTo)
+    const from = adjustFromTouched
+      ? resolveDateTimeLocalInputValue(adjustFrom, {
+          selectedValue: adjustFromOffset,
+        })
+      : adjustInitialRange?.from
+    const to = adjustToTouched
+      ? resolveDateTimeLocalInputValue(adjustTo, {
+          selectedValue: adjustToOffset,
+        })
+      : adjustInitialRange?.to
     if (!from || !to || !isValidTraceTimeRange(from, to)) {
       setAdjustError(true)
       return
@@ -1706,36 +1775,129 @@ export function NativeTraceDetail({
                 data-testid="trace-adjust-form"
               >
                 <div className="grid gap-3 sm:grid-cols-2">
-                  <label className="flex min-w-0 flex-col gap-1 text-xs text-muted-foreground">
-                    {t("timeFilter.startTime")}
+                  <div className="flex min-w-0 flex-col gap-1 text-xs text-muted-foreground">
+                    <label htmlFor={adjustFromId}>
+                      {t("timeFilter.startTime")}
+                    </label>
                     <Input
+                      id={adjustFromId}
                       type="datetime-local"
                       step="0.001"
                       className="rounded-lg bg-background"
                       value={adjustFrom}
                       onChange={(event) => {
-                        setAdjustFrom(event.target.value)
+                        const value = event.target.value
+                        const untouched =
+                          value === adjustInitialRange?.fromInput
+                        setAdjustFrom(value)
+                        setAdjustFromTouched(!untouched)
+                        setAdjustFromOffset(
+                          untouched
+                            ? (adjustInitialRange?.fromOffset ?? "")
+                            : ""
+                        )
                         setAdjustError(false)
                       }}
+                      aria-describedby={
+                        adjustFromOptions.length > 1
+                          ? adjustFromHelpId
+                          : undefined
+                      }
                       aria-invalid={adjustError || undefined}
                       data-testid="trace-adjust-from"
                     />
-                  </label>
-                  <label className="flex min-w-0 flex-col gap-1 text-xs text-muted-foreground">
-                    {t("timeFilter.endTime")}
+                    {adjustFromOptions.length > 1 ? (
+                      <div className="flex flex-col gap-1">
+                        <select
+                          className="h-9 rounded-lg border border-input bg-background px-2 text-sm text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                          value={adjustFromOffset}
+                          onChange={(event) => {
+                            setAdjustFromOffset(event.target.value)
+                            setAdjustFromTouched(true)
+                            setAdjustError(false)
+                          }}
+                          aria-label={`${t("timeFilter.startTime")}: ${t("traceLabels.selectLocalTimeOffset")}`}
+                          aria-describedby={adjustFromHelpId}
+                          aria-invalid={adjustError || undefined}
+                          data-testid="trace-adjust-from-offset"
+                        >
+                          <option value="">
+                            {t("traceLabels.selectLocalTimeOffset")}
+                          </option>
+                          {adjustFromOptions.map((option) => (
+                            <option key={option.value} value={option.value}>
+                              {option.offset}
+                            </option>
+                          ))}
+                        </select>
+                        <p
+                          id={adjustFromHelpId}
+                          className="text-[11px] leading-relaxed"
+                        >
+                          {t("traceLabels.repeatedLocalTime")}
+                        </p>
+                      </div>
+                    ) : null}
+                  </div>
+                  <div className="flex min-w-0 flex-col gap-1 text-xs text-muted-foreground">
+                    <label htmlFor={adjustToId}>
+                      {t("timeFilter.endTime")}
+                    </label>
                     <Input
+                      id={adjustToId}
                       type="datetime-local"
                       step="0.001"
                       className="rounded-lg bg-background"
                       value={adjustTo}
                       onChange={(event) => {
-                        setAdjustTo(event.target.value)
+                        const value = event.target.value
+                        const untouched = value === adjustInitialRange?.toInput
+                        setAdjustTo(value)
+                        setAdjustToTouched(!untouched)
+                        setAdjustToOffset(
+                          untouched ? (adjustInitialRange?.toOffset ?? "") : ""
+                        )
                         setAdjustError(false)
                       }}
+                      aria-describedby={
+                        adjustToOptions.length > 1 ? adjustToHelpId : undefined
+                      }
                       aria-invalid={adjustError || undefined}
                       data-testid="trace-adjust-to"
                     />
-                  </label>
+                    {adjustToOptions.length > 1 ? (
+                      <div className="flex flex-col gap-1">
+                        <select
+                          className="h-9 rounded-lg border border-input bg-background px-2 text-sm text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                          value={adjustToOffset}
+                          onChange={(event) => {
+                            setAdjustToOffset(event.target.value)
+                            setAdjustToTouched(true)
+                            setAdjustError(false)
+                          }}
+                          aria-label={`${t("timeFilter.endTime")}: ${t("traceLabels.selectLocalTimeOffset")}`}
+                          aria-describedby={adjustToHelpId}
+                          aria-invalid={adjustError || undefined}
+                          data-testid="trace-adjust-to-offset"
+                        >
+                          <option value="">
+                            {t("traceLabels.selectLocalTimeOffset")}
+                          </option>
+                          {adjustToOptions.map((option) => (
+                            <option key={option.value} value={option.value}>
+                              {option.offset}
+                            </option>
+                          ))}
+                        </select>
+                        <p
+                          id={adjustToHelpId}
+                          className="text-[11px] leading-relaxed"
+                        >
+                          {t("traceLabels.repeatedLocalTime")}
+                        </p>
+                      </div>
+                    ) : null}
+                  </div>
                 </div>
                 {adjustError && (
                   <p className="text-xs text-destructive" role="alert">

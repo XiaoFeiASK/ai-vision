@@ -6,9 +6,11 @@ import {
   computeTraceTimeWindow,
   extractTraceTimestampMs,
   formatTraceTimeRangeDisplay,
+  getDateTimeLocalInputOptions,
   isSofaTraceId,
   isValidTraceTimeRange,
   parseDateTimeLocalInputValue,
+  resolveDateTimeLocalInputValue,
   resolveTraceDetailTimeWindow,
   setTraceDetailTimeRange,
   toDateTimeLocalInputValue,
@@ -196,6 +198,50 @@ test("datetime-local adjustment round trips millisecond bounds", () => {
   }
   assert.equal(parseDateTimeLocalInputValue(""), null)
   assert.equal(toDateTimeLocalInputValue("bad"), "")
+})
+
+test("datetime-local adjustment exposes repeated fall-back times as offset choices", () => {
+  const timeZone = "America/New_York"
+  const repeated = "2026-11-01T01:30:00"
+  const options = getDateTimeLocalInputOptions(repeated, { timeZone })
+  assert.deepEqual(options, [
+    { value: "2026-11-01T05:30:00.000Z", offset: "UTC-04:00" },
+    { value: "2026-11-01T06:30:00.000Z", offset: "UTC-05:00" },
+  ])
+  assert.equal(
+    resolveDateTimeLocalInputValue(repeated, { timeZone }),
+    null,
+    "an edited repeated time cannot silently choose its earlier instant"
+  )
+  assert.equal(
+    resolveDateTimeLocalInputValue(repeated, {
+      timeZone,
+      selectedValue: "2026-11-01T06:30:00.000Z",
+    }),
+    "2026-11-01T06:30:00.000Z"
+  )
+  assert.equal(
+    resolveDateTimeLocalInputValue(repeated, {
+      timeZone,
+      selectedValue: "2026-11-01T05:30:00.000Z",
+    }),
+    "2026-11-01T05:30:00.000Z"
+  )
+  assert.equal(
+    resolveDateTimeLocalInputValue(repeated, {
+      timeZone,
+      selectedValue: "2026-11-01T07:30:00.000Z",
+    }),
+    null
+  )
+  assert.deepEqual(
+    getDateTimeLocalInputOptions("2026-03-08T02:30:00", { timeZone }),
+    []
+  )
+  assert.equal(
+    resolveDateTimeLocalInputValue("2026-03-08T03:30:00", { timeZone }),
+    "2026-03-08T07:30:00.000Z"
+  )
 })
 
 test("verified onboarding spans produce a fixed detail window", () => {

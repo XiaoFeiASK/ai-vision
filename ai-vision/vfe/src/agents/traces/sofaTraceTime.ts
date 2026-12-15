@@ -613,9 +613,150 @@ export function toDateTimeLocalInputValue(
     : `${base}.${String(milliseconds).padStart(3, "0")}`
 }
 
-/** Parse a browser-local datetime-local value back to an explicit UTC ISO bound. */
-export function parseDateTimeLocalInputValue(value: string): string | null {
-  if (!value.trim()) return null
-  const date = new Date(value)
-  return Number.isNaN(date.getTime()) ? null : date.toISOString()
+export interface DateTimeLocalInputOption {
+  value: string
+  offset: string
+}
+
+interface DateTimeLocalInputParts {
+  year: number
+  month: number
+  day: number
+  hour: number
+  minute: number
+  second: number
+  millisecond: number
+  wallAsUtc: number
+}
+
+function parseDateTimeLocalInputParts(
+  value: string
+): DateTimeLocalInputParts | null {
+  const match =
+    /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?$/.exec(
+      value.trim()
+    )
+  if (!match) return null
+  const [, yearRaw, monthRaw, dayRaw, hourRaw, minuteRaw, secondRaw, msRaw] =
+    match
+  const year = Number(yearRaw)
+  const month = Number(monthRaw)
+  const day = Number(dayRaw)
+  const hour = Number(hourRaw)
+  const minute = Number(minuteRaw)
+  const second = Number(secondRaw ?? 0)
+  const millisecond = Number((msRaw ?? "").padEnd(3, "0") || 0)
+  const date = new Date(0)
+  date.setUTCFullYear(year, month - 1, day)
+  date.setUTCHours(hour, minute, second, millisecond)
+  if (
+    date.getUTCFullYear() !== year ||
+    date.getUTCMonth() !== month - 1 ||
+    date.getUTCDate() !== day ||
+    date.getUTCHours() !== hour ||
+    date.getUTCMinutes() !== minute ||
+    date.getUTCSeconds() !== second ||
+    date.getUTCMilliseconds() !== millisecond
+  ) {
+    return null
+  }
+  return {
+    year,
+    month,
+    day,
+    hour,
+    minute,
+    second,
+    millisecond,
+    wallAsUtc: date.getTime(),
+  }
+}
+
+function wallClockMatches(
+  parts: DateTimeLocalInputParts,
+  ms: number,
+  timeZone: string
+): boolean {
+  const actual = zonedWallClockParts(ms, timeZone)
+  return (
+    actual.year === parts.year &&
+    actual.month === parts.month &&
+    actual.day === parts.day &&
+    actual.hour === parts.hour &&
+    actual.minute === parts.minute &&
+    actual.second === parts.second
+  )
+}
+
+/**
+ * Resolve a datetime-local value to every instant it can represent in a zone.
+ * A repeated fall-back wall time returns two offset-bearing candidates; a
+ * skipped spring-forward wall time returns none.
+ */
+export function getDateTimeLocalInputOptions(
+  value: string,
+  options: { timeZone?: string } = {}
+): DateTimeLocalInputOption[] {
+  const parts = parseDateTimeLocalInputParts(value)
+  if (!parts) return []
+  const timeZone = options.timeZone || resolvedTimeZone()
+  try {
+    const offsets = new Set<number>()
+    for (const deltaHours of [-48, 0, 48]) {
+      offsets.add(
+        timeZoneOffsetMinutes(
+          parts.wallAsUtc + deltaHours * 60 * 60 * 1000,
+          timeZone
+        )
+      )
+    }
+    const candidates = new Map<string, DateTimeLocalInputOption>()
+    for (const offset of offsets) {
+      const candidateMs = parts.wallAsUtc - offset * 60 * 1000
+      if (
+        timeZoneOffsetMinutes(candidateMs, timeZone) !== offset ||
+        !wallClockMatches(parts, candidateMs, timeZone)
+      ) {
+        continue
+      }
+      const candidate = new Date(candidateMs).toISOString()
+      candidates.set(candidate, {
+        value: candidate,
+        offset: formatUtcOffset(offset),
+      })
+    }
+    return [...candidates.values()].sort((left, right) =>
+      left.value.localeCompare(right.value)
+    )
+  } catch {
+    return []
+  }
+}
+
+/**
+ * Parse a browser-local datetime-local value back to an explicit UTC ISO bound.
+ * When a wall time is repeated, callers that edit the value must choose one of
+ * its offset-bearing options explicitly.
+ */
+export function parseDateTimeLocalInputValue(
+  value: string,
+  options: { timeZone?: string } = {}
+): string | null {
+  return getDateTimeLocalInputOptions(value, options)[0]?.value ?? null
+}
+
+/** Resolve an edited datetime-local value, requiring an explicit repeated-time choice. */
+export function resolveDateTimeLocalInputValue(
+  value: string,
+  options: { timeZone?: string; selectedValue?: string | null } = {}
+): string | null {
+  const candidates = getDateTimeLocalInputOptions(value, options)
+  if (candidates.length === 1) return candidates[0].value
+  if (candidates.length > 1 && options.selectedValue) {
+    return (
+      candidates.find((candidate) => candidate.value === options.selectedValue)
+        ?.value ?? null
+    )
+  }
+  return null
 }

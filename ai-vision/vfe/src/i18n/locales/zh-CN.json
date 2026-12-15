@@ -4689,6 +4689,8 @@
     "traceNotFoundInWindow": "在所选时间范围内未找到该 Trace 的数据。",
     "searchedTimeRange": "搜索时间范围：{{start}} – {{end}}",
     "timeZone": "时区：{{timeZone}}（{{offset}}）",
+    "repeatedLocalTime": "夏令时结束时，该本地时间会出现两次。请选择要使用的 UTC 偏移量。",
+    "selectLocalTimeOffset": "选择 UTC 偏移量",
     "adjustTimeRange": "调整时间范围",
     "invalidTimeRange": "请输入有效的开始和结束时间，结束时间必须晚于开始时间。",
     "outlineLoaded": "已加载调用树。选择节点后可查看其输入和输出。",

@@ -4702,6 +4702,8 @@
     "traceNotFoundInWindow": "指定した期間内にこのトレースのデータは見つかりませんでした。",
     "searchedTimeRange": "検索期間：{{start}} – {{end}}",
     "timeZone": "タイムゾーン：{{timeZone}}（{{offset}}）",
+    "repeatedLocalTime": "夏時間の終了時にはこのローカル時刻が 2 回発生します。使用する UTC オフセットを選択してください。",
+    "selectLocalTimeOffset": "UTC オフセットを選択",
     "adjustTimeRange": "期間を調整",
     "invalidTimeRange": "有効な開始時刻と終了時刻を入力してください。終了時刻は開始時刻より後にする必要があります。",
     "outlineLoaded": "呼び出しツリーを読み込みました。ノードを選択して入力と出力を表示できます。",
