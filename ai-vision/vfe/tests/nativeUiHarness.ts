@@ -255,6 +255,9 @@ export function nativeUiHarness(boundaries: Record<string, unknown> = {}) {
     "./rootCompletion.ts": "components/traces-otel/rootCompletion.ts",
     "./spanStatus": "components/traces-otel/spanStatus.ts",
     "./spanStatus.ts": "components/traces-otel/spanStatus.ts",
+    "./toolSpanPresentation": "components/traces-otel/toolSpanPresentation.ts",
+    "./toolSpanPresentation.ts":
+      "components/traces-otel/toolSpanPresentation.ts",
     "./spanCostFilter": "components/traces-otel/spanCostFilter.ts",
     "../../features/model-pricing/currency":
       "features/model-pricing/currency.ts",

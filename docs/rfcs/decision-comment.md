@@ -1,6 +1,6 @@
 # Decision Comment Example
 
-This is a copyable aid, not an approval or a grant of authority. An authorized maintainer records an actual decision in the proposal's PR or discussion under the [governance guidelines](../../GOVERNANCE.md) and [RFC process](0003-rfc-and-adr-process.md). Leave unknown facts `null` or `pending`; an incomplete draft is not an acceptance record.
+This is a copyable aid, not an approval or a grant of authority. An authorized maintainer records an actual decision in the proposal's PR or discussion under the [governance guidelines](../../GOVERNANCE.md) and [RFC process](0003-rfc-and-adr-process.md). Use the [contribution guide](../../CONTRIBUTING.md#track-rfcs-and-delivery-milestones) for the umbrella issue and feature milestones. Leave unknown facts `null` or `pending`; an incomplete draft is not an acceptance record.
 
 ```markdown
 ## RFC decision
@@ -14,7 +14,8 @@ This is a copyable aid, not an approval or a grant of authority. An authorized m
 - Rationale: pending — explain the choice and how substantive feedback was addressed.
 - Effective scope and date: pending — identify covered behavior or rules and the actual date with timezone; state when no change takes effect.
 - Open work: pending — remaining decisions, implementation, validation, or limitations.
-- Implementation links: pending — existing PRs or issues, if any; no extra tracking issue is required.
+- RFC umbrella issue: pending — link the single proposal issue; reuse the existing one if available.
+- Implementation links: pending — link independently deliverable feature sub-issues as they are defined, and link related PRs. Assign release milestones to feature issues only.
 ```
 
 The recorded SHA identifies the reviewed proposal content, not necessarily the final merge commit. Link the RFC at that full SHA. If the merge produces a different commit, verify that it preserves the decided content; substantive changes need renewed review rather than a replacement SHA implying prior approval.
