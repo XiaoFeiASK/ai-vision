@@ -62,12 +62,18 @@ def _decode_json(value):
 def _complete_tree(trace, detail):
     if detail.get("view") not in (None, "preview"):
         return False
+    observations = trace.get("observations") or []
     meta = detail.get("meta")
-    if isinstance(meta, dict) and "complete" in meta and meta.get("complete") is not True:
-        return False
+    if isinstance(meta, dict):
+        if "complete" in meta and meta.get("complete") is not True:
+            return False
+        if "expectedSpanCount" in meta and (
+            type(meta.get("expectedSpanCount")) is not int
+            or meta.get("expectedSpanCount") != len(observations)
+        ):
+            return False
     if trace.get("missingParentIds") or trace.get("rootSelectionReason") not in {"root", "explicit"}:
         return False
-    observations = trace.get("observations") or []
     raw_spans = detail.get("spans")
     if not observations or (isinstance(raw_spans, list) and len(raw_spans) != len(observations)):
         return False
@@ -353,7 +359,14 @@ def _extract_output(value):
     messages = [message for message in _messages(value) if _valid_message(message)]
     if not messages:
         return None
-    assistants = [message for message in messages if _role(message) == "assistant"]
+    last_user = max(
+        (index for index, message in enumerate(messages) if _role(message) == "user"),
+        default=-1,
+    )
+    assistants = [
+        message for message in messages[last_user + 1:]
+        if _role(message) == "assistant"
+    ]
     if assistants:
         return _assistant_text(assistants[-1])
     # A single response object without an explicit role is already the

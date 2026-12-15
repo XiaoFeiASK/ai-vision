@@ -64,15 +64,18 @@ does not promise that every physical column is publicly queryable.
   input without rewriting its reported message.
 - Native primary-agent IO resolves each absent field independently from one
   unambiguous, finished primary `AGENT` child Span in a complete, non-outline
-  tree. Explicit trace values and selected-root IO attributes, including empty,
-  null, `[REDACTED]` and media-filtered values, are preserved and block
+  tree whose reported expected span count, when present, matches the delivered
+  span count. Explicit trace values and selected-root IO attributes, including
+  empty, null, `[REDACTED]` and media-filtered values, are preserved and block
   derivation. The selected root, decision spans, auxiliary call roles and
   nested model or tool Spans never supply IO. Missing parents, cycles, multiple
-  roots, competing primary agent Spans, unfinished agents, outline responses
-  and incomplete previews leave the field unresolved. Output takes the final
-  assistant text from the selected Span; input is derived only when that
-  Span's own messages contain exactly one user message, so earlier
-  conversation history is never substituted. Structured messages and
+  roots, competing primary agent Spans, contradictory completeness evidence,
+  unfinished agents, outline responses and incomplete previews leave the field
+  unresolved. Output takes an assistant reply only when it follows the latest
+  user turn in the selected Span's output, so a trailing unanswered user turn
+  leaves output unresolved. Input is derived only when that Span's own messages
+  contain exactly one user message, so earlier conversation history is never
+  substituted. Structured messages and
   JSON-encoded strings are supported, including text parts carrying `.text` or
   `.content` in `content` or `parts`; tool arguments/results, reasoning,
   attachments and media payloads are excluded. `semantics.ioSources` records

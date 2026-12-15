@@ -148,6 +148,29 @@ class PrimaryAgentIOTests(SimpleTestCase):
         )
         self.assertEqual(trace["input"], "First line\nSecond line")
 
+    def test_output_requires_an_assistant_reply_after_the_latest_user_turn(self):
+        unanswered = agent_tree(output_messages=[
+            message("assistant", "Old answer"),
+            message("user", "New question"),
+        ])
+        trace = project_native_trace(unanswered, project_id="space")
+        self.assertIsNone(trace["output"])
+        self.assertNotIn("ioSources", trace)
+        self.assertIsNone(io_preview(trace)["output"])
+        self.assertIsNone(io_preview(trace)["outputSource"])
+
+        answered = agent_tree(output_messages=[
+            message("assistant", "Old answer"),
+            message("user", "New question"),
+            message("assistant", "New answer"),
+        ])
+        trace = project_native_trace(answered, project_id="space")
+        self.assertEqual(trace["output"], "New answer")
+        self.assertEqual(trace["ioSources"], {
+            "input": None,
+            "output": {"spanId": "agent", "rule": OUTPUT_RULE},
+        })
+
     def test_recognized_langchain_and_response_envelopes_are_parsed_safely(self):
         detail = agent_tree()
         attrs = next(item for item in detail["spans"] if item["span_id"] == "agent")["attributes"]
@@ -535,6 +558,39 @@ class PrimaryAgentIOTests(SimpleTestCase):
         trace = project_native_trace(preview, project_id="space")
         self.assertEqual(trace["input"], "Question")
         self.assertEqual(trace["output"], "Answer")
+
+    def test_expected_span_count_must_match_before_deriving_either_field(self):
+        detail = agent_tree(
+            input_messages=[message("user", "Question")],
+            output_messages=[message("assistant", "Answer")],
+        )
+        for meta in (
+            {"complete": True, "expectedSpanCount": 4},
+            {"complete": True, "expectedSpanCount": "3"},
+            {"complete": True, "expectedSpanCount": True},
+        ):
+            with self.subTest(contradictory=meta):
+                current = deepcopy(detail)
+                current["meta"] = meta
+                trace = project_native_trace(current, project_id="space")
+                self.assertIsNone(trace["input"])
+                self.assertIsNone(trace["output"])
+                self.assertNotIn("ioSources", trace)
+
+        for meta in (
+            {"complete": True, "expectedSpanCount": len(detail["spans"])},
+            {"complete": True},
+        ):
+            with self.subTest(matching_or_omitted=meta):
+                current = deepcopy(detail)
+                current["meta"] = meta
+                trace = project_native_trace(current, project_id="space")
+                self.assertEqual(trace["input"], "Question")
+                self.assertEqual(trace["output"], "Answer")
+                self.assertEqual(trace["ioSources"], {
+                    "input": {"spanId": "agent", "rule": INPUT_RULE},
+                    "output": {"spanId": "agent", "rule": OUTPUT_RULE},
+                })
 
     def test_public_langfuse_v1_projection_is_unchanged(self):
         detail = agent_tree(output_messages=[message("assistant", "Child answer")])
