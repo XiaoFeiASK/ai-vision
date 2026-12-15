@@ -1,6 +1,10 @@
 import { parseTimestampNs } from "./format"
 import { isReportedToolCallSpan } from "./spanFilters"
-import { hasExplicitErrorMarker, normalizedStatusCode } from "./spanStatus"
+import {
+  hasExplicitErrorMarker,
+  isRecognizedErrorStatusCode,
+  normalizedStatusCode,
+} from "./spanStatus"
 import type {
   NativeSessionListItem,
   NativeTraceDetailResponse,
@@ -45,15 +49,20 @@ export interface TraceBadgeSpec {
   count?: number
 }
 
-function hasValidSpanEnd(span: OTelSpan): boolean {
-  const value = span.end_time_unix_nano
-  if (typeof value !== "string" || !value.trim()) return false
+function validSpanTimestamp(value: unknown): bigint | null {
+  if (typeof value !== "string" || !value.trim()) return null
   try {
     const nanos = parseTimestampNs(value.trim())
-    return nanos !== null && nanos >= 0n && nanos < 1n << 64n
+    return nanos !== null && nanos >= 0n && nanos < 1n << 64n ? nanos : null
   } catch {
-    return false
+    return null
   }
+}
+
+function hasValidSpanCompletion(span: OTelSpan): boolean {
+  const start = validSpanTimestamp(span.start_time_unix_nano)
+  const end = validSpanTimestamp(span.end_time_unix_nano)
+  return start !== null && end !== null && end >= start
 }
 
 /** Root status preserves the raw OTel value and never treats UNSET as OK. */
@@ -62,17 +71,16 @@ export function rootCompletionEvidence(
 ): RootCompletionEvidence | null {
   if (!span) return null
   const code = normalizedStatusCode(span)
-  const ended = hasValidSpanEnd(span)
+  const ended = hasValidSpanCompletion(span)
   const errorMarked = hasExplicitErrorMarker(span)
 
-  const status: RootStatus =
-    code === "2" || code === "ERROR" || code === "STATUS_CODE_ERROR"
-      ? "error"
-      : code === "1" || code === "OK" || code === "STATUS_CODE_OK"
-        ? "ok"
-        : code === "0" || code === "UNSET" || code === "STATUS_CODE_UNSET"
-          ? "unset"
-          : "unknown"
+  const status: RootStatus = isRecognizedErrorStatusCode(code)
+    ? "error"
+    : code === "1" || code === "OK" || code === "STATUS_CODE_OK"
+      ? "ok"
+      : code === "0" || code === "UNSET" || code === "STATUS_CODE_UNSET"
+        ? "unset"
+        : "unknown"
 
   if (status === "error" || errorMarked)
     return { state: "error", status, ended, errorMarked: true }

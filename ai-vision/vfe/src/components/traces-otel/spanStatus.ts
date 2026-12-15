@@ -1,5 +1,3 @@
-import { isErrorSpan } from "@/labs/mcp/mcpDisplay"
-
 import type { OTelSpan } from "./types"
 
 /** Prefer the reported status object, then fall back to the flat status field. */
@@ -16,10 +14,14 @@ export function normalizedStatusCode(span: OTelSpan): string | null {
   return code === "" ? null : code.toUpperCase()
 }
 
+export function isRecognizedErrorStatusCode(
+  code: string | null | undefined
+): boolean {
+  return code === "2" || code === "ERROR" || code === "STATUS_CODE_ERROR"
+}
+
 export function hasExplicitErrorMarker(span: OTelSpan): boolean {
-  if (isErrorSpan(span)) return true
-  const code = normalizedStatusCode(span)
-  if (code === "2" || (code !== null && code.endsWith("ERROR"))) return true
+  if (isRecognizedErrorStatusCode(normalizedStatusCode(span))) return true
   return (
     String(span.attributes?.["langfuse.observation.level"] ?? "")
       .trim()

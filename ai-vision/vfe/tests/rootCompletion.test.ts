@@ -78,6 +78,7 @@ test("root evidence preserves UNSET and distinguishes completion, errors and mis
       name: "minimum uint64 end",
       value: span("root", {
         status: { code: "UNSET", message: "" },
+        start_time_unix_nano: "0",
         end_time_unix_nano: "0",
       }),
       expected: {
@@ -203,6 +204,47 @@ test("root evidence preserves UNSET and distinguishes completion, errors and mis
       expected: {
         state: "ended_unrecognized",
         status: "unknown",
+        ended: true,
+        errorMarked: false,
+      },
+    },
+    {
+      name: "unknown ERROR suffix stays unrecognized",
+      value: span("root", {
+        status: { code: "NOT_ERROR", message: "" },
+        end_time_unix_nano: END,
+      }),
+      expected: {
+        state: "ended_unrecognized",
+        status: "unknown",
+        ended: true,
+        errorMarked: false,
+      },
+    },
+    {
+      name: "end before start is not completion",
+      value: span("root", {
+        status: { code: "UNSET", message: "" },
+        start_time_unix_nano: "2026-10-16T00:00:00Z",
+        end_time_unix_nano: "2026-10-15T23:59:59Z",
+      }),
+      expected: {
+        state: "unfinished_unset",
+        status: "unset",
+        ended: false,
+        errorMarked: false,
+      },
+    },
+    {
+      name: "equal start and end is completion",
+      value: span("root", {
+        status: { code: "UNSET", message: "" },
+        start_time_unix_nano: END,
+        end_time_unix_nano: END,
+      }),
+      expected: {
+        state: "ended_unset",
+        status: "unset",
         ended: true,
         errorMarked: false,
       },
@@ -368,6 +410,12 @@ test("child tool errors count only verified root descendants and never clear ear
     attributes: { "gen_ai.span.kind": "TOOL" },
     end_time_unix_nano: END,
   })
+  const unknownErrorSuffixTool = span("unknown-error-suffix-tool", {
+    parent_span_id: "agent",
+    status: { code: "NOT_ERROR", message: "" },
+    attributes: { "gen_ai.operation.name": "execute_tool" },
+    end_time_unix_nano: END,
+  })
   const levelErrorTool = span("level-error-tool", {
     parent_span_id: "agent",
     status: { code: "0", message: "" },
@@ -391,6 +439,7 @@ test("child tool errors count only verified root descendants and never clear ear
     finalAnswer,
     failedModel,
     statusOnlyTool,
+    unknownErrorSuffixTool,
     levelErrorTool,
     span("other-root", {
       status: { code: "OK", message: "" },
