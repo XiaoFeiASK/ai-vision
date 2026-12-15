@@ -883,6 +883,163 @@ test("repeat compaction expands to original IDs, supports selection and never ch
   )
 })
 
+test("generic execute_tool spans use reported tool names in Chain and Timeline without changing identity", async () => {
+  const toolAttributes = (
+    toolName: unknown,
+    extra: Record<string, unknown> = {}
+  ) => ({
+    "gen_ai.operation.name": "execute_tool",
+    "gen_ai.tool.name": toolName,
+    ...extra,
+  })
+  const spans: OTelSpan[] = [
+    span("root", "2026-10-16T00:00:00Z", "2026-10-16T00:00:02Z", "OK"),
+    {
+      ...span("find", "2026-10-16T00:00:00.1Z", "2026-10-16T00:00:00.9Z"),
+      name: "execute_tool",
+      parent_span_id: "root",
+      attributes: toolAttributes("find_library", {
+        "gen_ai.tool.call.id": "call_a",
+        "gen_ai.tool.call.arguments": '{"query":"private_argument_marker"}',
+        "gen_ai.tool.call.result": "secret_result_marker",
+      }),
+    },
+    {
+      ...span("custom", "2026-10-16T00:00:00.2Z", "2026-10-16T00:00:00.8Z"),
+      name: "lookup_hours",
+      parent_span_id: "root",
+      attributes: toolAttributes("ignored_tool_name"),
+    },
+    {
+      ...span("missing", "2026-10-16T00:00:00.3Z", "2026-10-16T00:00:00.7Z"),
+      name: "execute_tool",
+      parent_span_id: "root",
+      attributes: toolAttributes("   "),
+    },
+    {
+      ...span("wrapper", "2026-10-16T00:00:00.4Z", "2026-10-16T00:00:00.6Z"),
+      name: "execute_tool",
+      parent_span_id: "root",
+      attributes: { "gen_ai.tool.name": "wrapper_tool_name" },
+    },
+    {
+      ...span("agent", "2026-10-16T00:00:00.4Z", "2026-10-16T00:00:00.6Z"),
+      name: "execute_tool",
+      parent_span_id: "root",
+      attributes: {
+        "gen_ai.operation.name": "invoke_agent",
+        "gen_ai.tool.name": "find_library",
+      },
+    },
+    {
+      ...span("generation", "2026-10-16T00:00:00.4Z", "2026-10-16T00:00:00.6Z"),
+      name: "execute_tool",
+      parent_span_id: "root",
+      attributes: {
+        "gen_ai.operation.name": "chat",
+        "gen_ai.span.kind": "LLM",
+        "gen_ai.tool.name": "find_library",
+      },
+    },
+    {
+      ...span(
+        "repeat-error",
+        "2026-10-16T00:00:00.2Z",
+        "2026-10-16T00:00:00.5Z",
+        "ERROR"
+      ),
+      name: "execute_tool",
+      parent_span_id: "root",
+      attributes: toolAttributes("lookup_hours", {
+        "gen_ai.tool.call.id": "call_b",
+        "gen_ai.tool.call.arguments": '{"branch":"private_argument_marker"}',
+        "gen_ai.tool.call.result": "secret_result_marker",
+      }),
+    },
+    {
+      ...span(
+        "repeat-unset",
+        "2026-10-16T00:00:00.5Z",
+        "2026-10-16T00:00:00.8Z",
+        "0"
+      ),
+      name: "execute_tool",
+      parent_span_id: "root",
+      attributes: toolAttributes("lookup_hours", {
+        "gen_ai.tool.call.id": "call_c",
+      }),
+    },
+  ]
+  const original = structuredClone(spans)
+  for (const view of ["tree", "timeline"] as const) {
+    await renderTree(
+      spans,
+      (document) => {
+        const rows = [
+          ...document.querySelectorAll<HTMLElement>(
+            view === "tree"
+              ? '[data-testid="native-chain-span"]'
+              : '[data-testid="native-timeline-span"]'
+          ),
+        ]
+        assert.equal(rows.length, spans.length)
+        const row = (id: string) =>
+          document.querySelector<HTMLElement>(`[data-span-id="${id}"]`)!
+        const label = (id: string) =>
+          row(id).querySelector<HTMLElement>(
+            view === "tree" ? "span.text-sm" : "span.text-xs"
+          )
+        const title = (id: string) => label(id)?.textContent?.trim()
+
+        assert.equal(title("find"), "execute_tool find_library")
+        assert.equal(
+          label("find")?.getAttribute("title"),
+          "Original name: execute_tool"
+        )
+        assert.equal(title("custom"), "lookup_hours")
+        assert.equal(label("custom")?.getAttribute("title"), null)
+        assert.equal(title("missing"), "execute_tool")
+        assert.equal(label("missing")?.getAttribute("title"), null)
+        assert.equal(title("wrapper"), "execute_tool")
+        assert.equal(title("agent"), "execute_tool")
+        assert.equal(title("generation"), "execute_tool")
+        assert.equal(title("repeat-error"), "execute_tool lookup_hours")
+        assert.equal(title("repeat-unset"), "execute_tool lookup_hours")
+        assert.match(row("repeat-error").textContent ?? "", /Error/)
+        assert.doesNotMatch(row("repeat-unset").textContent ?? "", /Error/)
+
+        assert.equal(
+          document.querySelectorAll('[data-span-id="repeat-error"]').length,
+          1
+        )
+        assert.equal(
+          document.querySelectorAll('[data-span-id="repeat-unset"]').length,
+          1
+        )
+        for (const marker of [
+          "private_argument_marker",
+          "secret_result_marker",
+          "call_a",
+          "call_b",
+          "call_c",
+          "ignored_tool_name",
+          "wrapper_tool_name",
+        ]) {
+          assert.ok(!document.body.textContent?.includes(marker), marker)
+          assert.ok(
+            ![...document.querySelectorAll("[title]")].some((element) =>
+              element.getAttribute("title")?.includes(marker)
+            ),
+            marker
+          )
+        }
+      },
+      view
+    )
+  }
+  assert.deepEqual(spans, original)
+})
+
 test("search and selected source navigation reveal a member inside a compact group", async () => {
   const spans: OTelSpan[] = [
     span("root", "2026-10-16T00:00:00Z", "2026-10-16T00:00:02Z"),

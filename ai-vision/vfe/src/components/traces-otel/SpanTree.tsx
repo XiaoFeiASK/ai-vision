@@ -67,6 +67,7 @@ import { resolveSpanKind } from "./spanKind"
 import { resolveModelCallRole } from "./spanModelContext"
 import { ModelCallRoleBadge } from "./ModelCallRoleBadge"
 import { getSpanRepeatGroups, type SpanRepeatGroup } from "./spanFilters"
+import { getToolSpanTitleFallback } from "./toolSpanPresentation"
 import { resolvePowerContextSpan } from "@/labs/memory/powerContextSpans"
 import {
   getPowerContextSpanIcon,
@@ -730,14 +731,31 @@ export function SpanTree({
             !decision && !mcpInfo && modelPresentation?.labelKey
               ? t(modelPresentation.labelKey)
               : null
+          const toolFallback =
+            span &&
+            !decision &&
+            !mcpInfo &&
+            !skillInfo &&
+            !powerContext &&
+            !modelLabel
+              ? getToolSpanTitleFallback(span)
+              : null
           const displayName = decision
             ? decisionTypeLabel(decision.type, t)
             : mcpName ||
               skillName ||
               (powerContext ? t(powerContext.labelKey) : null) ||
               modelLabel ||
+              toolFallback?.displayName ||
               span?.name ||
               spanId.slice(0, 8)
+          const originalName =
+            !decision &&
+            !mcpName &&
+            (powerContext || modelLabel || toolFallback) &&
+            span?.name
+              ? t("modelSpan.originalName", { name: span.name })
+              : undefined
           // Token usage: subtree rollup when the row sits in the tree,
           // otherwise fall back to the span's own usage (orphan spans).
           const displayedUsage =
@@ -897,14 +915,7 @@ export function SpanTree({
                       </div>
 
                       <span
-                        title={
-                          (powerContext || modelLabel) &&
-                          !decision &&
-                          !mcpName &&
-                          span?.name
-                            ? t("modelSpan.originalName", { name: span.name })
-                            : undefined
-                        }
+                        title={originalName}
                         className={cn(
                           "block min-w-0 truncate text-sm leading-5",
                           isSelected ? "font-medium" : "font-normal",

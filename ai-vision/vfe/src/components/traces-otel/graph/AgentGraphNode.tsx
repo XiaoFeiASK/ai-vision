@@ -49,9 +49,11 @@ function AgentGraphNodeComponent({ data, selected }: NodeProps) {
       ? t(node.powerContext.labelKey)
       : node.labelKey
         ? t(node.labelKey)
-        : node.name || node.id.slice(0, 8)
+        : node.displayName || node.name || node.id.slice(0, 8)
   const originalName =
-    !decision && (node.powerContext || node.labelKey) && node.name
+    !decision &&
+    (node.powerContext || node.labelKey || node.displayName) &&
+    node.name
       ? t("modelSpan.originalName", { name: node.name })
       : undefined
   const outcome = node.decisions
