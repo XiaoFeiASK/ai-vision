@@ -131,12 +131,14 @@ for (const language of ["zh-CN", "en-US", "ja-JP"]) {
               scenes: [],
               total_tokens: 26,
               ioPreview: {
-                version: "native-session-preview-v1",
+                version: "native-session-preview-v2",
                 complete: true,
                 input: "Question",
                 output: "Answer",
                 inputTruncated: false,
                 outputTruncated: false,
+                inputSource: null,
+                outputSource: null,
               },
               usage: {
                 input: 20,

@@ -503,6 +503,7 @@ class ReadModelTests(SimpleTestCase):
             b'{"prices":[],"semantics":"native-trace-summary-v22-otel-skill-load-tags"}',
             b'{"prices":[],"semantics":"native-trace-summary-v23-model-operation-usage"}',
             b'{"prices":[],"semantics":"native-trace-summary-v24-mixed-reported-cost"}',
+            b'{"prices":[],"semantics":"native-trace-summary-v25-content-visibility"}',
         ):
             with self.subTest(context=context):
                 self.payload["meta"]["projection_context"] = hashlib.sha256(context).hexdigest()

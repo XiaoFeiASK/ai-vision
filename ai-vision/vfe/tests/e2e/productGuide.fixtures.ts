@@ -231,13 +231,15 @@ const traceRow = {
   usage: { input: 1200, output: 320, total: 1520, observationCount: 1 },
   coverage: { billableCalls: 1, knownUsageCalls: 1, knownTokens: 1520 },
   ioPreview: {
-    version: "native-trace-preview-v1",
+    version: "native-trace-preview-v2",
     complete: true,
     rootObservationId: "1111111111111111",
     inputTruncated: false,
     outputTruncated: false,
     input: "帮我查一下客户的技术需求",
     output: "检索超时，请重试。",
+    inputSource: null,
+    outputSource: null,
   },
 }
 const record = {

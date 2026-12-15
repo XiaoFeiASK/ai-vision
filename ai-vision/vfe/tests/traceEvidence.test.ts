@@ -60,6 +60,25 @@ function nativeUiHarness(boundaries: Record<string, unknown> = {}) {
   })
 }
 
+const {
+  getNativeSessionIOPreview,
+  getNativeTraceIOPreview,
+  resolveNativeOutputSourceSpanId,
+} = nativeUiHarness().load<{
+  getNativeSessionIOPreview: (value: unknown) => {
+    inputSource?: { spanId?: string } | null
+    outputSource?: { traceId?: string } | null
+  } | null
+  getNativeTraceIOPreview: (value: unknown) => {
+    inputSource?: { spanId?: string } | null
+  } | null
+  resolveNativeOutputSourceSpanId: (props: {
+    spans: Array<Record<string, unknown>>
+    rootSpan: Record<string, unknown>
+    semantics: Record<string, unknown>
+  }) => string | undefined
+}>("components/traces-otel/nativeTracePreview.ts")
+
 test("redacted trace tags never count as visible tags", () => {
   assert.deepEqual(parseTags("[REDACTED]"), [])
   assert.deepEqual(parseTags('"[REDACTED]"'), [])
@@ -549,6 +568,100 @@ const canonical = {
   outputState: "unknown",
 }
 
+test("trace preview validator rejects missing, malformed, or unprovenanced sources", () => {
+  const valid = {
+    version: "native-trace-preview-v2",
+    complete: true,
+    rootObservationId: "root",
+    input: "Question",
+    output: "Answer",
+    inputTruncated: false,
+    outputTruncated: false,
+    inputSource: {
+      spanId: "agent",
+      rule: "primary_agent_input_user_message",
+    },
+    outputSource: {
+      spanId: "agent",
+      rule: "primary_agent_output_final_assistant",
+    },
+  }
+  assert.equal(getNativeTraceIOPreview(valid)?.inputSource?.spanId, "agent")
+  assert.ok(
+    getNativeTraceIOPreview({ ...valid, rootSelectionReason: "hermes_turn" })
+  )
+  const without = (key: string) =>
+    Object.fromEntries(Object.entries(valid).filter(([field]) => field !== key))
+  for (const invalid of [
+    without("inputSource"),
+    without("outputSource"),
+    { ...valid, inputSource: "bad" },
+    { ...valid, inputSource: { spanId: "agent" } },
+    {
+      ...valid,
+      inputSource: { ...valid.inputSource, extra: true },
+    },
+    {
+      ...valid,
+      outputSource: { ...valid.outputSource, spanId: 7 },
+    },
+    {
+      ...valid,
+      inputSource: { ...valid.inputSource, rule: " " },
+    },
+    { ...valid, input: null },
+    { ...valid, output: "x".repeat(1025) },
+    { ...valid, rootSelectionReason: "trace_root:explicit" },
+  ])
+    assert.equal(getNativeTraceIOPreview(invalid), null)
+})
+
+test("session preview validator enforces exact sources and matching trace identities", () => {
+  const inputSource = {
+    traceId: "trace-input",
+    spanId: "agent-input",
+    rule: "session_first_trace/rule",
+  }
+  const outputSource = {
+    traceId: "trace-output",
+    spanId: "agent-output",
+    rule: "session_last_trace/rule",
+  }
+  const valid = {
+    version: "native-session-preview-v2",
+    complete: true,
+    input: "Question",
+    output: "Answer",
+    inputTruncated: false,
+    outputTruncated: false,
+    inputTraceId: inputSource.traceId,
+    outputTraceId: outputSource.traceId,
+    inputSource,
+    outputSource,
+  }
+  assert.equal(
+    getNativeSessionIOPreview(valid)?.outputSource?.traceId,
+    "trace-output"
+  )
+  const without = (key: string) =>
+    Object.fromEntries(Object.entries(valid).filter(([field]) => field !== key))
+  assert.ok(getNativeSessionIOPreview(without("inputTraceId") as typeof valid))
+  assert.ok(getNativeSessionIOPreview(without("outputTraceId") as typeof valid))
+  for (const invalid of [
+    without("inputSource"),
+    without("outputSource"),
+    { ...valid, inputSource: { ...inputSource, extra: true } },
+    { ...valid, outputSource: { ...outputSource, spanId: {} } },
+    { ...valid, inputSource: { ...inputSource, rule: "" } },
+    { ...valid, inputTraceId: "trace-other" },
+    { ...valid, outputTraceId: "trace-other" },
+    { ...valid, inputTraceId: 7 },
+    { ...valid, input: null },
+    { ...valid, output: "x".repeat(1025) },
+  ])
+    assert.equal(getNativeSessionIOPreview(invalid), null)
+})
+
 test("trace preview respects canonical environment while preserving conflicting raw attributes", () => {
   const spans = [
     {
@@ -645,6 +758,180 @@ test("native trace input uses the canonical update while retaining original root
       )
     )
   }
+})
+
+test("unresolved canonical input retains recorded evidence and only marks truly absent input", () => {
+  const spans = [
+    {
+      trace_id: "trace",
+      span_id: "root",
+      attributes: { "gen_ai.operation.name": "invoke_agent" },
+    },
+    {
+      trace_id: "trace",
+      span_id: "agent-a",
+      parent_span_id: "root",
+      attributes: {
+        "gen_ai.operation.name": "invoke_agent",
+        "gen_ai.input.messages": [
+          { role: "user", content: "Earlier question" },
+          { role: "user", content: "Competing question A" },
+        ],
+      },
+    },
+    {
+      trace_id: "trace",
+      span_id: "agent-b",
+      parent_span_id: "root",
+      attributes: {
+        "gen_ai.operation.name": "invoke_agent",
+        "gen_ai.input.messages": [
+          { role: "user", content: "Competing question B" },
+        ],
+      },
+    },
+  ]
+  const unresolved = traceUi(
+    { ...canonical, input: null, ioSources: { input: null, output: null } },
+    spans
+  ).preview
+  const unresolvedInput = uiElements(unresolved, "TraceUserInput")[0]
+  const sources = unresolvedInput.props.sources as Array<{
+    id: string
+    messages: Array<{ text: string }>
+  }>
+  assert.deepEqual(
+    sources.map((source) => source.id),
+    ["agent-a", "agent-b"]
+  )
+  assert.equal(sources[0].messages[1].text, "Competing question A")
+  assert.equal(unresolvedInput.props.emptyMessage, undefined)
+  assert.equal(typeof unresolvedInput.props.onViewMessage, "function")
+
+  const absent = traceUi(
+    { ...canonical, input: null, ioSources: { input: null, output: null } },
+    [spans[0]]
+  ).preview
+  const absentInput = uiElements(absent, "TraceUserInput")[0]
+  assert.deepEqual(absentInput.props.sources, [])
+  assert.equal(absentInput.props.emptyMessage, "Input not recorded")
+})
+
+test("derived canonical input preserves source navigation when its span is not loaded", () => {
+  const { preview } = traceUi(
+    {
+      ...canonical,
+      input: "Canonical question",
+      ioSources: {
+        input: {
+          spanId: "missing-agent",
+          rule: "primary_agent_input_user_message",
+        },
+        output: null,
+      },
+    },
+    [
+      {
+        trace_id: "trace",
+        span_id: "root",
+        attributes: { "gen_ai.operation.name": "invoke_agent" },
+      },
+    ]
+  )
+  const input = uiElements(preview, "TraceUserInput")[0]
+  const sources = input.props.sources as Array<{
+    id: string
+    name: string
+    messages: Array<{ text: string }>
+  }>
+  assert.equal(sources[0].id, "missing-agent")
+  assert.equal(sources[0].name, "missing-agent")
+  assert.equal(sources[0].messages[0].text, "Canonical question")
+  assert.equal(input.props.onViewMessage, undefined)
+  assert.equal(typeof input.props.onViewSource, "function")
+})
+
+test("process output source agrees with preview and never borrows an unrelated root", () => {
+  const root = {
+    trace_id: "trace",
+    span_id: "root",
+    name: "root",
+    attributes: {
+      "gen_ai.operation.name": "invoke_agent",
+      "langfuse.observation.output": "Root answer",
+    },
+  }
+  const child = {
+    trace_id: "trace",
+    span_id: "child",
+    parent_span_id: "root",
+    name: "child",
+    attributes: {
+      "gen_ai.operation.name": "invoke_agent",
+      "gen_ai.output.messages": [
+        { role: "assistant", content: "Child answer" },
+      ],
+    },
+  }
+  const semantics = {
+    ...canonical,
+    output: "Child answer",
+    outputState: "available",
+    ioSources: { input: null, output: null },
+  }
+  const preview = traceUi(semantics, [root, child]).preview
+  assert.equal(
+    uiElements(preview, "TraceOverviewValue")[0].props.onViewSource,
+    undefined
+  )
+  assert.equal(
+    resolveNativeOutputSourceSpanId({
+      spans: [root, child],
+      rootSpan: root,
+      semantics,
+    }),
+    undefined
+  )
+
+  const matching = { ...semantics, output: "Root answer" }
+  const matchingPreview = traceUi(matching, [root, child]).preview
+  assert.equal(
+    typeof uiElements(matchingPreview, "TraceOverviewValue")[0].props
+      .onViewSource,
+    "function"
+  )
+  assert.equal(
+    resolveNativeOutputSourceSpanId({
+      spans: [root, child],
+      rootSpan: root,
+      semantics: matching,
+    }),
+    "root"
+  )
+
+  const derived = {
+    ...semantics,
+    ioSources: {
+      input: null,
+      output: { spanId: "child", rule: "primary_agent_output_final_assistant" },
+    },
+  }
+  assert.equal(
+    resolveNativeOutputSourceSpanId({
+      spans: [root, child],
+      rootSpan: root,
+      semantics: derived,
+    }),
+    "child"
+  )
+  assert.equal(
+    resolveNativeOutputSourceSpanId({
+      spans: [root],
+      rootSpan: root,
+      semantics: derived,
+    }),
+    undefined
+  )
 })
 
 test("native user input honors original SDK kind and normalization provenance", () => {

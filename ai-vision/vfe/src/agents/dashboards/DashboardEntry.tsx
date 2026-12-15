@@ -265,6 +265,8 @@ export function DashboardEntry({
       : null
   const sessionTimeRangeOverride =
     currentDetail?.kind === "session" ? (currentDetail.timeRange ?? null) : null
+  const selectedTraceFocusSpanId =
+    currentDetail?.kind === "trace" ? (currentDetail.focusSpanId ?? null) : null
 
   const handleSessionClick = useCallback(
     (sessionId: string, timeRange?: TraceQueryTimeRange) => {
@@ -282,8 +284,12 @@ export function DashboardEntry({
   }, [currentDetail?.navigationKey, detailNavigation])
 
   const handleOpenTrace = useCallback(
-    (traceId: string) => {
-      detailNavigation.openRelated({ kind: "trace", id: traceId })
+    (traceId: string, focusSpanId?: string) => {
+      detailNavigation.openRelated({
+        kind: "trace",
+        id: traceId,
+        focusSpanId: focusSpanId ?? null,
+      })
     },
     [detailNavigation]
   )
@@ -433,6 +439,7 @@ export function DashboardEntry({
         sessionSemantics={dashboardSessionSemantics}
         sessionTimeRange={sessionTimeRangeOverride ?? dashboardTimeWindow}
         traceId={selectedTraceId}
+        focusSpanId={selectedTraceFocusSpanId}
         traceTimeRange={dashboardTimeWindow}
         focusTraceId={focusTraceId}
         onClose={handleDrawerClose}

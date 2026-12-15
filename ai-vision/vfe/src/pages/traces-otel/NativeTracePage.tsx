@@ -17,6 +17,7 @@ import {
   ArrowDown,
   ArrowUp,
   ArrowUpDown,
+  ExternalLink,
   GitCompareArrows,
   Info,
   LoaderCircle,
@@ -53,6 +54,8 @@ import {
   type NativeTraceSourceSystem,
 } from "@/components/traces-otel/api"
 import type {
+  NativeIOItem,
+  NativeIOSource,
   NativeTraceListItem,
   NativeSessionListItem,
   NativeTraceListResponse,
@@ -67,6 +70,7 @@ import { TRACE_LIST_FIELDS } from "@/components/traces-otel/types"
 import {
   getNativeTraceIOPreview,
   getNativeSessionIOPreview,
+  validNativeIOSource,
 } from "@/components/traces-otel/nativeTracePreview"
 import {
   formatNanoTimestamp,
@@ -93,6 +97,78 @@ type SortOrder = "asc" | "desc"
 type ContentSearchErrorKind = "configuration" | "request"
 
 const TRACE_TEXT_SEARCH_NOT_CONFIGURED_CODE = 3034
+
+interface NativeListIO {
+  input: string | null
+  output: string | null
+  inputSource: NativeIOSource | null
+  outputSource: NativeIOSource | null
+}
+
+function traceListIO(
+  traceId: string,
+  preview: {
+    input: string | null
+    output: string | null
+    inputSource: { spanId: string; rule: string } | null
+    outputSource: { spanId: string; rule: string } | null
+  }
+): NativeListIO {
+  return {
+    input: preview.input,
+    output: preview.output,
+    inputSource: preview.inputSource
+      ? { traceId, ...preview.inputSource }
+      : null,
+    outputSource: preview.outputSource
+      ? { traceId, ...preview.outputSource }
+      : null,
+  }
+}
+
+function hydratedTraceListIO(item: NativeIOItem): NativeListIO {
+  const preview = getNativeTraceIOPreview(item.ioPreview)
+  if (preview) return traceListIO(item.id, preview)
+  const input = item.input ?? null
+  const output = item.output ?? null
+  return {
+    input,
+    output,
+    inputSource:
+      input === null
+        ? null
+        : validNativeIOSource(item.inputSource)
+          ? item.inputSource
+          : null,
+    outputSource:
+      output === null
+        ? null
+        : validNativeIOSource(item.outputSource)
+          ? item.outputSource
+          : null,
+  }
+}
+
+function hydratedSessionListIO(item: NativeIOItem): NativeListIO {
+  const input = item.input ?? null
+  const output = item.output ?? null
+  return {
+    input,
+    output,
+    inputSource:
+      input === null
+        ? null
+        : validNativeIOSource(item.inputSource)
+          ? item.inputSource
+          : null,
+    outputSource:
+      output === null
+        ? null
+        : validNativeIOSource(item.outputSource)
+          ? item.outputSource
+          : null,
+  }
+}
 
 function hasTraceOnlyFilters(filters: TraceListFilters) {
   return (
@@ -479,7 +555,12 @@ export default function NativeTracePage({
   ) => {
     setFocusSpanId(spanId ?? null)
     const traceFilters = changeView("trace")
-    detailNavigation.openRelated({ kind: "trace", id: traceId })
+    detailNavigation.openRelated({
+      kind: "trace",
+      id: traceId,
+      timeRange: sourceWindow,
+      focusSpanId: spanId ?? null,
+    })
     const startMs = createdAt ? Date.parse(createdAt) : Number.NaN
     onTraceSelect?.(
       traceId,
@@ -1078,13 +1159,10 @@ export default function NativeTracePage({
 
   // Verified list previews avoid a second canonical IO scan for those rows.
   const previewMap = useMemo(() => {
-    const map = new Map<
-      string,
-      { input: string | null; output: string | null }
-    >()
+    const map = new Map<string, NativeListIO>()
     for (const trace of rawTraces) {
       const preview = getNativeTraceIOPreview(trace.ioPreview)
-      if (preview) map.set(trace.trace_id, preview)
+      if (preview) map.set(trace.trace_id, traceListIO(trace.trace_id, preview))
     }
     return map
   }, [rawTraces])
@@ -1140,7 +1218,7 @@ export default function NativeTracePage({
     if (!resp) return map
     for (const item of resp.data.data) {
       if (traceIds.includes(item.id))
-        map.set(item.id, { input: item.input, output: item.output })
+        map.set(item.id, hydratedTraceListIO(item))
     }
     return map
   }, [previewMap, ioData, traceIds])
@@ -1168,13 +1246,16 @@ export default function NativeTracePage({
   const sessionMeta = sessionsData?.data?.meta
 
   const sessionPreviewMap = useMemo(() => {
-    const previews = new Map<
-      string,
-      { input: string | null; output: string | null }
-    >()
+    const previews = new Map<string, NativeListIO>()
     for (const row of rawSessions) {
       const preview = getNativeSessionIOPreview(row.ioPreview)
-      if (preview) previews.set(row.session_id, preview)
+      if (preview)
+        previews.set(row.session_id, {
+          input: preview.input,
+          output: preview.output,
+          inputSource: preview.inputSource,
+          outputSource: preview.outputSource,
+        })
     }
     return previews
   }, [rawSessions])
@@ -1226,7 +1307,7 @@ export default function NativeTracePage({
     if (!resp) return map
     for (const item of resp.data.data) {
       if (sessionIds.includes(item.id))
-        map.set(item.id, { input: item.input, output: item.output })
+        map.set(item.id, hydratedSessionListIO(item))
     }
     return map
   }, [sessionPreviewMap, sessionIoData, sessionIds])
@@ -1245,7 +1326,11 @@ export default function NativeTracePage({
     [rawSessions, sessionIoMap]
   )
 
-  const openListTrace = (trace: NativeTraceListItem) => {
+  const openListTrace = (
+    trace: NativeTraceListItem,
+    focusSpanId?: string | null
+  ) => {
+    setFocusSpanId(focusSpanId ?? null)
     // Pin the window that produced this row, even during a rolling refresh.
     const bounds = { from: rowWindowFrom, to: rowWindowTo }
     const start = parseNanoToMs(trace.start_time_unix_nano)
@@ -1261,13 +1346,20 @@ export default function NativeTracePage({
       kind: "trace",
       id: trace.trace_id,
       timeRange,
+      focusSpanId: focusSpanId ?? null,
     })
     setOpenedContentMatches({
       scope: contentMatchScope,
       navigationKey,
       sources: tracesResp?.meta.matchedContentSources?.[trace.trace_id] ?? [],
     })
-    onTraceSelect?.(trace.trace_id, timeRange)
+    onTraceSelect?.(
+      trace.trace_id,
+      timeRange,
+      undefined,
+      undefined,
+      focusSpanId ?? undefined
+    )
   }
 
   const detailTimeRange = useMemo<{
@@ -2075,10 +2167,12 @@ export default function NativeTracePage({
                     <tbody>
                       {traces.map((trace) => {
                         const traceId = trace.trace_id
+                        const io = ioMap.get(traceId)
                         return (
                           <TraceRow
                             key={traceId}
                             trace={trace}
+                            io={io}
                             markerLabels={markerLabels}
                             onOpenSession={
                               showSessionColumn
@@ -2109,10 +2203,13 @@ export default function NativeTracePage({
                                 : undefined
                             }
                             onClick={() => openListTrace(trace)}
+                            onOpenSource={(spanId) =>
+                              openListTrace(trace, spanId)
+                            }
                             cellPadding={densityConfig.cellPaddingClassName}
                             textLines={densityConfig.textLines}
                             desensitized={desensitized}
-                            ioLoading={traceIoLoading && !ioMap.has(traceId)}
+                            ioLoading={traceIoLoading && !io}
                           />
                         )
                       })}
@@ -2201,38 +2298,50 @@ export default function NativeTracePage({
                     </tr>
                   </thead>
                   <tbody>
-                    {sessions.map((session) => (
-                      <SessionRow
-                        key={session.session_id}
-                        session={session}
-                        isSelected={session.session_id === selectedSessionId}
-                        onClick={() => {
-                          onTraceDeselect?.()
-                          detailNavigation.openFromList({
-                            kind: "session",
-                            id: session.session_id,
-                            matches:
-                              showSessionMatches && session.matched_trace_ids
-                                ? {
-                                    traceIds: session.matched_trace_ids,
-                                    keyword: matchedKeyword,
-                                  }
-                                : undefined,
-                            timeRange: {
-                              from: sessionIoWindow[0],
-                              to: sessionIoWindow[1],
-                            },
-                          })
-                        }}
-                        cellPadding={densityConfig.cellPaddingClassName}
-                        textLines={densityConfig.textLines}
-                        desensitized={desensitized}
-                        ioLoading={
-                          sessionIoLoading &&
-                          !sessionIoMap.has(session.session_id)
-                        }
-                      />
-                    ))}
+                    {sessions.map((session) => {
+                      const io = sessionIoMap.get(session.session_id)
+                      return (
+                        <SessionRow
+                          key={session.session_id}
+                          session={session}
+                          io={io}
+                          isSelected={session.session_id === selectedSessionId}
+                          onClick={() => {
+                            onTraceDeselect?.()
+                            detailNavigation.openFromList({
+                              kind: "session",
+                              id: session.session_id,
+                              matches:
+                                showSessionMatches && session.matched_trace_ids
+                                  ? {
+                                      traceIds: session.matched_trace_ids,
+                                      keyword: matchedKeyword,
+                                    }
+                                  : undefined,
+                              timeRange: {
+                                from: sessionIoWindow[0],
+                                to: sessionIoWindow[1],
+                              },
+                            })
+                          }}
+                          onOpenSource={(source) =>
+                            navigateToTrace(
+                              source.traceId,
+                              source.spanId,
+                              session.created_at,
+                              {
+                                from: sessionIoWindow[0],
+                                to: sessionIoWindow[1],
+                              }
+                            )
+                          }
+                          cellPadding={densityConfig.cellPaddingClassName}
+                          textLines={densityConfig.textLines}
+                          desensitized={desensitized}
+                          ioLoading={sessionIoLoading && !io}
+                        />
+                      )
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -2453,19 +2562,26 @@ export default function NativeTracePage({
                 }
                 detailNavigation.closeCurrent(currentDetail?.navigationKey)
               }}
-              onNavigateToTrace={(traceId, startMs, endMs) => {
+              onNavigateToTrace={(traceId, startMs, endMs, spanId) => {
                 setIsSessionFullscreen(false)
+                setFocusSpanId(spanId ?? null)
                 const traceFilters = changeView("trace")
                 onTraceSelect?.(
                   traceId,
                   startMs,
                   endMs,
                   sessionTimeRange,
-                  undefined,
+                  spanId,
                   traceFilters
                 )
-                detailNavigation.openRelated({ kind: "trace", id: traceId })
+                detailNavigation.openRelated({
+                  kind: "trace",
+                  id: traceId,
+                  timeRange: sessionTimeRange,
+                  focusSpanId: spanId ?? null,
+                })
               }}
+              hideSourceLinks={desensitized}
             />
           )}
         </SheetContent>
@@ -2474,12 +2590,46 @@ export default function NativeTracePage({
   )
 }
 
+function IOSourceLink({
+  source,
+  field,
+  onOpen,
+}: {
+  source?: NativeIOSource | null
+  field: "input" | "output"
+  onOpen: (source: NativeIOSource) => void
+}) {
+  const { t } = useTranslation()
+  if (!source) return null
+  const label = t("traceLabels.source", {
+    traceId: source.traceId,
+    spanId: source.spanId,
+  })
+  return (
+    <button
+      type="button"
+      data-io-source={field}
+      aria-label={label}
+      title={label}
+      className="inline-flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+      onClick={(event) => {
+        event.stopPropagation()
+        onOpen(source)
+      }}
+    >
+      <ExternalLink className="size-3" aria-hidden="true" />
+    </button>
+  )
+}
+
 function TraceRow({
   trace,
+  io,
   markerLabels,
   sortField,
   isSelected,
   onClick,
+  onOpenSource,
   onOpenSession,
   cellPadding,
   textLines,
@@ -2488,10 +2638,12 @@ function TraceRow({
   diagnosisSelection,
 }: {
   trace: NativeTraceListItem
+  io?: NativeListIO
   markerLabels: MarkerLabels
   sortField: SortField
   isSelected: boolean
   onClick: () => void
+  onOpenSource: (spanId: string) => void
   onOpenSession?: (sessionId: string) => void
   cellPadding: string
   textLines: number
@@ -2514,6 +2666,8 @@ function TraceRow({
     | undefined
   const tags = parseTags(trace["attributes.langfuse.trace.tags"])
   const env = trace.environment
+  const inputSource = desensitized ? null : (io?.inputSource ?? null)
+  const outputSource = desensitized ? null : (io?.outputSource ?? null)
   const usage = getTraceListUsageSummary(trace)
   const emptyUsageText = trace.usage ? "-" : t("traceLabels.unknown")
   const timestampDisplay = formatNanoTimestamp(
@@ -2620,41 +2774,55 @@ function TraceRow({
       <td
         className={`max-w-[200px] min-w-40 px-3 align-top text-muted-foreground ${cellPadding}`}
       >
-        <div
-          className="overflow-hidden"
-          style={{
-            display: "-webkit-box",
-            WebkitBoxOrient: "vertical",
-            WebkitLineClamp: textLines,
-          }}
-        >
-          {desensitized ? (
-            "***"
-          ) : ioLoading && !inputMessages ? (
-            <Skeleton className="h-4 w-[140px]" />
-          ) : (
-            extractMessageContent(inputMessages)
-          )}
+        <div className="flex min-w-0 items-start gap-1">
+          <div
+            className="min-w-0 flex-1 overflow-hidden"
+            style={{
+              display: "-webkit-box",
+              WebkitBoxOrient: "vertical",
+              WebkitLineClamp: textLines,
+            }}
+          >
+            {desensitized ? (
+              "***"
+            ) : ioLoading && !inputMessages ? (
+              <Skeleton className="h-4 w-[140px]" />
+            ) : (
+              extractMessageContent(inputMessages)
+            )}
+          </div>
+          <IOSourceLink
+            source={inputSource}
+            field="input"
+            onOpen={(source) => onOpenSource(source.spanId)}
+          />
         </div>
       </td>
       <td
         className={`max-w-[200px] min-w-40 px-3 align-top text-muted-foreground ${cellPadding}`}
       >
-        <div
-          className="overflow-hidden"
-          style={{
-            display: "-webkit-box",
-            WebkitBoxOrient: "vertical",
-            WebkitLineClamp: textLines,
-          }}
-        >
-          {desensitized ? (
-            "***"
-          ) : ioLoading && !outputMessages ? (
-            <Skeleton className="h-4 w-[140px]" />
-          ) : (
-            extractMessageContent(outputMessages)
-          )}
+        <div className="flex min-w-0 items-start gap-1">
+          <div
+            className="min-w-0 flex-1 overflow-hidden"
+            style={{
+              display: "-webkit-box",
+              WebkitBoxOrient: "vertical",
+              WebkitLineClamp: textLines,
+            }}
+          >
+            {desensitized ? (
+              "***"
+            ) : ioLoading && !outputMessages ? (
+              <Skeleton className="h-4 w-[140px]" />
+            ) : (
+              extractMessageContent(outputMessages)
+            )}
+          </div>
+          <IOSourceLink
+            source={outputSource}
+            field="output"
+            onOpen={(source) => onOpenSource(source.spanId)}
+          />
         </div>
       </td>
       <td
@@ -2731,16 +2899,20 @@ function TraceRow({
 
 function SessionRow({
   session,
+  io,
   isSelected,
   onClick,
+  onOpenSource,
   cellPadding,
   textLines,
   desensitized,
   ioLoading,
 }: {
   session: NativeSessionListItem
+  io?: NativeListIO
   isSelected: boolean
   onClick: () => void
+  onOpenSource: (source: NativeIOSource) => void
   cellPadding: string
   textLines: number
   desensitized: boolean
@@ -2757,6 +2929,8 @@ function SessionRow({
   const outputMessages = session["attributes.gen_ai.output.messages"] as
     | string
     | undefined
+  const inputSource = desensitized ? null : (io?.inputSource ?? null)
+  const outputSource = desensitized ? null : (io?.outputSource ?? null)
 
   return (
     <tr
@@ -2782,41 +2956,55 @@ function SessionRow({
       <td
         className={`max-w-[200px] px-3 align-top text-muted-foreground ${cellPadding}`}
       >
-        <div
-          className="overflow-hidden"
-          style={{
-            display: "-webkit-box",
-            WebkitBoxOrient: "vertical",
-            WebkitLineClamp: textLines,
-          }}
-        >
-          {desensitized ? (
-            "***"
-          ) : ioLoading && !inputMessages ? (
-            <Skeleton className="h-4 w-[140px]" />
-          ) : (
-            extractMessageContent(inputMessages)
-          )}
+        <div className="flex min-w-0 items-start gap-1">
+          <div
+            className="min-w-0 flex-1 overflow-hidden"
+            style={{
+              display: "-webkit-box",
+              WebkitBoxOrient: "vertical",
+              WebkitLineClamp: textLines,
+            }}
+          >
+            {desensitized ? (
+              "***"
+            ) : ioLoading && !inputMessages ? (
+              <Skeleton className="h-4 w-[140px]" />
+            ) : (
+              extractMessageContent(inputMessages)
+            )}
+          </div>
+          <IOSourceLink
+            source={inputSource}
+            field="input"
+            onOpen={onOpenSource}
+          />
         </div>
       </td>
       <td
         className={`max-w-[200px] px-3 align-top text-muted-foreground ${cellPadding}`}
       >
-        <div
-          className="overflow-hidden"
-          style={{
-            display: "-webkit-box",
-            WebkitBoxOrient: "vertical",
-            WebkitLineClamp: textLines,
-          }}
-        >
-          {desensitized ? (
-            "***"
-          ) : ioLoading && !outputMessages ? (
-            <Skeleton className="h-4 w-[140px]" />
-          ) : (
-            extractMessageContent(outputMessages)
-          )}
+        <div className="flex min-w-0 items-start gap-1">
+          <div
+            className="min-w-0 flex-1 overflow-hidden"
+            style={{
+              display: "-webkit-box",
+              WebkitBoxOrient: "vertical",
+              WebkitLineClamp: textLines,
+            }}
+          >
+            {desensitized ? (
+              "***"
+            ) : ioLoading && !outputMessages ? (
+              <Skeleton className="h-4 w-[140px]" />
+            ) : (
+              extractMessageContent(outputMessages)
+            )}
+          </div>
+          <IOSourceLink
+            source={outputSource}
+            field="output"
+            onOpen={onOpenSource}
+          />
         </div>
       </td>
       <td

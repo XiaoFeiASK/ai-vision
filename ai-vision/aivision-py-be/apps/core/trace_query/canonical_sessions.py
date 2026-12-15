@@ -19,7 +19,7 @@ from .types import TraceQueryServiceError
 from .query_limits import MIN_TOTAL_TOKENS, MIN_DURATION_MS, MAX_LIST_THRESHOLD
 
 SEMANTICS = "canonical-trace-v1"
-SESSION_PREVIEW_VERSION = "native-session-preview-v1"
+SESSION_PREVIEW_VERSION = "native-session-preview-v2"
 PARAMS = {"session_semantics", "session_keyword", "session_status", "min_trace_count",
           "min_total_tokens", "min_duration_ms", "session_id", "sessionId", "env", "username", "tags",
           "keyword", "searchType", "search_type", "page", "limit", "from", "to", "fromTimestamp",
@@ -161,10 +161,22 @@ def session_summary(sid, traces, matched_ids):
     tags = sorted({tag for row in traces for tag in row.get("_traceTags", [])})
     first, last = traces[0], traces[-1]
     input_preview, output_preview = first["ioPreview"], last["ioPreview"]
+
+    def source(trace_id, preview, field):
+        value = preview.get(field)
+        if not isinstance(value, dict):
+            return None
+        span_id, rule = value.get("spanId"), value.get("rule")
+        return {"traceId": trace_id, "spanId": span_id, "rule": rule} if (
+            isinstance(span_id, str) and span_id and isinstance(rule, str) and rule
+        ) else None
+
     preview = {"version": SESSION_PREVIEW_VERSION, "format": "message-content-v1", "complete": True,
                "input": input_preview["input"], "output": output_preview["output"],
                "inputTruncated": input_preview["inputTruncated"], "outputTruncated": output_preview["outputTruncated"],
-               "inputTraceId": first["trace_id"], "outputTraceId": last["trace_id"]}
+               "inputTraceId": first["trace_id"], "outputTraceId": last["trace_id"],
+               "inputSource": source(first["trace_id"], input_preview, "inputSource"),
+               "outputSource": source(last["trace_id"], output_preview, "outputSource")}
     return {"session_id": sid, "created_at": iso_timestamp(start), "last_activity": iso_timestamp(activity),
             # Retain established session wire fields carrying RFC3339 text.
             "start_time_unix_nano": iso_timestamp(start), "end_time_unix_nano": iso_timestamp(end),

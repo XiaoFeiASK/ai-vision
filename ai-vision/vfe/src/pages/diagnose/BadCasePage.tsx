@@ -665,6 +665,9 @@ export function BadCasePage() {
           agentUuid={agentUuid || null}
           sourceSystem={"signoz"}
           traceId={rawTraceId}
+          focusSpanId={
+            rawDetail?.kind === "trace" ? (rawDetail.focusSpanId ?? null) : null
+          }
           traceTimeRange={rawDetail?.timeRange}
           sessionId={rawDetail?.kind === "session" ? rawDetail.id : null}
           sessionTimeRange={rawDetail?.timeRange}
@@ -673,8 +676,13 @@ export function BadCasePage() {
             rawDetail?.kind === "session" ? rawDetail.focusTraceId : null
           }
           onClose={() => closeCurrent(rawDetail?.navigationKey)}
-          onOpenTrace={(id) =>
-            openRelated({ kind: "trace", id, timeRange: rawDetail?.timeRange })
+          onOpenTrace={(id, spanId) =>
+            openRelated({
+              kind: "trace",
+              id,
+              timeRange: rawDetail?.timeRange,
+              focusSpanId: spanId ?? null,
+            })
           }
           onOpenSession={(id, focusTraceId) =>
             openRelated({

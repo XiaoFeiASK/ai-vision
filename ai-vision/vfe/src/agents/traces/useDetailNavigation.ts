@@ -15,6 +15,7 @@ export type DetailNavigationTarget =
       kind: "trace"
       id: string
       timeRange?: DetailTimeRange | null
+      focusSpanId?: string | null
       navigationKey: number
     }
   | {

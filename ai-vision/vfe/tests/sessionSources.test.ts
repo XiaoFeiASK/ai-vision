@@ -1,7 +1,8 @@
 import assert from "node:assert/strict"
 import { createRequire } from "node:module"
 import test from "node:test"
-import { createElement, type ComponentType } from "react"
+import { act, createElement, type ComponentType } from "react"
+import { createRoot } from "react-dom/client"
 import { renderToStaticMarkup } from "react-dom/server"
 import { JSDOM } from "jsdom"
 import { nativeUiHarness } from "./nativeUiHarness.ts"
@@ -13,14 +14,18 @@ const source = {
   rule: "trace_root:explicit",
 }
 
-function documentFor(inputSource: unknown, outputSource: unknown) {
+function documentFor(
+  inputSource: unknown,
+  outputSource: unknown,
+  onNavigate?: (source: typeof source) => void
+) {
   const { SessionIOSources } = nativeUiHarness({
     "lucide-react": require("lucide-react"),
   }).load<{ SessionIOSources: ComponentType<Record<string, unknown>> }>(
     "components/traces-otel/SessionIOSources.tsx"
   )
   const html = renderToStaticMarkup(
-    createElement(SessionIOSources, { inputSource, outputSource })
+    createElement(SessionIOSources, { inputSource, outputSource, onNavigate })
   )
   return new JSDOM(html).window.document
 }
@@ -71,4 +76,74 @@ test("two missing sources have one quiet unknown label", () => {
   const doc = documentFor(null, undefined)
   assert.equal(doc.querySelectorAll("details").length, 0)
   assert.equal(doc.querySelectorAll("[data-source-unknown]").length, 1)
+})
+
+test("malformed non-string source fields remain safe and cannot create navigation links", () => {
+  const before = structuredClone(source)
+  for (const malformed of [
+    { ...source, traceId: 7 },
+    { ...source, spanId: { id: "nested" } },
+    { ...source, rule: null },
+    "not-an-object",
+    7,
+  ]) {
+    const doc = documentFor(malformed, source, () => {})
+    assert.equal(doc.querySelectorAll("[data-session-source-link]").length, 1)
+    assert.equal(doc.querySelectorAll("[data-source-unknown]").length, 1)
+    assert.ok(doc.body.textContent!.includes("traceLabels.sourceUnknown"))
+  }
+  assert.deepEqual(source, before)
+})
+
+test("source navigation receives only validated complete provenance", async () => {
+  const output = { ...source, rule: "session_last_trace/rule" }
+  const dom = new JSDOM("<div id='root'></div>")
+  const originals = new Map<string, PropertyDescriptor | undefined>()
+  for (const [name, value] of Object.entries({
+    window: dom.window,
+    document: dom.window.document,
+    navigator: dom.window.navigator,
+    IS_REACT_ACT_ENVIRONMENT: true,
+  })) {
+    originals.set(name, Object.getOwnPropertyDescriptor(globalThis, name))
+    Object.defineProperty(globalThis, name, {
+      configurable: true,
+      writable: true,
+      value,
+    })
+  }
+  const calls: unknown[] = []
+  const { SessionIOSources } = nativeUiHarness({
+    "lucide-react": require("lucide-react"),
+  }).load<{ SessionIOSources: ComponentType<Record<string, unknown>> }>(
+    "components/traces-otel/SessionIOSources.tsx"
+  )
+  const root = createRoot(dom.window.document.getElementById("root")!)
+  try {
+    await act(async () =>
+      root.render(
+        createElement(SessionIOSources, {
+          inputSource: source,
+          outputSource: output,
+          onNavigate: (next: unknown) => calls.push(next),
+        })
+      )
+    )
+    const links = [
+      ...dom.window.document.querySelectorAll<HTMLButtonElement>(
+        "[data-session-source-link]"
+      ),
+    ]
+    assert.equal(links.length, 2)
+    await act(async () => links[0].click())
+    await act(async () => links[1].click())
+    assert.deepEqual(calls, [source, output])
+  } finally {
+    await act(async () => root.unmount())
+    dom.window.close()
+    for (const [name, descriptor] of originals) {
+      if (descriptor) Object.defineProperty(globalThis, name, descriptor)
+      else Reflect.deleteProperty(globalThis, name)
+    }
+  }
 })

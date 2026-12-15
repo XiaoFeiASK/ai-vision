@@ -29,7 +29,7 @@ def projection_context(prices=None):
         prices = getattr(settings, "AIVISION_MODEL_PRICES", [])
     # Previously truncated previews can lose the attachment descriptor needed
     # for redaction. Regenerate them from source before they can be reused.
-    data = {"semantics": "native-trace-summary-v25-content-visibility", "prices": prices}
+    data = {"semantics": "native-trace-summary-v26-primary-agent-io", "prices": prices}
     return hashlib.sha256(json.dumps(data, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
 
 
@@ -38,9 +38,20 @@ def invalid(message):
 
 
 def valid_preview(value, root_id):
+    def valid_source(source):
+        return source is None or (
+            isinstance(source, dict) and set(source) == {"spanId", "rule"}
+            and isinstance(source["spanId"], str) and bool(source["spanId"].strip())
+            and isinstance(source["rule"], str) and bool(source["rule"].strip())
+        )
+
     return (isinstance(value, dict) and value.get("version") == PREVIEW_VERSION
             and value.get("complete") is True and {"input", "output"} <= set(value) and value.get("rootObservationId") == root_id
             and isinstance(root_id, str) and bool(root_id)
+            and {"inputSource", "outputSource"} <= set(value)
+            and valid_source(value.get("inputSource")) and valid_source(value.get("outputSource"))
+            and not (value.get("inputSource") is not None and value.get("input") is None)
+            and not (value.get("outputSource") is not None and value.get("output") is None)
             and ("rootSelectionReason" not in value or value.get("rootSelectionReason") == "hermes_turn")
             and all(value.get(k) is None or isinstance(value.get(k), str) and len(value[k]) <= PREVIEW_CHARS for k in ("input", "output"))
             and all(type(value.get(k)) is bool for k in ("inputTruncated", "outputTruncated")))

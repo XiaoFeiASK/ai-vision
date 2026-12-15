@@ -101,6 +101,11 @@ export interface NativeTraceListItem extends NativeTraceUsageEvidence {
 }
 
 /** Canonical display preview only; truncated text must never drive content search. */
+export interface NativeTracePreviewSource {
+  spanId: string
+  rule: string
+}
+
 export interface NativeTraceIOPreview {
   input: string | null
   output: string | null
@@ -108,7 +113,9 @@ export interface NativeTraceIOPreview {
   outputTruncated: boolean
   rootObservationId: string
   complete: true
-  version: "native-trace-preview-v1"
+  version: "native-trace-preview-v2"
+  inputSource: NativeTracePreviewSource | null
+  outputSource: NativeTracePreviewSource | null
 }
 
 export type NativeIOState =
@@ -124,12 +131,26 @@ export interface NativeIOSource {
   rule: string
 }
 
+export interface NativeSessionIOPreview {
+  version: "native-session-preview-v2"
+  complete: boolean
+  input: string | null
+  output: string | null
+  inputTruncated: boolean
+  outputTruncated: boolean
+  inputTraceId?: string
+  outputTraceId?: string
+  inputSource: NativeIOSource | null
+  outputSource: NativeIOSource | null
+}
+
 export interface NativeIOItem {
   id: string
   input: string | null
   output: string | null
   inputValue?: unknown
   outputValue?: unknown
+  ioPreview?: NativeTraceIOPreview | null
   inputSource?: NativeIOSource | null
   outputSource?: NativeIOSource | null
   inputState?: NativeIOState
@@ -209,14 +230,7 @@ export interface NativeSessionListItem {
   user_ids?: string[]
   matched_trace_ids?: string[]
   matched_trace_count?: number
-  ioPreview?: {
-    version: "native-session-preview-v1"
-    complete: boolean
-    input: string | null
-    output: string | null
-    inputTruncated: boolean
-    outputTruncated: boolean
-  }
+  ioPreview?: NativeSessionIOPreview
   created_at: string
   last_activity: string | null
   /** Historical names; native session timestamps contain RFC3339Nano text. */

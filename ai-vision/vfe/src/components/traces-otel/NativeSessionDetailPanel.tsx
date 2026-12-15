@@ -367,8 +367,10 @@ export interface NativeSessionDetailPanelProps {
   onNavigateToTrace?: (
     traceId: string,
     startMs?: number,
-    endMs?: number | null
+    endMs?: number | null,
+    spanId?: string
   ) => void
+  hideSourceLinks?: boolean
   showHeaderActions?: boolean
   sessionData?:
     | (NativeSessionDetailResponse & {
@@ -399,6 +401,7 @@ export function NativeSessionDetailPanel({
   onToggleFullscreen,
   onClose,
   onNavigateToTrace,
+  hideSourceLinks = false,
   showHeaderActions = true,
   sessionData: externalSessionData,
 }: NativeSessionDetailPanelProps) {
@@ -1130,6 +1133,7 @@ export function NativeSessionDetailPanel({
                     : undefined)
                 }
                 onNavigateToTrace={onNavigateToTrace}
+                hideSourceLinks={hideSourceLinks}
                 forceCollapsed={allCollapsed}
                 collapseSignal={collapseSignal}
               />
@@ -1153,6 +1157,7 @@ function NativeSessionTurnCard({
   matched,
   searchQuery,
   onNavigateToTrace,
+  hideSourceLinks,
   forceCollapsed,
   collapseSignal,
 }: {
@@ -1163,6 +1168,7 @@ function NativeSessionTurnCard({
   matched?: boolean
   searchQuery?: string
   onNavigateToTrace?: NativeSessionDetailPanelProps["onNavigateToTrace"]
+  hideSourceLinks: boolean
   forceCollapsed: boolean
   collapseSignal: number
 }) {
@@ -1357,6 +1363,17 @@ function NativeSessionTurnCard({
           <SessionIOSources
             inputSource={trace.io?.inputSource}
             outputSource={trace.io?.outputSource}
+            onNavigate={
+              hideSourceLinks || !onNavigateToTrace
+                ? undefined
+                : (source) =>
+                    onNavigateToTrace(
+                      source.traceId,
+                      parseNanoToMs(trace.start_time_unix_nano) ?? undefined,
+                      parseNanoToMs(trace.end_time_unix_nano),
+                      source.spanId
+                    )
+            }
           />
         </>
       )}

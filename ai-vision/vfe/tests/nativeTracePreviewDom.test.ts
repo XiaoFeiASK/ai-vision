@@ -14,7 +14,13 @@ const query =
   require("@tanstack/react-query") as typeof import("@tanstack/react-query")
 type Row = Record<string, unknown> & { trace_id: string }
 type Params = Record<string, unknown>
-type IO = { id: string; input: string | null; output: string | null }
+type IO = {
+  id: string
+  input: string | null
+  output: string | null
+  inputSource?: unknown
+  outputSource?: unknown
+}
 
 function preview(input: string | null, output: string | null) {
   return {
@@ -24,7 +30,9 @@ function preview(input: string | null, output: string | null) {
     outputTruncated: false,
     rootObservationId: "root-span",
     complete: true,
-    version: "native-trace-preview-v1",
+    version: "native-trace-preview-v2",
+    inputSource: null,
+    outputSource: null,
   }
 }
 
@@ -48,11 +56,14 @@ async function setup(
     io?: (space: string, params: Params) => Promise<IO[]>
     search?: string
     rollback?: boolean
+    desensitized?: boolean
   } = {}
 ) {
   const dom = new JSDOM("<div id='root'></div>", {
     url: `https://test.invalid/trace?${options.search ?? ""}`,
   })
+  if (options.desensitized)
+    dom.window.localStorage.setItem("trace-desensitized", "1")
   const originals = new Map<string, PropertyDescriptor | undefined>()
   for (const [name, value] of Object.entries({
     window: dom.window,
@@ -217,6 +228,7 @@ async function setup(
       useDetailNavigation: () => ({
         current: null,
         openFromList: (detail: unknown) => openedDetails.push(detail),
+        openRelated: (detail: unknown) => openedDetails.push(detail),
         clear() {},
       }),
     },
@@ -553,6 +565,184 @@ test("preview schema validation falls back for unknown versions, missing flags, 
   }
 })
 
+test("trace list source links carry verified provenance to the focused span", async () => {
+  const h = await setup({
+    rows: [
+      {
+        trace_id: "trace-source",
+        ioPreview: {
+          ...preview("question", "answer"),
+          inputSource: {
+            spanId: "agent-input",
+            rule: "primary_agent_input_user_message",
+          },
+          outputSource: {
+            spanId: "agent-output",
+            rule: "primary_agent_output_final_assistant",
+          },
+        },
+      },
+    ],
+  })
+  try {
+    assert.equal(h.ioRequests.length, 0)
+    const links = [
+      ...h.document.querySelectorAll<HTMLButtonElement>(
+        "button[data-io-source]"
+      ),
+    ]
+    assert.equal(links.length, 2)
+    await act(async () => links[0].click())
+    await act(async () =>
+      h.document
+        .querySelector<HTMLButtonElement>('button[data-io-source="output"]')
+        ?.click()
+    )
+    assert.deepEqual(
+      h.openedDetails.map((detail) => {
+        const value = detail as Record<string, unknown>
+        return [value.kind, value.id, value.focusSpanId]
+      }),
+      [
+        ["trace", "trace-source", "agent-input"],
+        ["trace", "trace-source", "agent-output"],
+      ]
+    )
+  } finally {
+    await h.close()
+  }
+})
+
+test("session list source links open the referenced trace and span", async () => {
+  const inputSource = {
+    traceId: "trace-input",
+    spanId: "agent-input",
+    rule: "session_first_trace/rule",
+  }
+  const outputSource = {
+    traceId: "trace-output",
+    spanId: "agent-output",
+    rule: "session_last_trace/rule",
+  }
+  const h = await setup({
+    search: "view=session",
+    sessionRows: [
+      sessionRow("session-source", {
+        ...sessionPreview("question", "answer"),
+        inputTraceId: inputSource.traceId,
+        outputTraceId: outputSource.traceId,
+        inputSource,
+        outputSource,
+      }),
+    ],
+  })
+  try {
+    const link = h.document.querySelector<HTMLButtonElement>(
+      'button[data-io-source="input"]'
+    )
+    assert.ok(link)
+    await act(async () => link.click())
+    assert.equal(h.openedDetails.length, 1)
+    const detail = h.openedDetails[0] as Record<string, unknown>
+    assert.equal(detail.kind, "trace")
+    assert.equal(detail.id, "trace-input")
+    assert.equal(detail.focusSpanId, "agent-input")
+  } finally {
+    await h.close()
+  }
+})
+
+test("session preview source trace ids must match the selected boundary traces", async () => {
+  const h = await setup({
+    search: "view=session",
+    sessionRows: [
+      sessionRow("session-invalid", {
+        ...sessionPreview("unsafe", "unsafe"),
+        inputTraceId: "trace-input",
+        inputSource: {
+          traceId: "trace-other",
+          spanId: "agent",
+          rule: "session_first_trace/rule",
+        },
+      }),
+    ],
+    io: async () => [
+      { id: "session-invalid", input: "recovered", output: "checked" },
+    ],
+  })
+  try {
+    assert.deepEqual(
+      h.ioRequests.map((request) => request.params.sessionIds),
+      [["session-invalid"]]
+    )
+    assert.deepEqual(h.rows()[0].slice(2, 4), ["recovered", "checked"])
+    assert.doesNotMatch(h.document.body.textContent!, /unsafe/)
+  } finally {
+    await h.close()
+  }
+})
+
+test("hydrated trace IO drops malformed legacy source provenance", async () => {
+  const h = await setup({
+    rows: [{ trace_id: "trace-malformed" }],
+    io: async () => [
+      {
+        id: "trace-malformed",
+        input: "legacy input",
+        output: "legacy output",
+        inputSource: {
+          traceId: "trace-malformed",
+          spanId: 7,
+          rule: "trace_root",
+        },
+        outputSource: {
+          traceId: "trace-malformed",
+          spanId: "agent",
+          rule: "primary_agent_output_final_assistant",
+          extra: true,
+        },
+      },
+    ],
+  })
+  try {
+    assert.deepEqual(h.rows()[0].slice(2, 4), ["legacy input", "legacy output"])
+    assert.equal(h.document.querySelectorAll("[data-io-source]").length, 0)
+  } finally {
+    await h.close()
+  }
+})
+
+test("hydrated session IO drops malformed legacy source provenance", async () => {
+  const h = await setup({
+    search: "view=session",
+    sessionRows: [sessionRow("session-malformed")],
+    io: async () => [
+      {
+        id: "session-malformed",
+        input: "legacy input",
+        output: "legacy output",
+        inputSource: {
+          traceId: "trace-a",
+          spanId: { id: "nested" },
+          rule: "session_first_trace/rule",
+        },
+        outputSource: {
+          traceId: "trace-b",
+          spanId: "agent",
+          rule: "session_last_trace/rule",
+          extra: true,
+        },
+      },
+    ],
+  })
+  try {
+    assert.deepEqual(h.rows()[0].slice(2, 4), ["legacy input", "legacy output"])
+    assert.equal(h.document.querySelectorAll("[data-io-source]").length, 0)
+  } finally {
+    await h.close()
+  }
+})
+
 test("content search remains server controlled even when a truncated preview lacks the search keyword", async () => {
   const h = await setup({
     search: "query_search_type=input&query_search_keyword=full-content-keyword",
@@ -652,12 +842,14 @@ test("list query failures keep the existing visible retry state", async () => {
 
 function sessionPreview(input: string | null, output: string | null) {
   return {
-    version: "native-session-preview-v1",
+    version: "native-session-preview-v2",
     complete: true,
     input,
     output,
     inputTruncated: false,
     outputTruncated: false,
+    inputSource: null,
+    outputSource: null,
   }
 }
 function sessionRow(session_id: string, ioPreview?: unknown) {

@@ -304,6 +304,8 @@ export function nativeUiHarness(boundaries: Record<string, unknown> = {}) {
     "@/components/traces-otel/format": "components/traces-otel/format.ts",
     "@/components/traces-otel/nativeTracePreview":
       "components/traces-otel/nativeTracePreview.ts",
+    "./nativeTracePreview": "components/traces-otel/nativeTracePreview.ts",
+    "./nativeTracePreview.ts": "components/traces-otel/nativeTracePreview.ts",
     "@/components/traces-otel/SessionStatusLabel":
       "components/traces-otel/SessionStatusLabel.tsx",
     "./spanSearch": "components/traces-otel/spanSearch.ts",
