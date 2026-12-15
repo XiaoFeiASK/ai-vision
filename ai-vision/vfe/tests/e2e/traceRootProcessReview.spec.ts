@@ -137,6 +137,47 @@ test("legacy structured output opens the same indexed tree at a leaf without inp
   expect(unexpected).toEqual([])
 })
 
+test("legacy ambiguous outputs do not promote a nested model draft", async ({
+  page,
+}) => {
+  await prepare(page)
+  const primaryAgent = {
+    ...root,
+    span_id: "primary-agent",
+    parent_span_id: "root",
+    name: "Primary agent",
+    attributes: {
+      "gen_ai.span.kind": "AGENT",
+      "gen_ai.output.messages": JSON.stringify([
+        { role: "assistant", content: "Final answer" },
+      ]),
+    },
+  }
+  const nestedModel = {
+    ...root,
+    span_id: "nested-model",
+    parent_span_id: "primary-agent",
+    name: "Intermediate model",
+    attributes: {
+      "gen_ai.span.kind": "LLM",
+      "gen_ai.output.messages": JSON.stringify([
+        { role: "assistant", content: "Intermediate draft" },
+      ]),
+    },
+  }
+  const unexpected = await publicTrace(page, {
+    ...trace,
+    semantics: undefined,
+    spans: [{ ...root, attributes: {} }, primaryAgent, nestedModel],
+  })
+  const overview = page.locator("[data-trace-overview-output]")
+  await expect(overview).toContainText(label("traceProcess.unreportedContent"))
+  await expect(overview).not.toContainText("Final answer")
+  await expect(overview).not.toContainText("Intermediate draft")
+  await expect(overview.locator("[data-overview-output-source]")).toHaveCount(0)
+  expect(unexpected).toEqual([])
+})
+
 test("canonical output with unproven span provenance remains fully readable and copyable in the overview", async ({
   page,
 }) => {

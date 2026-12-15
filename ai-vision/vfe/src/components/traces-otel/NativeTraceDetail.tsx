@@ -2610,21 +2610,28 @@ function TracePreview({
       : rootOutputSourceSpanId
   if (!semantics && contentMode !== "raw") {
     inputData ??= null
-    const missingRootOutput = recordedOutput === undefined
-    if (inputData === null || missingRootOutput) {
-      for (const span of spans) {
-        if (span.span_id === rootSpan.span_id) continue
+    const nonRootSpans = spans.filter(
+      (span) => span.span_id !== rootSpan.span_id
+    )
+    if (inputData === null) {
+      for (const span of nonRootSpans) {
         const spanAttrs = span.attributes ?? {}
-        if (inputData === null) {
-          inputData =
-            parseJsonString(spanAttrs["gen_ai.input.messages"]) ??
-            parseJsonString(spanAttrs["langfuse.observation.input"])
-        }
-        const candidateOutput = spanIO(spanAttrs, "output")
-        if (missingRootOutput && candidateOutput !== undefined) {
-          outputData = candidateOutput.value
-          outputSourceSpanId = span.span_id
-        }
+        inputData =
+          parseJsonString(spanAttrs["gen_ai.input.messages"]) ??
+          parseJsonString(spanAttrs["langfuse.observation.input"])
+        if (inputData !== null) break
+      }
+    }
+    if (recordedOutput === undefined) {
+      const outputs = nonRootSpans.flatMap((span) => {
+        const output = spanIO(span.attributes ?? {}, "output")
+        return output === undefined
+          ? []
+          : [{ spanId: span.span_id, value: output.value }]
+      })
+      if (outputs.length === 1) {
+        outputData = outputs[0].value
+        outputSourceSpanId = outputs[0].spanId
       }
     }
   }
