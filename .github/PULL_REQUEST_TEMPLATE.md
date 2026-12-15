@@ -8,8 +8,9 @@ Review pasted text and attachments for credentials, private URLs, and customer d
 ## Problem and impact
 
 <!--
-Add a line such as `Refs #123` with an existing issue number from this repository.
-Use `Closes #123` when a PR to the default branch fully resolves the issue.
+Check CONTRIBUTING.md#reference-or-close-an-issue. Use `Closes #123` when this PR targets the current default branch and completes the issue's agreed scope.
+Use `Refs #123` for partial or related work and name what remains. For staged RFC work, close the completed feature issue and reference the RFC parent separately.
+Recheck each line if the PR base or scope changes.
 State the observed problem or user need, what changes, and who or what is affected. Link the accepted design when applicable. Disclose substantive AI assistance when used.
 -->
 

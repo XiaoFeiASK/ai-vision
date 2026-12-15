@@ -20,6 +20,7 @@ import { resolveDecisionSpanInfo } from "@/components/labs/decision/decisionDisp
 import { getModelSpanPresentation } from "@/components/traces/shared/modelSpanPresentation"
 import { resolvePowerContextSpan } from "@/labs/memory/powerContextSpans"
 import { resolveSkillSpanInfo } from "@/labs/skill/skillDisplay"
+import { getToolSpanTitleFallback } from "./toolSpanPresentation"
 
 const BAR_HEIGHT = 24
 const ROW_GAP = 2
@@ -388,13 +389,17 @@ export function SpanTimeline({
               !hasSpecializedTitle && !powerContext
                 ? presentation.labelKey
                 : null
+            const toolFallback =
+              span && !hasSpecializedTitle && !powerContext && !modelLabelKey
+                ? getToolSpanTitleFallback(span)
+                : null
             const displayName = powerContext
               ? t(powerContext.labelKey)
               : modelLabelKey
                 ? t(modelLabelKey)
-                : rawName
+                : toolFallback?.displayName || rawName
             const originalName =
-              (powerContext || modelLabelKey) && span?.name
+              (powerContext || modelLabelKey || toolFallback) && span?.name
                 ? t("modelSpan.originalName", { name: span.name })
                 : undefined
             const startMs = span?.start_time_unix_nano

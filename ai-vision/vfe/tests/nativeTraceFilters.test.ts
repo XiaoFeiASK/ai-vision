@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { createRequire } from "node:module"
 import test from "node:test"
 import { JSDOM } from "jsdom"
-import { nativeUiHarness, uiElements } from "./nativeUiHarness.ts"
+import { nativeUiHarness, uiElements, uiText } from "./nativeUiHarness.ts"
 import type { OTelSpan } from "../src/components/traces-otel/types.ts"
 import type { SpanFilters } from "../src/components/traces-otel/spanFilters.ts"
 
@@ -329,6 +329,46 @@ test("branch scope and selected span reset when the trace changes, while leaf an
   assert.equal(filterBar(next).props.matchCount, 5)
 })
 
+test("branch scope labels generic tool spans with the reported tool name", () => {
+  const genericTool = {
+    ...span("tool-branch", "execute_tool"),
+    name: "execute_tool",
+    parent_span_id: "root",
+    attributes: {
+      "gen_ai.operation.name": "execute_tool",
+      "gen_ai.tool.name": "find_library",
+    },
+  }
+  const render = setup([
+    span("root", "invoke_agent"),
+    genericTool,
+    {
+      ...span("tool-child", "chat"),
+      parent_span_id: "tool-branch",
+    },
+    span("other", "chat"),
+  ])
+  selectSpan(render(), "tool-branch")
+  const candidateScope = branchControl(render())
+  assert.equal(candidateScope.candidate?.spanId, "tool-branch")
+  assert.equal(candidateScope.candidate?.label, "execute_tool find_library")
+  candidateScope.onChange("tool-branch")
+  const scoped = render()
+  const activeScope = branchControl(scoped)
+  assert.equal(activeScope.active?.spanId, "tool-branch")
+  assert.equal(activeScope.active?.label, "execute_tool find_library")
+  const selectedHeader = uiElements(scoped, "span").find(
+    (node) => node.props.title === "execute_tool find_library"
+  )
+  assert.equal(selectedHeader?.props.children, "execute_tool find_library")
+  assert.ok(
+    !uiElements(scoped, "span").some(
+      (node) => node.props.children === "execute_tool"
+    )
+  )
+  assert.equal(genericTool.name, "execute_tool")
+})
+
 test("Escape from a filter input is handled locally without dismissing trace details", () => {
   const { JSDOM } = require("jsdom")
   const dom = new JSDOM(
@@ -533,6 +573,171 @@ test("raw selected content suppresses specialized cards and retains exact origin
       )
     )
   }
+})
+
+test("native span detail shows a reported tool name only for generic plain tool titles", () => {
+  const t = (key: string, values?: Record<string, unknown>) =>
+    key === "modelSpan.originalName"
+      ? `Original name: ${String(values?.name ?? "")}`
+      : key
+  const { SpanDetailPanel } = nativeUiHarness({
+    "react-i18next": {
+      useTranslation: () => ({ t, i18n: { resolvedLanguage: "en" } }),
+    },
+    "@/components/labs/decision/DecisionSpanCard": {
+      DecisionSpanCard: "DecisionSpanCard",
+    },
+    "@/labs/mcp/McpSpanCard": { McpSpanCard: "McpSpanCard" },
+    "@/labs/skill/SkillSpanCard": { SkillSpanCard: "SkillSpanCard" },
+    "./SpanContentEnhancement": {
+      SpanContentEnhancement: "SpanContentEnhancement",
+      SpanContentExcerpt: "SpanContentExcerpt",
+    },
+  }).load<{
+    SpanDetailPanel: (props: Record<string, unknown>) => unknown
+  }>("components/traces-otel/SpanDetailPanel.tsx")
+  const render = (spanData: OTelSpan) =>
+    uiElements(
+      SpanDetailPanel({
+        spaceId: "space",
+        traceId: "trace",
+        spanId: spanData.span_id,
+        spanData,
+        contentMode: "enhanced",
+        labsApi: false,
+      }),
+      "h4"
+    )[0]
+  const generic: OTelSpan = {
+    ...span("tool", "execute_tool"),
+    name: "execute_tool",
+    attributes: {
+      "gen_ai.operation.name": "execute_tool",
+      "gen_ai.tool.name": "find_library",
+      "gen_ai.tool.call.id": "call_a",
+      "gen_ai.tool.call.arguments": '{"query":"private_argument_marker"}',
+      "gen_ai.tool.call.result": "secret_result_marker",
+    },
+  }
+  const original = structuredClone(generic)
+  for (const code of ["ERROR", "0"]) {
+    const header = render({
+      ...generic,
+      status: { code, message: "" },
+    })
+    assert.equal(
+      uiText(header.props.children).trim(),
+      "execute_tool find_library"
+    )
+    assert.equal(header.props.title, "Original name: execute_tool")
+  }
+  const unchangedCases: Array<[OTelSpan, string]> = [
+    [
+      {
+        ...generic,
+        name: "lookup_hours",
+        attributes: {
+          "gen_ai.operation.name": "execute_tool",
+          "gen_ai.tool.name": "ignored_tool_name",
+        },
+      },
+      "lookup_hours",
+    ],
+    [
+      {
+        ...generic,
+        attributes: {
+          "gen_ai.operation.name": "execute_tool",
+          "gen_ai.tool.name": "   ",
+        },
+      },
+      "execute_tool",
+    ],
+    [
+      {
+        ...generic,
+        attributes: { "gen_ai.tool.name": "wrapper_tool_name" },
+      },
+      "execute_tool",
+    ],
+    [
+      {
+        ...generic,
+        attributes: {
+          "gen_ai.operation.name": "invoke_agent",
+          "gen_ai.tool.name": "find_library",
+        },
+      },
+      "execute_tool",
+    ],
+    [
+      {
+        ...generic,
+        attributes: {
+          "gen_ai.operation.name": "chat",
+          "gen_ai.span.kind": "LLM",
+          "gen_ai.tool.name": "find_library",
+        },
+      },
+      "execute_tool",
+    ],
+    [
+      {
+        ...generic,
+        attributes: {
+          "gen_ai.operation.name": "execute_tool",
+          "gen_ai.span.kind": "MCP",
+          "gen_ai.tool.name": "mcp__files__read",
+        },
+      },
+      "execute_tool",
+    ],
+    [
+      {
+        ...generic,
+        attributes: {
+          "agentic.skill.name": "review",
+          "gen_ai.operation.name": "execute_tool",
+          "gen_ai.span.kind": "TOOL",
+          "gen_ai.tool.name": "skill",
+        },
+      },
+      "execute_tool",
+    ],
+    [
+      {
+        ...generic,
+        attributes: {
+          "agentic.decision.type": "model_routing",
+          "gen_ai.operation.name": "execute_tool",
+          "gen_ai.tool.name": "find_library",
+        },
+      },
+      "execute_tool",
+    ],
+  ]
+  for (const [value, displayName] of unchangedCases) {
+    const header = render(value)
+    assert.equal(uiText(header.props.children).trim(), displayName)
+    assert.equal(header.props.title ?? undefined, undefined)
+  }
+  const memoryHeader = render({
+    ...generic,
+    attributes: {
+      "aivision.otlp.scope.name": "powercontext.server",
+      "powercontext.operation.name": "memory.search",
+      "powercontext.operation.unit": "stage",
+      "gen_ai.operation.name": "execute_tool",
+      "gen_ai.span.kind": "TOOL",
+      "gen_ai.tool.name": "search_memory",
+    },
+  })
+  assert.equal(
+    uiText(memoryHeader.props.children).trim(),
+    "powerContextSpans.operation.memorySearch"
+  )
+  assert.equal(memoryHeader.props.title, "Original name: execute_tool")
+  assert.deepEqual(generic, original)
 })
 
 test("narrow call-list toggle retains selection and source navigation closes the list", () => {
