@@ -6,7 +6,7 @@ import {
 import { genericBuiltinModelConfigAllowed } from "@/components/diagnose/specialistPolicy"
 import { useMemo, useState } from "react"
 import { useTranslation } from "react-i18next"
-import { useSearchParams } from "react-router-dom"
+import { Link, useSearchParams } from "react-router-dom"
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query"
 import {
   Info,
@@ -100,7 +100,12 @@ const CARD_GRID =
 export function DiagnoserPage() {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
-  const { currentAgent, agentTypes } = useAgent()
+  const {
+    currentAgent,
+    agentTypes,
+    agents,
+    loading: agentsLoading,
+  } = useAgent()
   const { currentSpace } = useSpace()
   const { refreshTick } = useTimeFilter()
   const [searchParams, setSearchParams] = useSearchParams()
@@ -123,10 +128,24 @@ export function DiagnoserPage() {
     (currentAgent &&
       resolveAgentInstanceDisplayName(currentAgent, agentTypes)) ||
     t("diagnose.currentChannel")
-  const canManageDiagnosers =
-    !!spaceId &&
-    !!agentUuid &&
+  const hasManagePermission =
     currentSpace?.permissions.includes("diagnosis.manage") === true
+  const canManageDiagnosers = !!spaceId && !!agentUuid && hasManagePermission
+  const waitingForAgent = !agentUuid && agentsLoading
+  const canSetUpAgent =
+    hasManagePermission && currentSpace?.permissions.includes("agent.manage")
+  let agentHint = null
+  if (spaceId && !agentUuid && !agentsLoading) {
+    if (agents.length) agentHint = t("diagnose.diagnoser.selectAgent")
+    else if (canSetUpAgent) agentHint = t("diagnose.diagnoser.connectAgent")
+    else agentHint = t("diagnose.diagnoser.askAdminToConnectAgent")
+  }
+  const createDisabledReason =
+    !currentSpace || waitingForAgent
+      ? t("common.loading")
+      : !hasManagePermission
+        ? t("diagnose.diagnoser.createPermissionDenied")
+        : agentHint
   const canManageJobs =
     currentSpace?.permissions.includes("diagnosis.job.manage") === true
   const canTrialSpecialist =
@@ -416,7 +435,8 @@ export function DiagnoserPage() {
     })
   }
 
-  const isLoading = diagnosersQuery.isLoading || jobsQuery.isLoading
+  const isLoading =
+    waitingForAgent || diagnosersQuery.isLoading || jobsQuery.isLoading
 
   const affectedDeleteJobs = useMemo(() => {
     if (!deleteTarget) return []
@@ -496,16 +516,14 @@ export function DiagnoserPage() {
             ) : (
               <Tooltip>
                 <TooltipTrigger asChild>
-                  <span className="inline-flex">
+                  <span className="inline-flex" tabIndex={0}>
                     <Button size="sm" disabled>
                       <Plus className="mr-1 size-3.5" />
                       {t("diagnose.diagnoser.create")}
                     </Button>
                   </span>
                 </TooltipTrigger>
-                <TooltipContent>
-                  {t("diagnose.diagnoser.createPermissionDenied")}
-                </TooltipContent>
+                <TooltipContent>{createDisabledReason}</TooltipContent>
               </Tooltip>
             )}
           </div>
@@ -526,6 +544,17 @@ export function DiagnoserPage() {
           <div className="flex items-center justify-center py-16 text-sm text-muted-foreground">
             <Loader2 className="mr-2 size-4 animate-spin" />
             {t("common.loading")}
+          </div>
+        ) : agentHint ? (
+          <div className="flex flex-col items-center gap-3 rounded-xl border border-dashed bg-muted/20 px-4 py-16 text-center text-sm text-muted-foreground">
+            <p>{agentHint}</p>
+            {agents.length === 0 && canSetUpAgent && (
+              <Button asChild variant="outline" size="sm">
+                <Link to={`/access?${new URLSearchParams({ spaceId })}`}>
+                  {t("error.openAgentAccess")}
+                </Link>
+              </Button>
+            )}
           </div>
         ) : (
           <div
