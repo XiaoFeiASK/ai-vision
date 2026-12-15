@@ -57,6 +57,7 @@ import { PowerContextRunCard } from "@/labs/memory/PowerContextRunCard"
 import { resolvePowerContextSpan } from "@/labs/memory/powerContextSpans"
 import { PowerContextSpanIcon } from "@/labs/memory/powerContextSpanIcons"
 import { DshSpanDetails } from "./DshSpanDetails"
+import { getToolSpanTitleFallback } from "./toolSpanPresentation"
 
 const IO_KEYS = new Set([
   "gen_ai.input.messages",
@@ -357,13 +358,21 @@ export function SpanDetailPanel({
       ? resolvePowerContextSpan(span)
       : null
   const modelLabelKey = !decisionInfo && !mcpInfo ? presentation.labelKey : null
+  const toolFallback =
+    !decisionInfo &&
+    !mcpInfo &&
+    !skillInfo &&
+    !powerContextInfo &&
+    !modelLabelKey
+      ? getToolSpanTitleFallback(span)
+      : null
   const displayName = powerContextInfo
     ? t(powerContextInfo.labelKey)
     : modelLabelKey
       ? t(modelLabelKey)
-      : span.name || t("traceLabels.unnamedSpan")
+      : toolFallback?.displayName || span.name || t("traceLabels.unnamedSpan")
   const originalName =
-    (modelLabelKey || powerContextInfo) && span.name
+    (modelLabelKey || powerContextInfo || toolFallback) && span.name
       ? t("modelSpan.originalName", { name: span.name })
       : null
 

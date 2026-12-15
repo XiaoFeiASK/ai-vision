@@ -3,6 +3,7 @@ import { getModelSpanPresentation } from "@/components/traces/shared/modelSpanPr
 import { nanoDurationMs } from "./format"
 import { resolveToolOutcome } from "./spanContent"
 import { resolveSpanKind, type SpanKind } from "./spanKind"
+import { reportedToolName } from "./toolSpanPresentation"
 import { extractReportedSpanUsage } from "./spanUsage"
 import {
   matchesSpanCostThreshold,
@@ -98,26 +99,6 @@ export function getCompletedTurnToolErrorIds(
       result.add(span.span_id)
   }
   return result
-}
-
-/** A tool name is evidence only on a declared tool call, not a wrapper or decision. */
-function reportedToolName(span: OTelSpan): string | null {
-  const attrs = span.attributes ?? {}
-  const value = attrs["gen_ai.tool.name"]
-  if (typeof value !== "string" || !value.trim()) return null
-  const kind = resolveSpanKind(span)
-  if (kind !== "tool" && kind !== "mcp" && kind !== "skill") return null
-  const text = (key: string) =>
-    typeof attrs[key] === "string" ? attrs[key].trim().toLowerCase() : ""
-  const operation = text("gen_ai.operation.name")
-  if (operation) {
-    if (operation !== "execute_tool" && operation !== "tool") return null
-  } else {
-    const declaredKind =
-      text("gen_ai.span.kind") || text("langfuse.observation.type")
-    if (declaredKind !== "tool" && declaredKind !== "mcp") return null
-  }
-  return value.trim()
 }
 
 /** Each dimension constrains the same original span, never its descendants. */

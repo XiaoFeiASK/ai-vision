@@ -4,6 +4,7 @@ import { extractReportedSpanUsage } from "../spanUsage"
 import { isErrorSpan } from "@/labs/mcp/mcpDisplay"
 import { resolveSpanKind, type SpanKind } from "../spanKind"
 import { getModelSpanPresentation } from "@/components/traces/shared/modelSpanPresentation"
+import { getToolSpanTitleFallback } from "../toolSpanPresentation"
 import {
   enrichDecisionSpans,
   type DecisionSpanInfo,
@@ -17,6 +18,7 @@ export interface GraphNode {
   id: string
   type: string
   name: string
+  displayName?: string | null
   operation?: ReturnType<typeof getModelSpanPresentation>["operation"]
   labelKey?: ReturnType<typeof getModelSpanPresentation>["labelKey"]
   model?: string | null
@@ -75,6 +77,13 @@ export function spansToGraph(spans: OTelSpan[]): {
       !decisions.length && !powerContext && kind !== "mcp" && kind !== "skill"
         ? getModelSpanPresentation(s)
         : null
+    const toolFallback =
+      kind === "tool" &&
+      !decisions.length &&
+      !powerContext &&
+      !presentation?.labelKey
+        ? getToolSpanTitleFallback(s)
+        : null
     const usage = extractReportedSpanUsage(attrs)
     const durationMs = nanoDurationMs(
       s.start_time_unix_nano,
@@ -90,6 +99,7 @@ export function spansToGraph(spans: OTelSpan[]): {
       id: s.span_id,
       type: decisions.length ? "Decision" : GRAPH_TYPE_LABELS[kind ?? "span"],
       name: s.name,
+      displayName: toolFallback?.displayName ?? null,
       operation: presentation?.operation ?? null,
       labelKey: presentation?.labelKey ?? null,
       model: presentation?.model ?? null,

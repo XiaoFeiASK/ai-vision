@@ -442,6 +442,114 @@ test("custom LLM names display the canonical badge and model color; standard nam
   }
 })
 
+test("Graph uses reported tool names only for generic plain tool titles and keeps raw identity", () => {
+  const root = span("root", undefined, 0, 1000)
+  const generic = (id: string, extra: Record<string, unknown> = {}) => ({
+    ...span(id, "root", 100, 900, {
+      "gen_ai.operation.name": "execute_tool",
+      "gen_ai.tool.name": "lookup_hours",
+      "gen_ai.tool.call.id": `call_${id}`,
+      "gen_ai.tool.call.arguments": '{"query":"private_argument_marker"}',
+      "gen_ai.tool.call.result": "secret_result_marker",
+      ...extra,
+    }),
+    name: "execute_tool",
+  })
+  const spans: OTelSpan[] = [
+    root,
+    {
+      ...generic("a"),
+      status: { code: "ERROR", message: "reported failure" },
+    },
+    generic("b"),
+    {
+      ...span("custom", "root", 200, 800, {
+        "gen_ai.operation.name": "execute_tool",
+        "gen_ai.tool.name": "ignored_tool_name",
+      }),
+      name: "lookup_hours",
+    },
+    {
+      ...span("wrapper", "root", 200, 800, {
+        "gen_ai.tool.name": "wrapper_tool_name",
+      }),
+      name: "execute_tool",
+    },
+    {
+      ...span("mcp", "root", 200, 800, {
+        "gen_ai.operation.name": "execute_tool",
+        "gen_ai.span.kind": "MCP",
+        "gen_ai.tool.name": "mcp__files__read",
+      }),
+      name: "execute_tool",
+    },
+  ]
+  const original = structuredClone(spans)
+  const graph = spansToGraph(spans)
+  const node = (id: string) => graph.nodes.find((item) => item.id === id)!
+  assert.equal(node("a").name, "execute_tool")
+  assert.equal(node("a").displayName, "execute_tool lookup_hours")
+  assert.equal(node("a").level, "ERROR")
+  assert.equal(node("b").displayName, "execute_tool lookup_hours")
+  assert.notEqual(node("a").id, node("b").id)
+  assert.equal(node("custom").name, "lookup_hours")
+  assert.equal(node("custom").displayName, null)
+  assert.equal(node("wrapper").displayName, null)
+  assert.equal(node("mcp").type, "MCP")
+  assert.equal(node("mcp").name, "execute_tool")
+  assert.equal(node("mcp").displayName, null)
+  assert.deepEqual(spans, original)
+
+  const { AgentGraphNode } = load<
+    typeof import("../src/components/traces-otel/graph/AgentGraphNode.tsx")
+  >("components/traces-otel/graph/AgentGraphNode.tsx", modules)
+  const { ReactFlowProvider } = require("@xyflow/react")
+  const { renderToStaticMarkup } = require("react-dom/server")
+  const render = (value: GraphNode) =>
+    new JSDOM(
+      renderToStaticMarkup(
+        createElement(
+          ReactFlowProvider,
+          null,
+          createElement(AgentGraphNode, {
+            data: value,
+            selected: false,
+          } as unknown as React.ComponentProps<typeof AgentGraphNode>)
+        )
+      )
+    )
+  const genericNode = render(node("a"))
+  const customNode = render(node("custom"))
+  const wrapperNode = render(node("wrapper"))
+  const mcpNode = render(node("mcp"))
+  try {
+    const text = (dom: JSDOM) => dom.window.document.body.textContent ?? ""
+    assert.match(text(genericNode), /execute_tool lookup_hours/)
+    assert.equal(
+      genericNode.window.document
+        .querySelector("span[title]")
+        ?.getAttribute("title"),
+      "Original name: execute_tool"
+    )
+    assert.match(text(customNode), /lookup_hours/)
+    assert.doesNotMatch(text(customNode), /ignored_tool_name/)
+    assert.match(text(wrapperNode), /execute_tool/)
+    assert.doesNotMatch(text(wrapperNode), /wrapper_tool_name/)
+    assert.match(text(mcpNode), /MCP/)
+    assert.match(text(mcpNode), /execute_tool/)
+    assert.doesNotMatch(text(mcpNode), /mcp__files__read/)
+    for (const dom of [genericNode, customNode, wrapperNode, mcpNode]) {
+      assert.doesNotMatch(
+        text(dom),
+        /private_argument_marker|secret_result_marker|call_[ab]/
+      )
+    }
+  } finally {
+    for (const dom of [genericNode, customNode, wrapperNode, mcpNode])
+      dom.window.close()
+  }
+})
+
 test("MiniMap node sizes survive graph node re-creation", () => {
   const { mergeMeasuredNodeSizes } = load<
     typeof import("../src/components/traces/shared/useMeasuredNodeSizes.ts")

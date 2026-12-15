@@ -4,25 +4,40 @@ import { prepare, publicTrace, trace, uiText } from "./traceLabs.fixtures"
 const storageKey = "trace-chain-wrap-labels"
 const detail = {
   ...trace,
-  spans: trace.spans.map((span) =>
-    span.span_id === "route"
-      ? {
-          ...span,
-          attributes: {
-            ...span.attributes,
-            "ant.agent.scene": "customer-support-risk-review",
-          },
-        }
-      : span.span_id === "plain"
+  spans: [
+    ...trace.spans.map((span) =>
+      span.span_id === "route"
         ? {
             ...span,
             attributes: {
               ...span.attributes,
-              "agentic.skill.name": "order-helper",
+              "ant.agent.scene": "customer-support-risk-review",
             },
           }
-        : span
-  ),
+        : span.span_id === "plain"
+          ? {
+              ...span,
+              attributes: {
+                ...span.attributes,
+                "agentic.skill.name": "order-helper",
+              },
+            }
+          : span
+    ),
+    {
+      trace_id: trace.traceId,
+      span_id: "generic-tool",
+      parent_span_id: "root",
+      name: "execute_tool",
+      start_time_unix_nano: "2026-10-16T00:00:05.500Z",
+      end_time_unix_nano: "2026-10-16T00:00:05.800Z",
+      attributes: {
+        "gen_ai.operation.name": "execute_tool",
+        "gen_ai.tool.name": "lookup_order",
+      },
+      status: { code: "OK", message: "" },
+    },
+  ],
 }
 
 for (const language of ["zh-CN", "en-US", "ja-JP"]) {
@@ -110,6 +125,10 @@ for (const { language, label, routing, confidence, timeBars } of [
       {
         name: "chat-model",
         chip: `[title="${uiText(language, "traceLabels.model")}: gpt-6-sol"]`,
+      },
+      {
+        name: "execute_tool",
+        chip: `[title="${uiText(language, "traceLabels.tool")}: lookup_order"]`,
       },
       { name: routing, chip: '[title="gpt-6-sol"]' },
       { name: routing, text: confidence },

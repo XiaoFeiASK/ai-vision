@@ -20,7 +20,7 @@ Routine fixes, tests, and documentation improvements go through issues and PRs d
 
 Existing core maintainers review the initial RFCs. No PMC or minimum volume of external code contributions is required. Silence is not agreement. Later major changes need an explicit public feedback window; see [RFC 0003](0003-rfc-and-adr-process.md).
 
-Use the [RFC template](TEMPLATE.md) to draft a proposal and the [decision comment example](decision-comment.md) to record an actual decision. These aids do not assign RFC numbers, accept proposals, or grant permissions. Link existing implementation PRs or issues when available; a separate tracking issue is not required.
+Use the [RFC template](TEMPLATE.md) to draft a proposal and the [decision comment example](decision-comment.md) to record an actual decision. These aids do not assign RFC numbers, accept proposals, or grant permissions. Use one umbrella issue per RFC and reuse an existing proposal issue when available. Track release progress through independently deliverable feature sub-issues rather than assigning a release milestone to the RFC parent. See the [RFC issue and milestone guidance](../../CONTRIBUTING.md#track-rfcs-and-delivery-milestones).
 
 The first release target is `0.0.1`. The target dates for `0.1.0` and `1.0.0` are **2026-10-31** and **2026-11-30**, respectively, in Beijing time. These are release plans; see [RFC 0002](0002-versioning-and-releases.md) for acceptance scope and postponement decisions.
 
