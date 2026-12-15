@@ -1,6 +1,6 @@
 import type { QueryClient, QueryKey } from "@tanstack/react-query"
 import { ApiBusinessError } from "@/lib/api"
-import { parseTraceErrorRetryAfter } from "./traceRetryAfter"
+import { parseTraceErrorRetryAfter } from "@/agents/traces/traceRetryAfter"
 
 const MAX_TIMER_DELAY = 2_147_483_647
 
