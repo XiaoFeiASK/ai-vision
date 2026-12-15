@@ -1,15 +1,23 @@
 import { readFileSync } from "node:fs"
 import { expect, test, type Page } from "@playwright/test"
-import { mcpPage, prepare, trace, uiText } from "./traceLabs.fixtures"
+import {
+  mcpPage,
+  prepare,
+  projectCurrentTraceListPreview,
+  trace,
+  uiText,
+} from "./traceLabs.fixtures"
 
 // Protocol fixtures exercise UI states; this is not a live database run.
-const sample = JSON.parse(
-  readFileSync(
-    new URL(
-      "../../../../docs/testing/evidence/trace-summary-pagination-20261212/recovered-page-20.json",
-      import.meta.url
-    ),
-    "utf8"
+const sample = projectCurrentTraceListPreview(
+  JSON.parse(
+    readFileSync(
+      new URL(
+        "../../../../docs/testing/evidence/trace-summary-pagination-20261212/recovered-page-20.json",
+        import.meta.url
+      ),
+      "utf8"
+    )
   )
 )
 

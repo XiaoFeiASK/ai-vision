@@ -1,16 +1,23 @@
 import { readFileSync } from "node:fs"
 import { expect, test } from "@playwright/test"
-import { mcpPage, prepare, uiText } from "./traceLabs.fixtures"
+import {
+  mcpPage,
+  prepare,
+  projectCurrentTraceListPreview,
+  uiText,
+} from "./traceLabs.fixtures"
 
 // Captured from the real SeekDB -> SigNoz HTTP -> Django provider test.
 // Browser authentication/configuration and error responses remain fixtures.
-const recovered = JSON.parse(
-  readFileSync(
-    new URL(
-      "../../../../docs/testing/evidence/trace-summary-pagination-20261212/recovered-page-20.json",
-      import.meta.url
-    ),
-    "utf8"
+const recovered = projectCurrentTraceListPreview(
+  JSON.parse(
+    readFileSync(
+      new URL(
+        "../../../../docs/testing/evidence/trace-summary-pagination-20261212/recovered-page-20.json",
+        import.meta.url
+      ),
+      "utf8"
+    )
   )
 )
 
@@ -28,7 +35,13 @@ for (const language of ["en-US", "zh-CN", "ja-JP"] as const) {
     expect(recovered.data[0]).toMatchObject({
       trace_id: "00000000000000000000000000000027",
       span_count: 360,
-      ioPreview: { inputTruncated: true, complete: true },
+      ioPreview: {
+        version: "native-trace-preview-v2",
+        inputTruncated: true,
+        complete: true,
+        inputSource: null,
+        outputSource: null,
+      },
     })
     await page.setViewportSize({ width: 1440, height: 1000 })
     await page.emulateMedia({ reducedMotion: "reduce" })

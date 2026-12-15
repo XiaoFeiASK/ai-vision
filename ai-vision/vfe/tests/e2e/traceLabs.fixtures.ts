@@ -29,6 +29,33 @@ export function uiText(language: string, key: string): string {
   return value
 }
 
+/**
+ * Project historical captured list responses to the current preview contract
+ * without rewriting the evidence file.
+ */
+export function projectCurrentTraceListPreview<T>(fixture: T): T {
+  const page = fixture as {
+    data?: Array<{ ioPreview?: Record<string, unknown> | null }>
+  }
+  if (!Array.isArray(page.data)) return fixture
+  return {
+    ...page,
+    data: page.data.map((row) => {
+      const preview = row.ioPreview
+      if (!preview || typeof preview !== "object") return row
+      return {
+        ...row,
+        ioPreview: {
+          ...preview,
+          version: "native-trace-preview-v2",
+          inputSource: null,
+          outputSource: null,
+        },
+      }
+    }),
+  } as T
+}
+
 export async function dismissSessionOnUrlUpdate(page: Page, sessionId: string) {
   await page.evaluate((sessionId) => {
     const replaceState = history.replaceState

@@ -2582,14 +2582,14 @@ function TracePreview({
     attrs["gen_ai.response.finish_reasons"]
   )
 
-  const inputData =
+  let inputData =
     semantics && contentMode !== "raw"
       ? semantics.input
       : contentMode === "raw"
         ? spanIO(attrs, "input", { preserveValue: true })?.value
         : (parseJsonString(attrs["gen_ai.input.messages"]) ??
           parseJsonString(attrs["langfuse.observation.input"]))
-  const outputData =
+  let outputData =
     semantics && contentMode !== "raw"
       ? semantics.output
       : spanIO(attrs, "output", { preserveValue: contentMode === "raw" })?.value
@@ -2604,10 +2604,30 @@ function TracePreview({
     JSON.stringify(recordedOutput.value) === JSON.stringify(outputData)
       ? rootSpan.span_id
       : undefined
-  const outputSourceSpanId =
+  let outputSourceSpanId =
     contentMode !== "raw" && semantics
       ? resolveNativeOutputSourceSpanId({ spans, rootSpan, semantics })
       : rootOutputSourceSpanId
+  if (!semantics && contentMode !== "raw") {
+    inputData ??= null
+    const missingRootOutput = recordedOutput === undefined
+    if (inputData === null || missingRootOutput) {
+      for (const span of spans) {
+        if (span.span_id === rootSpan.span_id) continue
+        const spanAttrs = span.attributes ?? {}
+        if (inputData === null) {
+          inputData =
+            parseJsonString(spanAttrs["gen_ai.input.messages"]) ??
+            parseJsonString(spanAttrs["langfuse.observation.input"])
+        }
+        const candidateOutput = spanIO(spanAttrs, "output")
+        if (missingRootOutput && candidateOutput !== undefined) {
+          outputData = candidateOutput.value
+          outputSourceSpanId = span.span_id
+        }
+      }
+    }
+  }
   const hasCanonicalInput =
     Boolean(semantics?.ioSources?.input?.spanId) &&
     semantics?.input !== null &&
