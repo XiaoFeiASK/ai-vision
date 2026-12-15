@@ -23,9 +23,10 @@ const {
 } = nativeUiHarness().load<
   typeof import("../src/components/traces-otel/spanFilters.ts")
 >("components/traces-otel/spanFilters.ts")
-const { getToolSpanTitleFallback } = nativeUiHarness().load<
-  typeof import("../src/components/traces-otel/toolSpanPresentation.ts")
->("components/traces-otel/toolSpanPresentation.ts")
+const { getToolSpanTitleFallback, getToolSpanTreeLabel } =
+  nativeUiHarness().load<
+    typeof import("../src/components/traces-otel/toolSpanPresentation.ts")
+  >("components/traces-otel/toolSpanPresentation.ts")
 const span = (
   id: string,
   attrs: Record<string, unknown> = {},
@@ -765,6 +766,12 @@ test("generic tool titles fall back only for plain tool calls with a valid repor
     displayName: "execute_tool find_library",
     originalName: "execute_tool",
   })
+  assert.deepEqual(getToolSpanTreeLabel(generic), {
+    displayName: "execute_tool",
+    toolName: "find_library",
+    originalName: "execute_tool",
+  })
+  assert.equal(getToolSpanTreeLabel({ ...generic, name: "lookup_hours" }), null)
   assert.deepEqual(generic, original)
   assert.deepEqual(
     getToolSpanTitleFallback({

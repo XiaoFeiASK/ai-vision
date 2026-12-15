@@ -29,6 +29,28 @@ export interface ToolSpanTitleFallback {
   originalName: string
 }
 
+export interface ToolSpanTreeLabel {
+  displayName: string
+  toolName: string
+  originalName: string
+}
+
+function toolSpanParts(span: OTelSpan): {
+  title: string
+  toolName: string
+  originalName: string
+} | null {
+  if (resolveSpanKind(span) !== "tool" || resolvePowerContextSpan(span)) {
+    return null
+  }
+  const originalName = typeof span.name === "string" ? span.name : ""
+  const title = originalName.trim()
+  if (!GENERIC_TOOL_TITLES.has(title.toLowerCase())) return null
+  const toolName = reportedToolName(span)
+  if (!toolName) return null
+  return { title, toolName, originalName }
+}
+
 /**
  * Add the reported tool name only when a plain tool call still uses a generic
  * operation title. Model, MCP, Skill, memory and decision labels keep their
@@ -37,15 +59,25 @@ export interface ToolSpanTitleFallback {
 export function getToolSpanTitleFallback(
   span: OTelSpan
 ): ToolSpanTitleFallback | null {
-  if (resolveSpanKind(span) !== "tool" || resolvePowerContextSpan(span)) {
-    return null
-  }
-  const title = typeof span.name === "string" ? span.name.trim() : ""
-  if (!GENERIC_TOOL_TITLES.has(title.toLowerCase())) return null
-  const toolName = reportedToolName(span)
-  if (!toolName) return null
+  const parts = toolSpanParts(span)
+  if (!parts) return null
   return {
-    displayName: `${title} ${toolName}`,
-    originalName: span.name,
+    displayName: `${parts.title} ${parts.toolName}`,
+    originalName: parts.originalName,
+  }
+}
+
+/**
+ * Keep the generic operation title on the call tree's primary row so error and
+ * duration evidence stay beside it, and expose the reported tool name as the
+ * shared metadata label.
+ */
+export function getToolSpanTreeLabel(span: OTelSpan): ToolSpanTreeLabel | null {
+  const parts = toolSpanParts(span)
+  if (!parts) return null
+  return {
+    displayName: parts.title,
+    toolName: parts.toolName,
+    originalName: parts.originalName,
   }
 }

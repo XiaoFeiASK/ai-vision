@@ -990,21 +990,66 @@ test("generic execute_tool spans use reported tool names in Chain and Timeline w
             view === "tree" ? "span.text-sm" : "span.text-xs"
           )
         const title = (id: string) => label(id)?.textContent?.trim()
+        const toolBadge = (id: string) =>
+          row(id).querySelector<HTMLElement>(
+            '[data-trace-badge][title^="Tool: "]'
+          )
 
-        assert.equal(title("find"), "execute_tool find_library")
+        assert.equal(
+          title("find"),
+          view === "tree" ? "execute_tool" : "execute_tool find_library"
+        )
         assert.equal(
           label("find")?.getAttribute("title"),
           "Original name: execute_tool"
         )
+        if (view === "tree") {
+          assert.equal(toolBadge("find")?.textContent?.trim(), "find_library")
+          assert.equal(
+            toolBadge("find")?.getAttribute("title"),
+            "Tool: find_library"
+          )
+          assert.match(toolBadge("find")?.className ?? "", /font-mono/)
+          const firstLine = row("find").lastElementChild
+            ?.firstElementChild as HTMLElement
+          assert.match(firstLine.textContent ?? "", /execute_tool/)
+          assert.doesNotMatch(firstLine.textContent ?? "", /find_library/)
+          assert.equal(firstLine.querySelector("[data-trace-badge]"), null)
+        } else {
+          assert.equal(toolBadge("find"), null)
+        }
         assert.equal(title("custom"), "lookup_hours")
         assert.equal(label("custom")?.getAttribute("title"), null)
+        assert.equal(toolBadge("custom"), null)
         assert.equal(title("missing"), "execute_tool")
         assert.equal(label("missing")?.getAttribute("title"), null)
+        assert.equal(toolBadge("missing"), null)
         assert.equal(title("wrapper"), "execute_tool")
         assert.equal(title("agent"), "execute_tool")
         assert.equal(title("generation"), "execute_tool")
-        assert.equal(title("repeat-error"), "execute_tool lookup_hours")
-        assert.equal(title("repeat-unset"), "execute_tool lookup_hours")
+        assert.equal(
+          title("repeat-error"),
+          view === "tree" ? "execute_tool" : "execute_tool lookup_hours"
+        )
+        assert.equal(
+          title("repeat-unset"),
+          view === "tree" ? "execute_tool" : "execute_tool lookup_hours"
+        )
+        if (view === "tree") {
+          assert.equal(
+            toolBadge("repeat-error")?.textContent?.trim(),
+            "lookup_hours"
+          )
+          assert.equal(
+            toolBadge("repeat-unset")?.textContent?.trim(),
+            "lookup_hours"
+          )
+          const errorFirstLine = row("repeat-error").lastElementChild
+            ?.firstElementChild as HTMLElement
+          assert.match(errorFirstLine.textContent ?? "", /execute_tool/)
+          assert.match(errorFirstLine.textContent ?? "", /Error/)
+          assert.doesNotMatch(errorFirstLine.textContent ?? "", /lookup_hours/)
+        }
         assert.match(row("repeat-error").textContent ?? "", /Error/)
         assert.doesNotMatch(row("repeat-unset").textContent ?? "", /Error/)
 
@@ -1038,6 +1083,31 @@ test("generic execute_tool spans use reported tool names in Chain and Timeline w
     )
   }
   assert.deepEqual(spans, original)
+
+  await renderTree(
+    spans,
+    (document) => {
+      const row = (id: string) =>
+        document.querySelector<HTMLElement>(`[data-span-id="${id}"]`)!
+      const firstLine = row("find").lastElementChild
+        ?.firstElementChild as HTMLElement
+      const badge = row("find").querySelector<HTMLElement>(
+        '[title="Tool: find_library"]'
+      )
+      assert.ok(badge)
+      assert.ok(firstLine.contains(badge))
+      assert.match(firstLine.textContent ?? "", /execute_tool/)
+      assert.match(firstLine.textContent ?? "", /find_library/)
+      const errorFirstLine = row("repeat-error").lastElementChild
+        ?.firstElementChild as HTMLElement
+      assert.match(errorFirstLine.textContent ?? "", /execute_tool/)
+      assert.match(errorFirstLine.textContent ?? "", /Error/)
+      assert.match(errorFirstLine.textContent ?? "", /lookup_hours/)
+    },
+    "tree",
+    undefined,
+    { wrapLabels: false }
+  )
 })
 
 test("search and selected source navigation reveal a member inside a compact group", async () => {
