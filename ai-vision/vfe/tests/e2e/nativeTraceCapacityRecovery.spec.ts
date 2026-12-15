@@ -123,7 +123,7 @@ for (const language of ["en-US", "zh-CN", "ja-JP"] as const) {
     await expect(loadFailure).toHaveCount(0)
     await expect(capacity).toHaveCount(0)
     await expect(rows).toHaveCount(0)
-    expect(responses).toEqual([3037, 3037])
+    await expect.poll(() => responses).toEqual([3037, 3037])
     const retry = page.getByRole("button", {
       name: label("common.retry"),
       exact: true,
