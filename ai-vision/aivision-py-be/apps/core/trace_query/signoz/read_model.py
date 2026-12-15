@@ -29,7 +29,7 @@ def projection_context(prices=None):
         prices = getattr(settings, "AIVISION_MODEL_PRICES", [])
     # Previously truncated previews can lose the attachment descriptor needed
     # for redaction. Regenerate them from source before they can be reused.
-    data = {"semantics": "native-trace-summary-v25-content-visibility", "prices": prices}
+    data = {"semantics": "native-trace-summary-v26-root-evidence", "prices": prices}
     return hashlib.sha256(json.dumps(data, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
 
 
@@ -77,6 +77,31 @@ def _validate_summary(row, *, include_content=True):
             or not isinstance(row["missingParentIds"], list)
             or not all(isinstance(value, str) for value in row["missingParentIds"])):
         invalid("invalid canonical root evidence")
+    root_fields = ("root_status", "root_end_time_unix_nano", "root_error_marked")
+    present = {field for field in root_fields if field in row}
+    if present and present != set(root_fields):
+        invalid("incomplete canonical root evidence")
+    if present:
+        root_status = row["root_status"]
+        if not isinstance(root_status, str) or root_status not in {"unset", "ok", "error", "unknown"}:
+            invalid("invalid canonical root status evidence")
+        expected_status = {"unset": 0, "unknown": 0, "ok": 1, "error": 2}[root_status]
+        if row["status_code"] != expected_status:
+            invalid("canonical root status differs from raw status")
+        root_end = row["root_end_time_unix_nano"]
+        if (root_end is not None and (not isinstance(root_end, str) or not root_end.isascii()
+                                      or not root_end.isdigit() or len(root_end) > 20
+                                      or not 0 <= int(root_end) < 2**64)):
+            invalid("invalid canonical root end evidence")
+        if root_end is not None:
+            start_ns, end_ns, root_end_ns = (
+                int(row["start_time_unix_nano"]), row["end_time_unix_nano"], int(root_end))
+            if (end_ns is None or root_end_ns < start_ns or root_end_ns > int(end_ns)):
+                invalid("canonical root end evidence is outside the Trace")
+        if type(row["root_error_marked"]) is not bool:
+            invalid("invalid canonical root error evidence")
+        if root_status == "error" and not row["root_error_marked"]:
+            invalid("canonical root error marker is missing")
 
 
 def fold_scene_equality(params, filters):

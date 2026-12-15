@@ -31,6 +31,7 @@ import {
   uiElements,
   uiText,
 } from "./nativeUiHarness.ts"
+import type { NativeTraceDetailResponse } from "../src/components/traces-otel/types.ts"
 
 const traceI18n = createInstance()
 await traceI18n.init({
@@ -507,7 +508,8 @@ async function renderIO(props: Record<string, unknown>) {
 
 function traceUi(
   semantics: Record<string, unknown> | undefined,
-  spans?: Array<Record<string, unknown>>
+  spans?: Array<Record<string, unknown>>,
+  meta?: NativeTraceDetailResponse["meta"]
 ) {
   const harness = nativeUiHarness()
   const { NativeTraceDetail } = harness.load<{ NativeTraceDetail: Component }>(
@@ -532,11 +534,74 @@ function traceUi(
         },
       ],
       ...(semantics ? { semantics } : {}),
+      ...(meta ? { meta } : {}),
     },
   })
   const preview = uiElements(tree, "TracePreview")[0]
   return { tree, preview: (preview.type as Component)(preview.props) }
 }
+
+function queryTraceUi(
+  response: NativeTraceDetailResponse | null,
+  state: { isLoading?: boolean; isFetching?: boolean } = {}
+) {
+  const harness = nativeUiHarness({
+    "@tanstack/react-query": {
+      useQueryClient: () => ({
+        getQueryData: () => undefined,
+        removeQueries: () => {},
+      }),
+      useQuery: ({ queryKey }: { queryKey: unknown[] }) =>
+        queryKey[0] === "nativeTraceDetail"
+          ? {
+              data: response
+                ? { code: 0, message: "success", data: response }
+                : undefined,
+              dataUpdatedAt: 0,
+              isLoading: state.isLoading ?? false,
+              isFetching: state.isFetching ?? false,
+              error: null,
+              isError: false,
+              refetch: () => {},
+            }
+          : {
+              data: [],
+              error: null,
+              isFetching: false,
+              isError: false,
+              refetch: () => {},
+            },
+    },
+  })
+  const { NativeTraceDetail } = harness.load<{ NativeTraceDetail: Component }>(
+    "components/traces-otel/NativeTraceDetail.tsx"
+  )
+  return NativeTraceDetail({
+    spaceId: "space",
+    traceId: "trace",
+    onClose: () => {},
+  })
+}
+
+function previewBadge(preview: unknown, testId: string) {
+  const node = uiElements(preview, "TraceBadge").find(
+    (badge) => badge.props["data-testid"] === testId
+  )
+  return node ? { text: uiText(node), tone: node.props.tone as string } : null
+}
+
+const evidenceSpan = (
+  spanId: string,
+  overrides: Record<string, unknown> = {}
+) => ({
+  trace_id: "trace",
+  span_id: spanId,
+  source_row_revision: `revision-${spanId}`,
+  name: spanId,
+  start_time_unix_nano: "2026-10-16T00:00:00Z",
+  end_time_unix_nano: "2026-10-16T00:00:01Z",
+  ...overrides,
+})
 
 const canonical = {
   rootObservationId: "root",
@@ -548,6 +613,201 @@ const canonical = {
   environment: null,
   outputState: "unknown",
 }
+
+test("native trace preview renders root completion evidence without rewriting UNSET as OK", () => {
+  const cases = [
+    {
+      name: "ended UNSET",
+      root: evidenceSpan("root", {
+        status: { code: "UNSET", message: "" },
+      }),
+      text: "Ended · No error marked on the root span",
+      tone: "default",
+    },
+    {
+      name: "unfinished UNSET",
+      root: evidenceSpan("root", {
+        status: { code: "UNSET", message: "" },
+        end_time_unix_nano: undefined,
+      }),
+      text: "Unfinished · Root status UNSET",
+      tone: "warning",
+    },
+    {
+      name: "OK",
+      root: evidenceSpan("root", { status: { code: "OK", message: "" } }),
+      text: "Root status OK",
+      tone: "success",
+    },
+    {
+      name: "ERROR",
+      root: evidenceSpan("root", { status: { code: "ERROR", message: "" } }),
+      text: "Root status ERROR",
+      tone: "error",
+    },
+    {
+      name: "explicit error marker on UNSET",
+      root: evidenceSpan("root", {
+        status: { code: "UNSET", message: "" },
+        attributes: { "langfuse.observation.level": "ERROR" },
+      }),
+      text: "Explicit error marked on the root span",
+      tone: "error",
+    },
+  ]
+  for (const { name, root, text, tone } of cases) {
+    const { preview } = traceUi(canonical, [root], {
+      complete: true,
+      expectedSpanCount: 1,
+    })
+    assert.deepEqual(
+      previewBadge(preview, "root-completion-badge"),
+      { text, tone },
+      name
+    )
+    assert.deepEqual(
+      previewBadge(preview, "child-tool-errors-badge"),
+      { text: "No child tool call errors recorded", tone: "default" },
+      name
+    )
+  }
+})
+
+test("native trace preview keeps earlier child tool errors after retries and final answers", () => {
+  const spans = [
+    evidenceSpan("root", {
+      status: { code: "UNSET", message: "" },
+      attributes: { "gen_ai.operation.name": "invoke_agent" },
+    }),
+    evidenceSpan("agent", {
+      parent_span_id: "root",
+      status: { code: "UNSET", message: "" },
+      attributes: { "gen_ai.operation.name": "invoke_agent" },
+    }),
+    evidenceSpan("failed-tool", {
+      parent_span_id: "agent",
+      status: { code: "ERROR", message: "lookup failed" },
+      attributes: {
+        "gen_ai.operation.name": "execute_tool",
+        "gen_ai.tool.name": "lookup_hours",
+      },
+    }),
+    evidenceSpan("retried-tool", {
+      parent_span_id: "agent",
+      status: { code: "OK", message: "" },
+      attributes: {
+        "gen_ai.operation.name": "execute_tool",
+        "gen_ai.tool.name": "lookup_hours",
+      },
+    }),
+    evidenceSpan("final-answer", {
+      parent_span_id: "agent",
+      status: { code: "OK", message: "" },
+      attributes: { "gen_ai.operation.name": "chat" },
+    }),
+  ]
+  const { preview } = traceUi(canonical, spans, {
+    complete: true,
+    expectedSpanCount: spans.length,
+  })
+  assert.deepEqual(previewBadge(preview, "root-completion-badge"), {
+    text: "Ended · No error marked on the root span",
+    tone: "default",
+  })
+  assert.deepEqual(previewBadge(preview, "child-tool-errors-badge"), {
+    text: "1 tool call reported an error",
+    tone: "error",
+  })
+})
+
+test("native trace preview never reports zero child tool errors from an unverified tree", () => {
+  const spans = [
+    evidenceSpan("root", {
+      status: { code: "UNSET", message: "" },
+    }),
+    evidenceSpan("failed-tool", {
+      parent_span_id: "root",
+      status: { code: "ERROR", message: "lookup failed" },
+      attributes: { "gen_ai.operation.name": "execute_tool" },
+    }),
+  ]
+  const cases: Array<{
+    name: string
+    spans: Array<Record<string, unknown>>
+    meta?: NativeTraceDetailResponse["meta"]
+  }> = [
+    {
+      name: "incomplete tree",
+      spans,
+      meta: { complete: false, expectedSpanCount: 2 },
+    },
+    {
+      name: "count mismatch",
+      spans,
+      meta: { complete: true, expectedSpanCount: 3 },
+    },
+    { name: "missing meta", spans },
+    {
+      name: "missing source revision",
+      spans: spans.map((span) => ({ ...span, source_row_revision: "" })),
+      meta: { complete: true, expectedSpanCount: 2 },
+    },
+  ]
+  for (const { name, spans: candidate, meta } of cases) {
+    const { preview } = traceUi(canonical, candidate, meta)
+    assert.deepEqual(
+      previewBadge(preview, "root-completion-badge"),
+      { text: "Ended · No error marked on the root span", tone: "default" },
+      name
+    )
+    assert.deepEqual(
+      previewBadge(preview, "child-tool-errors-badge"),
+      { text: "Child tool errors unavailable", tone: "default" },
+      name
+    )
+  }
+})
+
+test("native trace detail hides completion badges while loading and labels outline child evidence unloaded", () => {
+  const loadingTree = queryTraceUi(null, { isLoading: true, isFetching: true })
+  assert.equal(uiElements(loadingTree, "TracePreview").length, 0)
+  const loadingText = uiText(loadingTree)
+  assert.doesNotMatch(loadingText, /No child tool call errors recorded/)
+  assert.doesNotMatch(loadingText, /tool calls? reported an error/)
+
+  const spans = [
+    evidenceSpan("root", {
+      status: { code: "UNSET", message: "" },
+    }),
+    evidenceSpan("failed-tool", {
+      parent_span_id: "root",
+      status: { code: "ERROR", message: "lookup failed" },
+      attributes: { "gen_ai.operation.name": "execute_tool" },
+    }),
+  ]
+  const outlineTree = queryTraceUi({
+    traceId: "trace",
+    view: "outline",
+    spans,
+    meta: {
+      complete: true,
+      expectedSpanCount: spans.length,
+      fullPreviewAvailable: false,
+    },
+    semantics: { ...canonical, outputState: "unknown" },
+  })
+  const previewNode = uiElements(outlineTree, "TracePreview")[0]
+  assert.ok(previewNode)
+  const preview = (previewNode.type as Component)(previewNode.props)
+  assert.deepEqual(previewBadge(preview, "root-completion-badge"), {
+    text: "Ended · No error marked on the root span",
+    tone: "default",
+  })
+  assert.deepEqual(previewBadge(preview, "child-tool-errors-badge"), {
+    text: "Child spans have not been loaded",
+    tone: "default",
+  })
+})
 
 test("trace preview respects canonical environment while preserving conflicting raw attributes", () => {
   const spans = [

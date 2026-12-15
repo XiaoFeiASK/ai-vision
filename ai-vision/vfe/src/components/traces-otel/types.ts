@@ -205,6 +205,17 @@ export interface NativeSessionListItem {
   session_status?: "error" | "ok" | "unset"
   /** Root states for every Trace in this Session's selected time/Agent scope. */
   trace_status_counts?: { unset: number; ok: number; error: number }
+  /** Explicit root OTel statuses; unknown distinguishes missing/unrecognized status. */
+  root_status_counts?: {
+    unset: number
+    ok: number
+    error: number
+    unknown: number
+  }
+  /** Selected root end-time evidence, distinct from maximum observation end time. */
+  root_ended_counts?: { ended: number; unfinished: number }
+  /** Roots that also carry an explicit error marker. */
+  root_error_marked_count?: number
   tags?: string[]
   user_ids?: string[]
   matched_trace_ids?: string[]

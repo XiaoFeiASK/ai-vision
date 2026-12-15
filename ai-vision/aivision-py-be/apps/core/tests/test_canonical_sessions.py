@@ -8,7 +8,7 @@ from django.test import SimpleTestCase, override_settings
 from apps.core.tests.test_native_sessions import detail, span, usage
 from apps.core.trace_query.signoz.provider import SignozTraceProvider
 from apps.core.trace_query.types import SessionListQuery, SessionDetailQuery, SessionUsageBatchQuery, TraceQueryServiceError
-from apps.core.trace_query.canonical_sessions import CanonicalSessionWindow, prepare_params
+from apps.core.trace_query.canonical_sessions import CanonicalSessionWindow, _root_evidence_counts, prepare_params
 from apps.core.trace_query.native_query import NativeTraceWindow
 from apps.core.trace_query.semantics.usage import aggregate_usage
 from apps.core.trace_query.signoz.read_model import projection_context
@@ -77,6 +77,84 @@ class CanonicalSessionTests(SimpleTestCase):
         row = self.read([trace])["data"][0]
         self.assertEqual(row.get("trace_status_counts"), {"unset": 0, "ok": 1, "error": 0})
         self.assertEqual((row["session_status"], row["trace_count"], row["span_count"]), ("ok", 1, 2))
+
+    def test_root_evidence_distinguishes_completed_unset_from_unfinished_roots(self):
+        completed = detail("conversation", 0)
+        completed["spans"][0]["status_code"] = 0
+        unfinished = detail("conversation", 1, end=False)
+        unfinished["spans"][0]["status_code"] = 0
+        row = self.read([completed, unfinished])["data"][0]
+        self.assertEqual(row["trace_status_counts"], {"unset": 2, "ok": 0, "error": 0})
+        self.assertEqual(row["root_status_counts"], {"unset": 2, "ok": 0, "error": 0, "unknown": 0})
+        self.assertEqual(row["root_ended_counts"], {"ended": 1, "unfinished": 1})
+        self.assertEqual(row["root_error_marked_count"], 0)
+        self.assertEqual(row["session_status"], "unset")
+
+    def test_root_evidence_preserves_missing_unrecognized_and_error_marked_roots(self):
+        ok = detail("conversation", 0)
+        error = detail("conversation", 1)
+        error["spans"][0]["status_code"] = 2
+        unset_error = detail("conversation", 2, attrs={"langfuse.observation.level": "ERROR"})
+        unset_error["spans"][0]["status_code"] = 0
+        missing = detail("conversation", 3)
+        missing["spans"][0].pop("status_code")
+        unrecognized = detail("conversation", 4)
+        unrecognized["spans"][0]["status_code"] = "FUTURE"
+        row = self.read([ok, error, unset_error, missing, unrecognized])["data"][0]
+        self.assertEqual(row["trace_status_counts"], {"unset": 3, "ok": 1, "error": 1})
+        self.assertEqual(row["root_status_counts"], {"unset": 1, "ok": 1, "error": 1, "unknown": 2})
+        self.assertEqual(row["root_ended_counts"], {"ended": 5, "unfinished": 0})
+        self.assertEqual(row["root_error_marked_count"], 2)
+        self.assertEqual(row["session_status"], "error")
+
+    def test_root_end_evidence_uses_root_time_not_latest_child_end(self):
+        trace = detail("conversation")
+        root = trace["spans"][0]
+        child = span("trace-0", "conversation", "child", second=3, parent="span-0", kind="TOOL")
+        trace["spans"].append(child)
+        window = NativeTraceWindow([trace], project_id="space-a", prices=[], include_previews=True)
+        row = window.rows[0]
+        self.assertEqual(row["root_end_time_unix_nano"], root["end_time_unix_nano"])
+        self.assertEqual(row["end_time_unix_nano"], child["end_time_unix_nano"])
+        self.assertGreater(int(row["end_time_unix_nano"]), int(row["root_end_time_unix_nano"]))
+
+    def test_legacy_or_partial_rows_omit_root_evidence_without_changing_raw_counts(self):
+        trace = detail("conversation")
+        trace["spans"][0]["status_code"] = 0
+        window = NativeTraceWindow([trace], project_id="space-a", prices=[], include_previews=True)
+        row = {**window.rows[0], "_traceTags": []}
+        legacy = {key: value for key, value in row.items()
+                  if key not in {"root_status", "root_end_time_unix_nano", "root_error_marked"}}
+        result = CanonicalSessionWindow([legacy]).list(self.params)["data"][0]
+        self.assertNotIn("root_status_counts", result)
+        self.assertNotIn("root_ended_counts", result)
+        self.assertNotIn("root_error_marked_count", result)
+        self.assertEqual(result["trace_status_counts"], {"unset": 1, "ok": 0, "error": 0})
+        for name, mutated in (
+            ("missing field", {key: value for key, value in row.items() if key != "root_status"}),
+            ("contradictory status", {**row, "root_status": "ok"}),
+            ("non-string end", {**row, "root_end_time_unix_nano": int(row["root_end_time_unix_nano"])}),
+            ("invalid end", {**row, "root_end_time_unix_nano": "not-a-time"}),
+            ("non-ascii end", {**row, "root_end_time_unix_nano": "١٢٣"}),
+            ("overlong end", {**row, "root_end_time_unix_nano": "0" * 21}),
+            ("overflow end", {**row, "root_end_time_unix_nano": str(2**64)}),
+            ("end before trace", {**row, "root_end_time_unix_nano": str(int(row["start_time_unix_nano"]) - 1)}),
+            ("end after trace", {**row, "root_end_time_unix_nano": str(int(row["end_time_unix_nano"]) + 1)}),
+            ("missing trace end", {**row, "end_time_unix_nano": None}),
+        ):
+            with self.subTest(name=name):
+                partial = CanonicalSessionWindow([mutated]).list(self.params)["data"][0]
+                self.assertNotIn("root_status_counts", partial)
+                self.assertEqual(partial["trace_status_counts"], {"unset": 1, "ok": 0, "error": 0})
+        for name, mutated in (
+            ("non-string trace start", {**row, "start_time_unix_nano": int(row["start_time_unix_nano"])}),
+            ("invalid trace start", {**row, "start_time_unix_nano": "not-a-time"}),
+            ("non-string trace end", {**row, "end_time_unix_nano": int(row["end_time_unix_nano"])}),
+            ("invalid trace end", {**row, "end_time_unix_nano": "not-a-time"}),
+            ("overflow trace end", {**row, "end_time_unix_nano": str(2**64)}),
+        ):
+            with self.subTest(name=name):
+                self.assertIsNone(_root_evidence_counts([mutated]))
 
     def test_conjunction_is_one_trace_but_aggregate_filters_use_full_session(self):
         first = detail("conversation", 0, attrs={**usage(40, 10, 50), "gen_ai.user.id": "alice", "langfuse.trace.tags": ["review"],
@@ -368,10 +446,26 @@ class CanonicalSessionReadModelTests(SimpleTestCase):
             raw = self.provider.list_sessions(query)
         row = accelerated["data"][0]
         self.assertEqual(row.get("trace_status_counts"), {"unset": 1, "ok": 1, "error": 0})
+        self.assertEqual(row.get("root_status_counts"), {"unset": 1, "ok": 1, "error": 0, "unknown": 0})
+        self.assertEqual(row.get("root_ended_counts"), {"ended": 2, "unfinished": 0})
+        self.assertEqual(row.get("root_error_marked_count"), 0)
         self.assertEqual((row["session_status"], row["trace_count"], row["matched_trace_count"]), ("unset", 2, 1))
         self.assertEqual(accelerated["data"], raw["data"])
         self.assertEqual(accelerated["meta"]["queryMode"], "read_model")
         self.assertEqual(raw["meta"]["queryMode"], "canonical_session_scan")
+
+    @override_settings(AIVISION_QUERY_MODE="auto")
+    def test_legacy_read_model_rows_without_root_evidence_remain_valid(self):
+        payload = deepcopy(self.payload)
+        for trace in payload["data"][0]["traces"]:
+            for field in ("root_status", "root_end_time_unix_nano", "root_error_marked"):
+                trace.pop(field, None)
+        self.client.get.return_value = payload
+        row = self.provider.list_sessions(self.query)["data"][0]
+        self.assertEqual(row["trace_status_counts"], {"unset": 0, "ok": 2, "error": 0})
+        self.assertNotIn("root_status_counts", row)
+        self.assertNotIn("root_ended_counts", row)
+        self.assertNotIn("root_error_marked_count", row)
 
     @override_settings(AIVISION_QUERY_MODE="auto")
     def test_old_disabled_and_stale_api_fall_back_with_identical_semantics(self):
@@ -391,6 +485,10 @@ class CanonicalSessionReadModelTests(SimpleTestCase):
                      lambda p: p["data"][0]["traces"].reverse(),
                      lambda p: p["data"][0]["traces"][0].update(session_id="other"),
                      lambda p: p["data"][0]["traces"][0].update(sourceRevision=True),
+                     lambda p: p["data"][0]["traces"][0].pop("root_status"),
+                     lambda p: p["data"][0]["traces"][0].update(root_status="unset"),
+                     lambda p: p["data"][0]["traces"][0].update(root_status="future"),
+                     lambda p: p["data"][0]["traces"][0].update(root_end_time_unix_nano="not-a-time"),
                      lambda p: p["data"][0]["traces"][0]["usage"].update(total="wrong"),
                      lambda p: p["data"][0]["traces"][0]["usage"]["cost"].update(total="NaN"),
                      lambda p: p["data"][0]["traces"][0]["coverage"].update(billableCalls=True),

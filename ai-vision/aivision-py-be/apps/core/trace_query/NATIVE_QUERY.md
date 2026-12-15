@@ -218,8 +218,10 @@ the predicate before counts, facets and pagination. Only matching locators
 for the requested page reach the client. A zero mask proves absence. Missing
 evidence, an inspection limit (mask -1), a Trace crossing the time window or
 a missing storage capability requires the existing preparation path. Older
-v25 summaries remain readable during incremental backfill. The new fields
-do not change preview redaction or require resetting the projection context.
+summaries without `_contentIndexV1` require that preparation path until the
+projector backfills them. Adding this index does not change preview
+redaction; root evidence advances the projection context to v26, so managed
+maintenance rebuilds older summaries before reuse.
 
 Prepared list pages and facets share an identity bound to media visibility.
 Background workers reuse valid, scoped summaries and inspect complete

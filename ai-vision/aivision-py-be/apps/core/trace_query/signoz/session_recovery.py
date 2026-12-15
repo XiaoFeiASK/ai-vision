@@ -28,6 +28,7 @@ MAX_FILTER_QUERY_BYTES = 4096
 SCOPE_FIELDS = ("space_id", "user", "agent_product", "agent_uuid")
 LIST_FIELDS = (
     "trace_id", "session_id", "start_time_unix_nano", "end_time_unix_nano", "status_code",
+    "root_status", "root_end_time_unix_nano", "root_error_marked",
     "span_count", "usage", "coverage", "userId", "environment", "ioPreview",
     "resource.attributes.aivision.space.id", "resource.attributes.ant.agent.product",
 )

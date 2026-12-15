@@ -105,6 +105,52 @@ def _sum_complete(values):
     return sum(values) if values and all(value is not None for value in values) else None
 
 
+ROOT_STATUSES = ("unset", "ok", "error", "unknown")
+ROOT_STATUS_CODES = {"unset": 0, "unknown": 0, "ok": 1, "error": 2}
+
+
+def _valid_canonical_nano(value, *, nullable=False):
+    if value is None:
+        return nullable
+    return (isinstance(value, str) and value.isascii() and value.isdigit()
+            and 0 <= int(value) < 2**64)
+
+
+def _root_evidence_counts(traces):
+    """Return complete-window root evidence, or None for legacy/partial rows."""
+    for row in traces:
+        if (
+            row.get("root_status") not in ROOT_STATUSES
+            or "root_end_time_unix_nano" not in row
+            or row.get("status_code") != ROOT_STATUS_CODES[row["root_status"]]
+            or type(row.get("root_error_marked")) is not bool
+            or row["root_status"] == "error" and not row["root_error_marked"]
+            or not _valid_canonical_nano(row.get("start_time_unix_nano"))
+            or not _valid_canonical_nano(row.get("end_time_unix_nano"), nullable=True)
+        ):
+            return None
+        root_end = row["root_end_time_unix_nano"]
+        if root_end is None:
+            continue
+        if (
+            not _valid_canonical_nano(root_end)
+            or len(root_end) > 20
+            or row["end_time_unix_nano"] is None
+            or not int(row["start_time_unix_nano"]) <= int(root_end) <= int(row["end_time_unix_nano"])
+        ):
+            return None
+    status_counts = {
+        status: sum(row["root_status"] == status for row in traces)
+        for status in ROOT_STATUSES
+    }
+    ended = sum(row["root_end_time_unix_nano"] is not None for row in traces)
+    return (
+        status_counts,
+        {"ended": ended, "unfinished": len(traces) - ended},
+        sum(1 for row in traces if row["root_error_marked"]),
+    )
+
+
 def aggregate_trace_usage(traces):
     """Disjoint Trace totals are already deduplicated; preserve their unknowns."""
     usages = [row["usage"] for row in traces if row.get("coverage", {}).get("billableCalls", 0) > 0]
@@ -154,6 +200,7 @@ def session_summary(sid, traces, matched_ids):
     codes = [row["status_code"] for row in traces]
     code = 2 if 2 in codes else 1 if all(value == 1 for value in codes) else 0
     trace_status_counts = {"unset": codes.count(0), "ok": codes.count(1), "error": codes.count(2)}
+    root_evidence = _root_evidence_counts(traces)
     usage = aggregate_trace_usage(traces)
     coverage = {field: sum(row.get("coverage", {}).get(field, 0) for row in traces)
                 for field in ("billableCalls", "knownUsageCalls", "knownTokens", "knownCostCalls")}
@@ -165,7 +212,7 @@ def session_summary(sid, traces, matched_ids):
                "input": input_preview["input"], "output": output_preview["output"],
                "inputTruncated": input_preview["inputTruncated"], "outputTruncated": output_preview["outputTruncated"],
                "inputTraceId": first["trace_id"], "outputTraceId": last["trace_id"]}
-    return {"session_id": sid, "created_at": iso_timestamp(start), "last_activity": iso_timestamp(activity),
+    result = {"session_id": sid, "created_at": iso_timestamp(start), "last_activity": iso_timestamp(activity),
             # Retain established session wire fields carrying RFC3339 text.
             "start_time_unix_nano": iso_timestamp(start), "end_time_unix_nano": iso_timestamp(end),
             "duration_ms": (end-start)/1000000 if end is not None else None,
@@ -180,6 +227,11 @@ def session_summary(sid, traces, matched_ids):
             "usage": usage, "coverage": coverage, "costCoverage": usage["costCoverage"], "matched_trace_ids": list(matched_ids),
             "matched_trace_count": len(matched_ids), "ioPreview": preview,
             "attributes.gen_ai.input.messages": preview["input"], "attributes.gen_ai.output.messages": preview["output"]}
+    if root_evidence is not None:
+        status_counts, ended_counts, error_marked_count = root_evidence
+        result.update(root_status_counts=status_counts, root_ended_counts=ended_counts,
+                      root_error_marked_count=error_marked_count)
+    return result
 
 
 def aggregate_matches(row, params):

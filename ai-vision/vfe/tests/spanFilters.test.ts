@@ -208,6 +208,45 @@ test("focus filters hide only declared tool errors in the completed trace branch
     ).size,
     0
   )
+  const flatTree = [
+    {
+      spanId: "root",
+      children: [leaf("flat-status"), leaf("flat-error")],
+    },
+  ]
+  const flatRoot = span("root", {}, { status_code: 1 })
+  const flatTool = span(
+    "flat-status",
+    { "gen_ai.operation.name": "execute_tool" },
+    { status_code: 2 }
+  )
+  const flatErrorTool = span(
+    "flat-error",
+    { "gen_ai.span.kind": "TOOL" },
+    { status_code: " ERROR " }
+  )
+  const flatSpans = [flatRoot, flatTool, flatErrorTool]
+  assert.deepEqual(
+    ids(getCompletedTurnToolErrorIds(flatSpans, "root", flatTree)),
+    ["flat-status", "flat-error"]
+  )
+  for (const errorRoot of [
+    { ...flatRoot, status_code: 2 },
+    { ...flatRoot, status_code: " ERROR " },
+    {
+      ...flatRoot,
+      attributes: { "langfuse.observation.level": "ERROR" },
+    },
+  ]) {
+    assert.equal(
+      getCompletedTurnToolErrorIds(
+        [errorRoot, flatTool, flatErrorTool],
+        "root",
+        flatTree
+      ).size,
+      0
+    )
+  }
 })
 
 test("monetary input stays exact, bounded, and explicit about its currency and metric", () => {
