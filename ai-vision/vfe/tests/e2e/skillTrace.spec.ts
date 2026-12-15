@@ -805,6 +805,8 @@ test("Skill details expose linked file evidence and preserve failed read status"
   const historyStart = "2026-10-15T00:00:00.000Z"
   const historyObservation = "2026-10-15T01:20:00.000Z"
   const historyTraceId = `${Date.parse(historyStart).toString(16).padStart(12, "0")}70008000000000000000`
+  const searchFrom = "2026-10-15T01:00:00.000Z"
+  const searchTo = "2026-10-16T06:00:00.000Z"
   const historical = {
     ...skillTrace,
     traceId: historyTraceId,
@@ -828,7 +830,7 @@ test("Skill details expose linked file evidence and preserve failed read status"
       const isHistory = url.pathname.includes(`/${historyTraceId}/`)
       const coversObservation =
         Date.parse(url.searchParams.get("from") ?? "") <=
-          Date.parse(historyStart) &&
+          Date.parse(historyObservation) &&
         Date.parse(url.searchParams.get("to") ?? "") >
           Date.parse(historyObservation)
       return route.fulfill({
@@ -881,8 +883,8 @@ test("Skill details expose linked file evidence and preserve failed read status"
     agent: "Codex",
     traceId: "labs-trace",
     range: "custom",
-    from: "2026-10-15T01:00:00.000Z",
-    to: "2026-10-16T06:00:00.000Z",
+    from: searchFrom,
+    to: searchTo,
   })
   await page.goto(`/trace?${search}`)
   const summary = page.locator("[data-trace-panel=preview] section").filter({
@@ -979,6 +981,11 @@ test("Skill details expose linked file evidence and preserve failed read status"
   await detail.getByRole("button", { name: /^1\.3\.0 · / }).click()
   await expect(page).toHaveURL(new RegExp(`traceId=${historyTraceId}`))
   await expect(page).toHaveURL(/focus_span=historical-report/)
+  await expect(page).toHaveURL(
+    (url) =>
+      url.searchParams.get("trace_from") === searchFrom &&
+      url.searchParams.get("trace_to") === searchTo
+  )
   await expect(detail).toHaveAttribute("data-span-id", "historical-report")
   await expect(detail.getByText("本次运行版本", { exact: true })).toHaveCount(0)
   await expect(detail.getByText("本次关联文件", { exact: true })).toHaveCount(0)
