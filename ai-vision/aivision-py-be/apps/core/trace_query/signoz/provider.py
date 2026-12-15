@@ -14,6 +14,7 @@ import requests
 from apps.core.services.model_pricing import get_space_model_prices
 
 from apps.core.metrics import external_call_timer
+from apps.core.trace_query.rate_limit import upstream_rate_limit_error
 from apps.core.trace_query.memory_budget import (
     admit_query,
     consume_bytes,
@@ -168,9 +169,11 @@ class _SigNozClient:
         try:
             if response.status_code == 404:
                 raise TraceQueryServiceError("Telemetry record not found", 3019)
-            if response.status_code in (413, 429):
-                code = 3036 if response.status_code == 413 else 3037
-                raise TraceQueryServiceError("Trace query exceeds capacity; narrow the time range/page size or retry shortly", code)
+            if response.status_code == 413:
+                raise TraceQueryServiceError("Trace query exceeds capacity; narrow the time range/page size or retry shortly", 3036)
+            busy = upstream_rate_limit_error(response)
+            if busy is not None:
+                raise busy
             if response.status_code == 400:
                 # Older SigNoz uses invalid_input/400 for bounded recovery.
                 # Inspect only a small error body; never turn arbitrary 400s

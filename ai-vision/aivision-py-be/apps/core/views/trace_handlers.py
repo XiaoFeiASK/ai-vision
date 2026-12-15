@@ -10,6 +10,7 @@ from ..services.trace_query_service import (
     TraceQueryServiceError,
     get_default_trace_query_service,
 )
+from ..trace_query.rate_limit import upstream_rate_limit_error
 from .common import (
     SpaceObservationCredentialDecryptionError,
     error_response,
@@ -98,8 +99,12 @@ def handle_query_error(exc, method_label: str):
                             status=503 if exc.code == 3039 else 409,
                             headers={'Retry-After': '2'} if exc.code == 3039 else None)
         if exc.code in (3036, 3037):
-            return Response({"code": exc.code, "message": exc.message, "data": exc.details or None}, status=413 if exc.code == 3036 else 429,
-                            headers={'Retry-After': '1'} if exc.code == 3037 else None)
+            retry_after = exc.public_retry_after()
+            return Response(
+                {"code": exc.code, "message": exc.message, "data": exc.details or None},
+                status=413 if exc.code == 3036 else 429,
+                headers={"Retry-After": retry_after} if retry_after is not None else None,
+            )
         if exc.code == 3019:
             return Response(
                 {"code": exc.code, "message": exc.message, "data": None},
@@ -107,6 +112,9 @@ def handle_query_error(exc, method_label: str):
             )
         return error_response(exc.message, exc.code, data={"reason": exc.reason} if exc.reason else None)
     if isinstance(exc, http_requests.RequestException):
+        upstream_busy = upstream_rate_limit_error(getattr(exc, "response", None))
+        if upstream_busy is not None:
+            return handle_query_error(upstream_busy, method_label)
         logger.error("%s error (%s)", method_label, type(exc).__name__)
         return error_response(f"Failed to {method_label}", 3012)
     raise exc

@@ -24,6 +24,12 @@ from .trace_handlers import handle_query_error, merge_trace_list_params
 logger = logging.getLogger(__name__)
 
 
+def _query_error_response(exc, method_label):
+    if exc.code in (3036, 3037):
+        return handle_query_error(exc, method_label)
+    return error_response(exc.message, exc.code)
+
+
 class LfTraceListView(APIView):
     """POST 查询 Langfuse 轨迹列表，强制走 langfuse provider。
 
@@ -80,9 +86,7 @@ class LfTraceListView(APIView):
         except SpaceObservationCredentialDecryptionError:
             return read_credential_error_response()
         except TraceQueryServiceError as exc:
-            if has_content_params and exc.code in (3036, 3037):
-                return handle_query_error(exc, "query traces")
-            return error_response(exc.message, exc.code)
+            return _query_error_response(exc, "query traces")
         except http_requests.RequestException as e:
             logger.error("LF trace list error (%s)", type(e).__name__)
             return error_response("Failed to query traces", 3012)
@@ -155,7 +159,7 @@ class LfTraceIOBatchView(APIView):
         except SpaceObservationCredentialDecryptionError:
             return read_credential_error_response()
         except TraceQueryServiceError as exc:
-            return error_response(exc.message, exc.code)
+            return _query_error_response(exc, "get trace IO")
         except http_requests.RequestException as e:
             logger.error("LF trace IO batch error (%s)", type(e).__name__)
             return error_response("Failed to get trace input/output", 3012)
@@ -213,7 +217,7 @@ class LfTraceUsageBatchView(APIView):
         except SpaceObservationCredentialDecryptionError:
             return read_credential_error_response()
         except TraceQueryServiceError as exc:
-            return error_response(exc.message, exc.code)
+            return _query_error_response(exc, "get trace usage")
         except http_requests.RequestException as e:
             logger.error("LF trace usage batch error (%s)", type(e).__name__)
             return error_response("Failed to get trace token usage", 3012)
@@ -246,7 +250,7 @@ class LfTraceDetailView(APIView):
         except TraceQueryServiceError as exc:
             if exc.code == 3019:
                 return Response({"code": exc.code, "message": exc.message, "data": None})
-            return error_response(exc.message, exc.code)
+            return _query_error_response(exc, "get trace detail")
         except http_requests.RequestException as e:
             logger.error("LF trace detail error (%s)", type(e).__name__)
             return error_response("Failed to get trace detail", 3013)
@@ -276,7 +280,7 @@ class LfSessionListView(APIView):
         except SpaceObservationCredentialDecryptionError:
             return read_credential_error_response()
         except TraceQueryServiceError as exc:
-            return error_response(exc.message, exc.code)
+            return _query_error_response(exc, "query sessions")
         except http_requests.RequestException as e:
             logger.error("LF session list error (%s)", type(e).__name__)
             return error_response("Failed to query sessions", 3014)
@@ -307,7 +311,7 @@ class LfSessionDetailView(APIView):
         except SpaceObservationCredentialDecryptionError:
             return read_credential_error_response()
         except TraceQueryServiceError as exc:
-            return error_response(exc.message, exc.code)
+            return _query_error_response(exc, "get session detail")
         except http_requests.RequestException as e:
             logger.error("LF session detail error (%s)", type(e).__name__)
             return error_response("Failed to get session detail", 3015)

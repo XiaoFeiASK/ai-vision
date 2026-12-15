@@ -13,6 +13,7 @@ from django.conf import settings
 from django.utils import timezone
 
 from ..models import Space
+from ..trace_query.rate_limit import raise_for_upstream_status
 from ..trace_query.routing import get_trace_datasource
 from ..trace_query.types import TraceProviderNotConfiguredError
 from .common import SpaceObservationCredentialDecryptionError
@@ -502,7 +503,7 @@ def get_langfuse_traces_page_filtered(
         headers=get_langfuse_auth_header(lf_config),
         timeout=30,
     )
-    resp.raise_for_status()
+    raise_for_upstream_status(resp)
     data = resp.json()
     traces = data.get("data")
     if enrich_usage and isinstance(traces, list):
@@ -552,7 +553,7 @@ def get_langfuse_trace_detail(lf_config: dict, trace_id: str) -> dict:
         headers=get_langfuse_auth_header(lf_config),
         timeout=30,
     )
-    resp.raise_for_status()
+    raise_for_upstream_status(resp)
     return resp.json()
 
 

@@ -481,10 +481,13 @@ paths:
                 data: { reason: preparation_expired }
         "429":
           description: Admission busy (3037) or credential rate limit (4029). Keep any frozen bounds.
+            For query busy responses, an upstream Retry-After value is passed through when present.
           headers:
             Retry-After:
-              description: Minimum wait in seconds before another attempt.
-              schema: { type: integer, example: 1 }
+              description: Optional upstream wait as delta-seconds or an HTTP-date. Omitted when the upstream response does not supply one.
+              schema:
+                type: string
+                example: "7"
           content:
             application/json:
               schema:

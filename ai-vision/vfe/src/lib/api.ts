@@ -36,13 +36,15 @@ export class ApiBusinessError extends Error {
   statusCode?: number
   data?: unknown
   retryAfter?: string | null
+  retryAfterObservedAt?: number
 
   constructor(
     code: number | string,
     message: string,
     statusCode?: number,
     data?: unknown,
-    retryAfter?: string | null
+    retryAfter?: string | null,
+    retryAfterObservedAt?: number
   ) {
     super(message || `API business error: code ${code}`)
     this.name = "ApiBusinessError"
@@ -50,6 +52,8 @@ export class ApiBusinessError extends Error {
     this.statusCode = statusCode
     this.data = data
     this.retryAfter = retryAfter
+    if (retryAfter)
+      this.retryAfterObservedAt = retryAfterObservedAt ?? Date.now()
   }
 }
 
@@ -229,6 +233,7 @@ export function fetchWithAuth(path: string, options?: RequestOptions) {
 }
 
 async function readJsonResponse<T>(response: Response): Promise<T> {
+  const observedAt = Date.now()
   if (!response.ok) {
     const text = await response.text().catch(() => "")
     const trimmed = text.trim()
@@ -241,7 +246,8 @@ async function readJsonResponse<T>(response: Response): Promise<T> {
             body.message,
             response.status,
             body.data,
-            response.headers.get("Retry-After")
+            response.headers.get("Retry-After"),
+            observedAt
           )
         }
       } catch (e) {
@@ -249,8 +255,14 @@ async function readJsonResponse<T>(response: Response): Promise<T> {
       }
     }
     const preview = trimmed.slice(0, 120) || response.statusText
-    const error = new Error(`HTTP ${response.status}: ${preview}`)
-    ;(error as Error & { statusCode: number }).statusCode = response.status
+    const error = new Error(`HTTP ${response.status}: ${preview}`) as Error & {
+      statusCode: number
+      retryAfter?: string | null
+      retryAfterObservedAt?: number
+    }
+    error.statusCode = response.status
+    error.retryAfter = response.headers.get("Retry-After")
+    if (error.retryAfter) error.retryAfterObservedAt = observedAt
     throw error
   }
 

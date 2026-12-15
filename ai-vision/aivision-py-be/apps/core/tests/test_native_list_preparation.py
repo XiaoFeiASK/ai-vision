@@ -275,6 +275,12 @@ class PreparedListTests(SimpleTestCase):
         with self.assertRaises(TraceQueryServiceError) as error:
             self.provider.query_traces(self.query)
         self.assertEqual(error.exception.code, 3037)
+        self.assertIsNone(error.exception.public_retry_after())
+        from apps.core.views.trace_handlers import handle_query_error
+        response = handle_query_error(error.exception, 'query traces')
+        self.assertEqual(response.status_code, 429)
+        self.assertEqual(response.data['code'], 3037)
+        self.assertNotIn('Retry-After', response)
 
     def test_evicted_prepared_page_restarts_preparation_without_empty_success(self):
         self.ready_storage()

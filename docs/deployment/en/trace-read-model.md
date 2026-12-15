@@ -132,8 +132,8 @@ The old complete-window limits (24 MiB encoded response, 512 MiB source footprin
 | Success | Complete page, exact counts/facets, bounded previews; no detail read needed to render the list |
 | HTTP 503 / `3039`, `Retry-After: 2` | The browser keeps the same query and waits 2, 2, 4, 6, 8, then 10 seconds between checks. At most 15 retries add 122 seconds of scheduled delay by default, plus request and suspension time. A longer integer server minimum is respected up to 10 seconds. Beyond that, use manual Retry. Stop waiting ends polling on this page. The shared background job continues |
 | HTTP 409 / `3040` | Preparation cannot complete, with a reason such as unavailable capability, source bound or expiry; no automatic retry and no partial page |
-| HTTP 413 / `3036` | Direct request/response byte protection; no partial successful page |
-| HTTP 429 / `3037` | Admission busy. The browser allows one separate retry (`Retry-After: 1`), even after a preparation poll. A second busy response requires manual retry |
+| HTTP 413 / `3036` | Direct request/response byte protection; no partial successful page, automatic retry or stale-results fallback |
+| HTTP 429 / `3037` | Admission busy or an upstream HTTP 429. The browser retains previous rows only for the same query, marks them stale with the last successful time, and never carries them to a changed time range, filter, page or sort. It makes at most one automatic retry; a supplied upstream `Retry-After` (delta-seconds or HTTP-date) sets the wait and suspends rolling refresh during cooldown, while a missing header shows generic retry copy without inventing a wait. Later attempts use manual Retry of the exact query |
 | HTTP 400 / `3041` | Preparation would exceed 31 days. Narrow the window to 31 days or less or remove the predicate requiring preparation. No automatic retry. Indexed pages retain their configured range |
 | `3035` | Invalid scope, revision, count or completion contract; never treated as an empty list |
 

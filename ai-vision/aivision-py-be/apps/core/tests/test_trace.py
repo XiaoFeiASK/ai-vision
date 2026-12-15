@@ -156,6 +156,25 @@ class LangfuseFilteredTracePaginationTests(SimpleTestCase):
                         ],
                     )
 
+    @patch("apps.core.trace_query.langfuse.provider.http_requests.get")
+    def test_upstream_rate_limit_preserves_wait_on_filtered_reads(self, mock_get):
+        for retry_after in ("7", "Tue, 15 Dec 2026 00:01:05 GMT", None):
+            with self.subTest(retry_after=retry_after):
+                response = Mock(status_code=429)
+                response.headers = (
+                    {"Retry-After": retry_after}
+                    if retry_after is not None
+                    else {}
+                )
+                mock_get.return_value = response
+                with self.assertRaises(TraceQueryServiceError) as raised:
+                    LangfuseTraceProvider._filter_traces(
+                        self.config, {}, tags=["match"], page=1, limit=20
+                    )
+                self.assertEqual(raised.exception.code, 3037)
+                self.assertEqual(raised.exception.public_retry_after(), retry_after)
+                self.assertNotIn("rate limit", raised.exception.message.lower())
+
 
 @override_settings(
     CREDENTIAL_ENCRYPTION_KEY="test-credential-key",
@@ -234,6 +253,130 @@ class SpaceTraceApiTests(TestCase):
             "langfuse_project_id": "proj-agent-test",
         }
         self.langfuse_datasource.save(update_fields=["config"])
+
+    @patch("apps.core.views.trace.get_default_trace_query_service")
+    @patch("apps.core.views.trace_lf.get_default_trace_query_service")
+    def test_legacy_trace_and_session_routes_keep_truthful_capacity_responses(
+        self, mock_lf_service, mock_legacy_service
+    ):
+        service = mock_legacy_service.return_value
+        mock_lf_service.return_value = service
+        client = APIClient()
+        client.force_authenticate(user=self.user)
+        routes = (
+            (
+                f"/api/v1/spaces/{self.space.uuid}/traces",
+                "get",
+                "list_traces",
+                None,
+            ),
+            (
+                f"/api/v1/spaces/{self.space.uuid}/sessions",
+                "get",
+                "list_sessions",
+                None,
+            ),
+            (
+                f"/api/v1/spaces/{self.space.uuid}/lftraces/list",
+                "post",
+                "list_traces",
+                {"page": 1, "limit": 20},
+            ),
+            (
+                f"/api/v1/spaces/{self.space.uuid}/lftraces/sessions",
+                "get",
+                "list_sessions",
+                None,
+            ),
+            (
+                f"/api/v1/spaces/{self.space.uuid}/traces/io",
+                "post",
+                "get_trace_io_batch",
+                {"traceIds": ["trace-1"]},
+            ),
+            (
+                f"/api/v1/spaces/{self.space.uuid}/lftraces/io",
+                "post",
+                "get_trace_io_batch",
+                {"traceIds": ["trace-1"]},
+            ),
+        )
+        failures = (
+            (
+                TraceQueryServiceError(
+                    "upstream busy",
+                    3037,
+                    retry_after="7",
+                    retry_after_from_upstream=True,
+                ),
+                429,
+                "7",
+            ),
+            (
+                TraceQueryServiceError(
+                    "upstream busy",
+                    3037,
+                    retry_after="Tue, 15 Dec 2026 00:01:05 GMT",
+                    retry_after_from_upstream=True,
+                ),
+                429,
+                "Tue, 15 Dec 2026 00:01:05 GMT",
+            ),
+            (
+                TraceQueryServiceError("busy", 3037),
+                429,
+                None,
+            ),
+            (
+                TraceQueryServiceError(
+                    "too large",
+                    3036,
+                    retry_after="7",
+                    retry_after_from_upstream=True,
+                ),
+                413,
+                None,
+            ),
+        )
+        for path, method, service_method, payload in routes:
+            for failure, expected_status, retry_after in failures:
+                with self.subTest(path=path, retry_after=retry_after):
+                    getattr(service, service_method).side_effect = failure
+                    if method == "get":
+                        response = client.get(path)
+                    else:
+                        response = client.post(path, payload, format="json")
+                    self.assertEqual(response.status_code, expected_status)
+                    self.assertEqual(response.json()["code"], failure.code)
+                    if retry_after is None:
+                        self.assertNotIn("Retry-After", response)
+                    else:
+                        self.assertEqual(response["Retry-After"], retry_after)
+
+    @patch("apps.core.views.langfuse.http_requests.get")
+    def test_session_list_preserves_upstream_rate_limit_and_wait(self, mock_get):
+        self.configure_langfuse_datasource()
+        client = APIClient()
+        client.force_authenticate(user=self.user)
+        for retry_after in ("7", "Tue, 15 Dec 2026 00:01:05 GMT", None):
+            with self.subTest(retry_after=retry_after):
+                response = Mock(status_code=429)
+                response.headers = (
+                    {"Retry-After": retry_after}
+                    if retry_after is not None
+                    else {}
+                )
+                mock_get.return_value = response
+                result = client.get(
+                    f"/api/v1/spaces/{self.space.uuid}/sessions",
+                    {"page": 1, "limit": 20},
+                )
+                self.assertEqual(result.status_code, 429)
+                self.assertEqual(result.json()["code"], 3037)
+                if retry_after is None:
+                    self.assertNotIn("Retry-After", result)
+                else:
+                    self.assertEqual(result["Retry-After"], retry_after)
 
     @patch("apps.core.trace_query.langfuse.provider.http_requests.get")
     def test_trace_list_hides_langfuse_link_by_default_for_space_project(
@@ -712,7 +855,7 @@ class SpaceTraceApiTests(TestCase):
                     response = client.post(endpoint, {"content_types": "mcp"}, format="json")
                 self.assertEqual(response.status_code, 429, response.json())
                 self.assertEqual(response.json()["code"], 3037)
-                self.assertEqual(response["Retry-After"], "1")
+                self.assertNotIn("Retry-After", response)
                 self.assertEqual(mock_get.call_count, 1)
 
     @patch("apps.core.trace_query.langfuse.provider.httpx.AsyncClient")

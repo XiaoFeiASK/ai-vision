@@ -171,6 +171,53 @@ class PublicObservationApiTests(SpaceKeyTestCase):
         )
 
     @patch("apps.core.views.observation.http_requests.get")
+    def test_public_passthrough_preserves_retry_after_for_rate_limited_upstream(
+        self, mock_get
+    ):
+        client = APIClient()
+        client.credentials(
+            HTTP_AUTHORIZATION="Basic cGstcmVhZC10ZXN0OnNrLXJlYWQtdGVzdA=="
+        )
+        paths = (
+            "projects",
+            "traces",
+            "traces/external-trace",
+            "sessions",
+            "sessions/external-session",
+            "observations",
+            "observations/external-observation",
+        )
+        retry_after_values = (
+            "7",
+            "Tue, 15 Dec 2026 00:01:05 GMT",
+            None,
+        )
+        for path, retry_after in (
+            (path, value)
+            for path in paths
+            for value in retry_after_values
+        ):
+            with self.subTest(path=path, retry_after=retry_after):
+                upstream = Mock()
+                upstream.status_code = 429
+                upstream.headers = (
+                    {"Retry-After": retry_after}
+                    if retry_after is not None
+                    else {}
+                )
+                upstream.json.return_value = {"error": "upstream-busy"}
+                mock_get.return_value = upstream
+
+                response = client.get("/api/public/" + path)
+
+                self.assertEqual(response.status_code, 429, response.content)
+                self.assertEqual(response.json(), {"error": "upstream-busy"})
+                if retry_after is None:
+                    self.assertNotIn("Retry-After", response)
+                else:
+                    self.assertEqual(response["Retry-After"], retry_after)
+
+    @patch("apps.core.views.observation.http_requests.get")
     def test_public_trace_list_passes_trace_id_as_is(self, mock_get):
         mock_response = Mock()
         mock_response.json.return_value = {"data": [], "meta": {"page": 1}}

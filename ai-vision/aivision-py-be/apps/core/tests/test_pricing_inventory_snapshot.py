@@ -325,8 +325,20 @@ class PricingInventorySnapshotTests(TestCase):
                     self.assertIn('narrow the time range', result.data['message'].lower())
                     self.assertNotIn('page', result.data['message'].lower())
                 else:
-                    self.assertEqual(result['Retry-After'], '1')
+                    self.assertIsNone(result.get('Retry-After'))
                     self.assertIn('retry', result.data['message'].lower())
+        self.legacy.assert_not_called()
+
+    def test_busy_inventory_passes_through_upstream_retry_after(self):
+        for retry_after in ('9', 'Tue, 15 Dec 2026 00:01:05 GMT'):
+            with self.subTest(retry_after=retry_after):
+                self.get.side_effect = lambda *args, **kwargs: response(
+                    b'private', headers={'Retry-After': retry_after}, status=429
+                )
+                result = self.client.get(self.base + '/inventory', self.params)
+                self.assertEqual(result.status_code, 429, result.data)
+                self.assertEqual(result.data['code'], 3037)
+                self.assertEqual(result['Retry-After'], retry_after)
         self.legacy.assert_not_called()
 
     def test_legacy_agent_capacity_recovers_only_from_a_complete_single_page(self):

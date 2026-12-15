@@ -61,6 +61,33 @@ class TraceResponseMemoryTests(SimpleTestCase):
             _SigNozClient._decode(raw)
         self.assertTrue(raw.raw.closed)
 
+    def test_busy_response_preserves_upstream_retry_after_only_when_present(self):
+        for retry_after in ('7', 'Tue, 15 Dec 2026 00:01:05 GMT'):
+            with self.subTest(retry_after=retry_after):
+                raw = response(b'', {'Retry-After': retry_after}, status=429)
+                with self.assertRaises(TraceQueryServiceError) as raised:
+                    _SigNozClient._decode(raw)
+                self.assertEqual(raised.exception.code, 3037)
+                self.assertEqual(raised.exception.retry_after, retry_after)
+                self.assertTrue(raised.exception.retry_after_from_upstream)
+                self.assertEqual(raised.exception.public_retry_after(), retry_after)
+                self.assertTrue(raw.raw.closed)
+
+        raw = response(b'', status=429)
+        with self.assertRaises(TraceQueryServiceError) as raised:
+            _SigNozClient._decode(raw)
+        self.assertEqual(raised.exception.code, 3037)
+        self.assertIsNone(raised.exception.retry_after)
+        self.assertIsNone(raised.exception.public_retry_after())
+        self.assertTrue(raw.raw.closed)
+
+        capacity = response(b'', {'Retry-After': '7'}, status=413)
+        with self.assertRaises(TraceQueryServiceError) as raised:
+            _SigNozClient._decode(capacity)
+        self.assertEqual(raised.exception.code, 3036)
+        self.assertIsNone(raised.exception.public_retry_after())
+        self.assertTrue(capacity.raw.closed)
+
 @override_settings(AIVISION_TRACE_QUERY_CONCURRENCY=1, AIVISION_TRACE_REQUEST_MAX_BYTES=100)
 class TraceAdmissionTests(SimpleTestCase):
     def test_slot_covers_rendering_until_response_close(self):

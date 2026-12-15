@@ -206,6 +206,24 @@ class QueryCapacityResponseTests(SimpleTestCase):
                 with self.subTest(handler=handler, code=code):
                     response = handler(TraceQueryServiceError('bounded query', code))
                     self.assertEqual(response.status_code, status)
-                    self.assertEqual(response.get('Retry-After'), '1' if code == 3037 else None)
+                    self.assertIsNone(response.get('Retry-After'))
+            for retry_after in ('7', 'Tue, 15 Dec 2026 00:01:05 GMT'):
+                with self.subTest(handler=handler, retry_after=retry_after):
+                    response = handler(TraceQueryServiceError(
+                        'upstream busy', 3037, retry_after=retry_after,
+                        retry_after_from_upstream=True,
+                    ))
+                    self.assertEqual(response.status_code, 429)
+                    self.assertEqual(response.get('Retry-After'), retry_after)
+            missing = handler(TraceQueryServiceError(
+                'upstream busy', 3037, retry_after_from_upstream=True,
+            ))
+            self.assertEqual(missing.status_code, 429)
+            self.assertIsNone(missing.get('Retry-After'))
+            local = handler(TraceQueryServiceError(
+                'admission busy', 3037, retry_after='7',
+            ))
+            self.assertEqual(local.status_code, 429)
+            self.assertIsNone(local.get('Retry-After'))
         response = NativePublicAPIView().handle_exception(TraceQueryServiceError('other query failure', 3035))
         self.assertEqual(response.status_code, 503)

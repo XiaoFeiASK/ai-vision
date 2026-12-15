@@ -15,12 +15,27 @@ class TraceQueryServiceError(Exception):
     """
 
     def __init__(self, message: str, code: int, *, reason: str | None = None,
-                 details: dict[str, Any] | None = None) -> None:
+                 details: dict[str, Any] | None = None,
+                 retry_after: str | None = None,
+                 retry_after_from_upstream: bool = False) -> None:
         super().__init__(message)
         self.message = message
         self.code = code
         self.reason = reason
         self.details = details or {}
+        self.retry_after = retry_after
+        self.retry_after_from_upstream = retry_after_from_upstream
+
+    def public_retry_after(self) -> str | None:
+        if self.code != 3037 or not self.retry_after_from_upstream:
+            return None
+        raw = self.retry_after
+        if not isinstance(raw, str):
+            return None
+        value = raw.strip()
+        if not value or "\r" in value or "\n" in value:
+            return None
+        return value
 
 
 class TraceProviderNotConfiguredError(TraceQueryServiceError):

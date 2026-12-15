@@ -25,8 +25,15 @@ from .langfuse import (
     build_trace_link_query_params,
     resolve_trace_link_request,
 )
+from .trace_handlers import handle_query_error
 
 logger = logging.getLogger(__name__)
+
+
+def _query_error_response(exc, method_label):
+    if exc.code in (3036, 3037):
+        return handle_query_error(exc, method_label)
+    return error_response(exc.message, exc.code)
 
 
 def _share_signature_invalid_response():
@@ -85,7 +92,7 @@ class SessionListView(APIView):
         except SpaceObservationCredentialDecryptionError:
             return read_credential_error_response()
         except TraceQueryServiceError as exc:
-            return error_response(exc.message, exc.code)
+            return _query_error_response(exc, "query trace sessions")
         except http_requests.RequestException as e:
             logger.error("Trace provider session list error (%s)", type(e).__name__)
             return error_response("Failed to query trace sessions", 3014)
@@ -116,7 +123,7 @@ class SessionDetailView(APIView):
         except SpaceObservationCredentialDecryptionError:
             return read_credential_error_response()
         except TraceQueryServiceError as exc:
-            return error_response(exc.message, exc.code)
+            return _query_error_response(exc, "get trace session detail")
         except http_requests.RequestException as e:
             logger.error("Trace provider session detail error (%s)", type(e).__name__)
             return error_response("Failed to get trace session detail", 3015)
@@ -146,7 +153,7 @@ class TraceListView(APIView):
         except SpaceObservationCredentialDecryptionError:
             return read_credential_error_response()
         except TraceQueryServiceError as exc:
-            return error_response(exc.message, exc.code)
+            return _query_error_response(exc, "query traces")
         except http_requests.RequestException as e:
             logger.error("Trace provider API error (%s)", type(e).__name__)
             return error_response("Failed to query trace provider", 3012)
@@ -204,7 +211,7 @@ class TraceIOBatchView(APIView):
         except SpaceObservationCredentialDecryptionError:
             return read_credential_error_response()
         except TraceQueryServiceError as exc:
-            return error_response(exc.message, exc.code)
+            return _query_error_response(exc, "get trace IO")
         except http_requests.RequestException as e:
             logger.error("Trace provider IO batch error (%s)", type(e).__name__)
             return error_response("Failed to get trace input/output", 3012)
@@ -262,7 +269,7 @@ class TraceUsageBatchView(APIView):
         except SpaceObservationCredentialDecryptionError:
             return read_credential_error_response()
         except TraceQueryServiceError as exc:
-            return error_response(exc.message, exc.code)
+            return _query_error_response(exc, "get trace usage")
         except http_requests.RequestException as e:
             logger.error("Trace provider usage batch error (%s)", type(e).__name__)
             return error_response("Failed to get trace token usage", 3012)
@@ -297,7 +304,7 @@ class TraceDetailView(APIView):
                 return Response(
                     {"code": exc.code, "message": exc.message, "data": None}
                 )
-            return error_response(exc.message, exc.code)
+            return _query_error_response(exc, "get trace detail")
         except http_requests.RequestException as e:
             logger.error("Trace provider detail error (%s)", type(e).__name__)
             return error_response("Failed to get trace detail", 3013)
@@ -330,7 +337,7 @@ class TraceLinkDetailView(APIView):
                 query_params=build_trace_link_query_params(claims),
             )
         except TraceQueryServiceError as exc:
-            return error_response(exc.message, exc.code)
+            return _query_error_response(exc, "get trace detail")
         except http_requests.RequestException as exc:
             logger.error("Trace link detail upstream error (%s)", type(exc).__name__)
             return error_response("Failed to get trace detail", 3013)
@@ -384,7 +391,7 @@ class TraceLinkObservationDetailView(APIView):
                 query_params=query_params,
             )
         except TraceQueryServiceError as exc:
-            return error_response(exc.message, exc.code)
+            return _query_error_response(exc, "get trace detail")
         except http_requests.RequestException as exc:
             logger.error("Trace link observation upstream trace check error (%s)", type(exc).__name__)
             return error_response("Failed to get trace detail", 3013)
@@ -407,7 +414,7 @@ class TraceLinkObservationDetailView(APIView):
             )
             return success_response(data)
         except TraceQueryServiceError as exc:
-            return error_response(exc.message, exc.code)
+            return _query_error_response(exc, "get observation detail")
         except http_requests.RequestException as exc:
             logger.error("Trace link observation detail upstream error (%s)", type(exc).__name__)
             return error_response("Failed to get observation detail", 3014)
@@ -449,7 +456,7 @@ class ObservationLinkDetailView(APIView):
                 query_params=query_params,
             )
         except TraceQueryServiceError as exc:
-            return error_response(exc.message, exc.code)
+            return _query_error_response(exc, "get trace detail")
         except http_requests.RequestException as exc:
             logger.error("Observation link trace detail upstream error (%s)", type(exc).__name__)
             return error_response("Failed to get trace detail", 3013)
@@ -474,7 +481,7 @@ class ObservationLinkDetailView(APIView):
                 )
             )
         except TraceQueryServiceError as exc:
-            return error_response(exc.message, exc.code)
+            return _query_error_response(exc, "get observation detail")
         except http_requests.RequestException as exc:
             logger.error("Observation link detail upstream error (%s)", type(exc).__name__)
             return error_response("Failed to get observation detail", 3014)
@@ -518,7 +525,7 @@ class ObservationDetailView(APIView):
         except SpaceObservationCredentialDecryptionError:
             return read_credential_error_response()
         except TraceQueryServiceError as exc:
-            return error_response(exc.message, exc.code)
+            return _query_error_response(exc, "get observation detail")
         except http_requests.RequestException as e:
             logger.error("Trace provider observation detail error (%s)", type(e).__name__)
             return error_response("Failed to get observation detail", 3014)

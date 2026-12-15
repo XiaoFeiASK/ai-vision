@@ -107,7 +107,9 @@ class ModelPricingInventoryView(APIView):
                 )
             if exc.code == 3037:
                 response = error_response('Pricing inventory is busy. Retry shortly.', code=exc.code, status=429)
-                response['Retry-After'] = '1'
+                retry_after = exc.public_retry_after()
+                if retry_after is not None:
+                    response['Retry-After'] = retry_after
                 return response
             return error_response(exc.message, code=exc.code, status=422)
         except RequestException as exc:

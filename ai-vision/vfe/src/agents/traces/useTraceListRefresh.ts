@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef } from "react"
+import { useEffect, useLayoutEffect, useRef, useState } from "react"
 import {
   useQuery,
   useQueryClient,
@@ -6,6 +6,11 @@ import {
   type QueryKey,
   type QueryFunctionContext,
 } from "@tanstack/react-query"
+import { isTraceBusyError } from "./tracePreparation"
+import {
+  parseTraceErrorRetryAfter,
+  type TraceRetryAfter,
+} from "./traceRetryAfter"
 
 export type TraceListWindow = readonly [
   from: string,
@@ -22,8 +27,11 @@ export type TraceListRefresh = {
 
 // List keys end with the request window and refresh generation. The other
 // fields identify the selected list independently of polling.
-function traceListSelection(queryKey: QueryKey) {
-  return JSON.stringify(queryKey.slice(0, -1))
+export function traceListSelection(queryKey: QueryKey, identity?: string) {
+  const selection = queryKey.slice(0, -1)
+  return JSON.stringify(
+    identity === undefined ? selection : [selection, identity]
+  )
 }
 
 export function keepTraceListPage<T>(
@@ -36,6 +44,100 @@ export function keepTraceListPage<T>(
     traceListSelection(queryKey) === traceListSelection(previousQueryKey)
   ) {
     return previousData
+  }
+}
+
+export type TraceListSnapshot<T> = {
+  data: T
+  selection: string
+  updatedAt: number
+}
+
+export type TraceListRetention<T> = {
+  selection: string
+  staleData?: T
+  staleUpdatedAt?: number
+  retryAfter: TraceRetryAfter | null
+  cooldownUntil: number | null
+  isStale: boolean
+  busyError: Error | null
+}
+
+// Keep the last confirmed response with the full selection identity that
+// produced it. A busy refresh may display it again, but a new selection can
+// never inherit rows from the previous one.
+export function useTraceListRetention<T>({
+  queryKey,
+  identity,
+  data,
+  dataUpdatedAt = 0,
+  error,
+  failureReason,
+  isError,
+}: {
+  queryKey: QueryKey
+  identity?: string
+  data: T | undefined
+  dataUpdatedAt?: number
+  error?: Error | null
+  failureReason?: Error | null
+  isError: boolean
+}): TraceListRetention<T> {
+  const selection = traceListSelection(queryKey, identity)
+  const [snapshot, setSnapshot] = useState<TraceListSnapshot<T> | null>(null)
+  const [cooldown, setCooldown] = useState<{
+    error: Error
+    selection: string
+    retryAfter: TraceRetryAfter | null
+    cooldownUntil: number | null
+  } | null>(null)
+  const busyCandidate = isError ? (error ?? failureReason) : failureReason
+  const busyError =
+    busyCandidate && isTraceBusyError(busyCandidate) ? busyCandidate : null
+
+  if (
+    data !== undefined &&
+    dataUpdatedAt > 0 &&
+    !isError &&
+    !busyError &&
+    (snapshot === null ||
+      (snapshot.selection === selection &&
+        (snapshot.data !== data || snapshot.updatedAt !== dataUpdatedAt)) ||
+      (snapshot.selection !== selection &&
+        snapshot.updatedAt !== dataUpdatedAt))
+  ) {
+    setSnapshot({ data, selection, updatedAt: dataUpdatedAt })
+  }
+
+  if (
+    busyError &&
+    (cooldown?.selection !== selection || cooldown.error !== busyError)
+  ) {
+    const retryAfter = parseTraceErrorRetryAfter(busyError)
+    setCooldown({
+      error: busyError,
+      selection,
+      retryAfter,
+      cooldownUntil: retryAfter?.retryAt ?? null,
+    })
+  }
+
+  const occupied = snapshot?.selection === selection ? snapshot : undefined
+  const retained = busyError && occupied ? occupied : undefined
+  const activeCooldown =
+    busyError &&
+    cooldown?.selection === selection &&
+    cooldown.error === busyError
+      ? cooldown
+      : null
+  return {
+    selection,
+    staleData: retained?.data,
+    staleUpdatedAt: retained?.updatedAt,
+    retryAfter: activeCooldown?.retryAfter ?? null,
+    cooldownUntil: activeCooldown?.cooldownUntil ?? null,
+    isStale: !!retained,
+    busyError,
   }
 }
 
@@ -104,6 +206,10 @@ export function useTraceListRefresh({
   queryKey,
   fetchStatus,
   localSort,
+  selectionKey,
+  error,
+  failureReason,
+  cooldownUntil,
   enabled,
   suspendTimer = false,
 }: {
@@ -111,11 +217,16 @@ export function useTraceListRefresh({
   queryKey: QueryKey
   fetchStatus: FetchStatus
   localSort?: string
+  selectionKey?: string
+  error?: Error | null
+  failureReason?: Error | null
+  cooldownUntil?: number | null
   enabled: boolean
   suspendTimer?: boolean
 }) {
   const queryClient = useQueryClient()
-  const selection = JSON.stringify([traceListSelection(queryKey), localSort])
+  const selection =
+    selectionKey ?? JSON.stringify([traceListSelection(queryKey), localSort])
   const last = useRef({
     requestedTick: refresh?.requestedTick,
     manualTick: refresh?.manualTick,
@@ -141,8 +252,21 @@ export function useTraceListRefresh({
     if (!enabled || !sameSelection) return
     // Stop also supersedes any refresh queued before the stop. A new
     // explicit refresh can still admit a new window.
-    if (suspendTimer && !manual) return
     const pendingManual = manual || previous.pendingManual
+    const busyFailure =
+      isTraceBusyError(error) ||
+      isTraceBusyError(failureReason) ||
+      (cooldownUntil !== null &&
+        cooldownUntil !== undefined &&
+        Date.now() < cooldownUntil)
+    if (busyFailure) {
+      // Retry the failed window itself. Admitting a new rolling window would
+      // change the query under the user's Retry action.
+      if (pendingManual)
+        void queryClient.refetchQueries({ queryKey, exact: true })
+      return
+    }
+    if (suspendTimer && !manual) return
     if (!timer && !pendingManual) return
     // The cache may have started a fetch since the observer rendered.
     const busy =
@@ -161,6 +285,9 @@ export function useTraceListRefresh({
     queryClient,
     queryKey,
     refresh,
+    cooldownUntil,
+    error,
+    failureReason,
     selection,
     suspendTimer,
   ])

@@ -27,6 +27,7 @@ from apps.core.trace_query.content import (
     trace_content_types,
 )
 from apps.core.trace_query.memory_budget import admit_query, consume_bytes
+from apps.core.trace_query.rate_limit import raise_for_upstream_status
 from apps.core.trace_query.routing import resolve_langfuse_runtime_config
 from apps.core.trace_query.types import (
     BaseTraceQuery,
@@ -106,7 +107,7 @@ class LangfuseTraceProvider:
                     headers=headers,
                     timeout=30,
                 )
-                resp.raise_for_status()
+                raise_for_upstream_status(resp)
                 last_data = resp.json()
 
             traces = last_data.get("data", [])
@@ -229,7 +230,7 @@ class LangfuseTraceProvider:
                     lf_config, link_scope=link_scope
                 ),
             }
-        resp.raise_for_status()
+        raise_for_upstream_status(resp)
         trace = resp.json()
 
         if query.space.type != 2:
@@ -291,7 +292,7 @@ class LangfuseTraceProvider:
                             raise TraceQueryServiceError(
                                 "Langfuse content read exceeds the upstream size limit", 3036,
                             )
-                        response.raise_for_status()
+                        raise_for_upstream_status(response)
                         payload = bytearray()
                         async for chunk in response.aiter_bytes(chunk_size=64 * 1024):
                             consume_bytes(len(chunk))
@@ -518,7 +519,7 @@ class LangfuseTraceProvider:
                         headers=get_langfuse_auth_header(lf_config),
                         timeout=30,
                     )
-                    resp.raise_for_status()
+                    raise_for_upstream_status(resp)
                     data = resp.json()
                 except Exception as exc:
                     _langfuse_logger.error(
@@ -580,7 +581,7 @@ class LangfuseTraceProvider:
                     headers=get_langfuse_auth_header(lf_config),
                     timeout=30,
                 )
-                resp.raise_for_status()
+                raise_for_upstream_status(resp)
                 last_data = resp.json()
             traces = last_data.get("data", [])
             if not traces:
@@ -858,7 +859,7 @@ class LangfuseTraceProvider:
                 )
                 if resp.status_code == 404:
                     raise TraceQueryServiceError("Trace not found", 3019)
-                resp.raise_for_status()
+                raise_for_upstream_status(resp)
                 return resp.json()
             except TraceQueryServiceError:
                 raise
@@ -1051,7 +1052,7 @@ class LangfuseTraceProvider:
                     headers=get_langfuse_debug_headers(lf_config),
                     timeout=30,
                 )
-                resp.raise_for_status()
+                raise_for_upstream_status(resp)
                 return resp.json()
             except Exception as exc:
                 _langfuse_logger.error(

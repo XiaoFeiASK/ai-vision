@@ -121,6 +121,10 @@ export function nativeUiHarness(boundaries: Record<string, unknown> = {}) {
       "components/traces/shared/TraceDisplaySwitch.tsx",
     "@/agents/traces/useTraceListRefresh":
       "agents/traces/useTraceListRefresh.ts",
+    "./traceRetryAfter": "agents/traces/traceRetryAfter.ts",
+    "./tracePreparation": "agents/traces/tracePreparation.ts",
+    "@/agents/traces/TraceListRetryNotice":
+      "agents/traces/TraceListRetryNotice.tsx",
     "./DshSpanDetails": "components/traces-otel/DshSpanDetails.tsx",
     "@/agents/lib/agent-display": "agents/lib/agent-display.ts",
     "./TraceOverviewExcerpt": "components/traces-otel/TraceOverviewExcerpt.tsx",
@@ -429,7 +433,7 @@ export function nativeUiHarness(boundaries: Record<string, unknown> = {}) {
       compilerOptions: {
         module: ts.ModuleKind.CommonJS,
         target: ts.ScriptTarget.ES2022,
-        jsx: ts.JsxEmit.ReactJSX,
+        jsx: path.endsWith(".tsx") ? ts.JsxEmit.ReactJSX : ts.JsxEmit.None,
       },
     })
     const exports = {}

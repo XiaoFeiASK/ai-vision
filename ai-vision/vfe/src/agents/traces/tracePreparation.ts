@@ -1,14 +1,31 @@
 import type { QueryClient, QueryKey } from "@tanstack/react-query"
 import { ApiBusinessError } from "@/lib/api"
+import { parseTraceErrorRetryAfter } from "./traceRetryAfter"
+
+const MAX_TIMER_DELAY = 2_147_483_647
+
+type TraceCapacityError = Error & {
+  code?: number | string
+  statusCode?: number
+  data?: unknown
+}
 
 export function isTraceCapacityError(
   error: unknown
-): error is ApiBusinessError {
-  return error instanceof ApiBusinessError && Number(error.code) === 3036
+): error is TraceCapacityError {
+  if (!(error instanceof Error)) return false
+  const code = "code" in error ? Number(error.code) : Number.NaN
+  const statusCode =
+    "statusCode" in error ? Number(error.statusCode) : Number.NaN
+  return code === 3036 || statusCode === 413
 }
 
 export function isTraceBusyError(error: unknown): boolean {
-  return error instanceof ApiBusinessError && Number(error.code) === 3037
+  if (error instanceof ApiBusinessError)
+    return Number(error.code) === 3037 || error.statusCode === 429
+  return (
+    error instanceof Error && "statusCode" in error && error.statusCode === 429
+  )
 }
 
 export function isTracePreparationError(
@@ -45,8 +62,7 @@ export function isTracePreparationRangeError(error: unknown): boolean {
 // gives 122s of scheduled waits without increasing the 15-poll request cap.
 const MAX_PREPARATION_DELAY = 10_000
 function preparationDelay(attempt: number, error: ApiBusinessError) {
-  const seconds = error.retryAfter?.trim() ?? ""
-  const minimum = /^\d+$/.test(seconds) ? Number(seconds) * 1_000 : 0
+  const minimum = parseTraceErrorRetryAfter(error)?.delayMs ?? 0
   return Math.max(
     minimum,
     2_000,
@@ -86,6 +102,8 @@ export function traceListRetryPolicy(
         )
       }
       if (isTraceBusyError(error)) {
+        const retryAfter = parseTraceErrorRetryAfter(error)
+        if (retryAfter && retryAfter.delayMs > MAX_TIMER_DELAY) return false
         if (busyRetries) return false
         busyRetries++
         return true
@@ -97,6 +115,10 @@ export function traceListRetryPolicy(
     retryDelay(failureCount: number, error: Error) {
       if (isTracePreparationError(error))
         return preparationDelay(pollAttempt(failureCount), error)
+      if (isTraceBusyError(error)) {
+        const retryAfter = parseTraceErrorRetryAfter(error)
+        if (retryAfter) return Math.min(retryAfter.delayMs, MAX_TIMER_DELAY)
+      }
       // A retryable non-poll error always gets its first retry delay, even
       // when it follows several preparation polls.
       const configured =

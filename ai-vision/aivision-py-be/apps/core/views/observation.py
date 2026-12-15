@@ -19,6 +19,7 @@ from apps.core.metrics import external_api_calls
 from apps.core.services.credential_service import decrypt_secret
 from apps.core.throttling import UnifiedExternalRateThrottle
 from apps.core.trace_query.defaults import get_default_trace_query_service
+from apps.core.trace_query.rate_limit import retry_after_header
 from apps.core.trace_query.routing import resolve_trace_source_system
 from apps.core.trace_query.types import TraceQueryServiceError
 
@@ -157,6 +158,15 @@ def _build_passthrough_params(query_params):
     return params
 
 
+def _passthrough_response(resp):
+    retry_after = retry_after_header(getattr(resp, "headers", None))
+    return Response(
+        resp.json(),
+        status=resp.status_code,
+        headers={"Retry-After": retry_after} if retry_after is not None else None,
+    )
+
+
 def _convert_public_trace_latency_to_milliseconds(data):
     """Convert native public trace latency fields from seconds to milliseconds."""
     if not isinstance(data, dict):
@@ -202,7 +212,7 @@ class PublicProjectsView(PublicAPIView):
                 headers=_get_upstream_auth_header(project),
                 timeout=30,
             )
-            return Response(resp.json(), status=resp.status_code)
+            return _passthrough_response(resp)
         except http_requests.RequestException:
             logger.warning("Upstream project lookup failed", exc_info=True)
             return Response({"error": "Upstream service unavailable"}, status=502)
@@ -224,7 +234,7 @@ class PublicTraceListView(PublicAPIView):
                 headers=_get_upstream_auth_header(project),
                 timeout=30,
             )
-            return Response(resp.json(), status=resp.status_code)
+            return _passthrough_response(resp)
         except http_requests.RequestException as e:
             logger.error(f"Upstream trace list error: {e}")
             return Response({"error": "Upstream service unavailable"}, status=502)
@@ -255,7 +265,7 @@ class PublicTraceDetailView(PublicAPIView):
                 headers=_get_upstream_auth_header(project),
                 timeout=30,
             )
-            return Response(resp.json(), status=resp.status_code)
+            return _passthrough_response(resp)
         except http_requests.RequestException as e:
             logger.error(f"Upstream trace detail error: {e}")
             return Response({"error": "Upstream service unavailable"}, status=502)
@@ -277,7 +287,7 @@ class PublicSessionListView(PublicAPIView):
                 headers=_get_upstream_auth_header(project),
                 timeout=30,
             )
-            return Response(resp.json(), status=resp.status_code)
+            return _passthrough_response(resp)
         except http_requests.RequestException as e:
             logger.error(f"Upstream session list error: {e}")
             return Response({"error": "Upstream service unavailable"}, status=502)
@@ -298,7 +308,7 @@ class PublicSessionDetailView(PublicAPIView):
                 headers=_get_upstream_auth_header(project),
                 timeout=30,
             )
-            return Response(resp.json(), status=resp.status_code)
+            return _passthrough_response(resp)
         except http_requests.RequestException as e:
             logger.error(f"Upstream session detail error: {e}")
             return Response({"error": "Upstream service unavailable"}, status=502)
@@ -319,7 +329,7 @@ class PublicObservationListView(PublicAPIView):
                 headers=_get_upstream_auth_header(project),
                 timeout=30,
             )
-            return Response(resp.json(), status=resp.status_code)
+            return _passthrough_response(resp)
         except http_requests.RequestException as e:
             logger.error(f"Upstream observation list error: {e}")
             return Response({"error": "Upstream service unavailable"}, status=502)
@@ -340,7 +350,7 @@ class PublicObservationDetailView(PublicAPIView):
                 headers=_get_upstream_auth_header(project),
                 timeout=30,
             )
-            return Response(resp.json(), status=resp.status_code)
+            return _passthrough_response(resp)
         except http_requests.RequestException as e:
             logger.error(f"Upstream observation detail error: {e}")
             return Response({"error": "Upstream service unavailable"}, status=502)
