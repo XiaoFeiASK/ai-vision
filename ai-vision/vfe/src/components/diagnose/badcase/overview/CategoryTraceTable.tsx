@@ -13,6 +13,10 @@ import { ExternalLink, Loader2 } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { useUser } from "@/contexts/UserContext"
 import { useSpace } from "@/contexts/SpaceContext"
+import {
+  buildTraceDetailHref,
+  parseTraceTimeBoundMs,
+} from "@/agents/traces/sofaTraceTime"
 
 import { listRecords } from "../../recordApi"
 import type {
@@ -105,6 +109,30 @@ export function CategoryTraceTable({
   const total = query.data?.total ?? 0
   const currentPage = Math.floor(offset / PAGE_SIZE) + 1
   const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE))
+  const traceTimeRange = (() => {
+    const fromMs = parseTraceTimeBoundMs(timeRange?.start_time)
+    const toMs = parseTraceTimeBoundMs(timeRange?.end_time)
+    if (fromMs === null || toMs === null || fromMs >= toMs) return null
+    return {
+      from: new Date(fromMs).toISOString(),
+      to: new Date(toMs).toISOString(),
+    }
+  })()
+  const openTrace = (record: DiagnosisRecordListItemDTO) => {
+    if (onOpenTrace) {
+      onOpenTrace(record.target_id, record.job_uuid, record.uuid, {
+        summary: record.summary,
+      })
+      return
+    }
+    navigate(
+      buildTraceDetailHref(
+        new URLSearchParams(),
+        record.target_id,
+        traceTimeRange
+      )
+    )
+  }
 
   if (query.isFetching || query.isLoading) {
     return (
@@ -146,18 +174,7 @@ export function CategoryTraceTable({
               <tr
                 key={record.uuid}
                 className="group h-[40px] cursor-pointer border-b border-[var(--color-border)] transition-colors last:border-b-0 hover:bg-accent/40"
-                onClick={() =>
-                  onOpenTrace
-                    ? onOpenTrace(
-                        record.target_id,
-                        record.job_uuid,
-                        record.uuid,
-                        {
-                          summary: record.summary,
-                        }
-                      )
-                    : navigate(`/trace?traceId=${record.target_id}`)
-                }
+                onClick={() => openTrace(record)}
               >
                 <td
                   className="max-w-0 px-3 py-1 align-middle"
