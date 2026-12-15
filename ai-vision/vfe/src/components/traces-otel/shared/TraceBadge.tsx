@@ -52,6 +52,25 @@ export function ModelBadge({
   )
 }
 
+export function ToolBadge({
+  tool,
+  title,
+  className,
+  children = tool,
+  ...props
+}: TraceBadgeProps & { tool: string }) {
+  const { t } = useTranslation()
+  return (
+    <TraceBadge
+      title={title ?? `${t("traceLabels.tool")}: ${tool}`}
+      className={cn("font-mono", className)}
+      {...props}
+    >
+      {children}
+    </TraceBadge>
+  )
+}
+
 export function ErrorBadge() {
   const { t } = useTranslation()
   return (

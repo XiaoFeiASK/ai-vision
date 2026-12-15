@@ -149,6 +149,7 @@ import {
   flattenNativeSpanTree,
   getNativeSpanDisplaySearchText,
 } from "./spanSearch"
+import { getToolSpanTitleFallback } from "./toolSpanPresentation"
 import { cn } from "@/lib/utils"
 import { ShareDialog } from "@/components/traces/ShareDialog"
 import { DecisionSummary } from "@/components/labs/decision/DecisionSummary"
@@ -279,6 +280,10 @@ function extractRootSpan(spans: OTelSpan[]): OTelSpan | null {
   return earliest
 }
 
+function spanNameWithToolFallback(span: OTelSpan): string {
+  return getToolSpanTitleFallback(span)?.displayName ?? span.name
+}
+
 // A source revision also detects updates confined to span bodies.
 // Storage may return equal-timestamp rows in a different order between the reads.
 function previewSnapshot(trace: NativeTraceDetailResponse): string | null {
@@ -363,7 +368,9 @@ function canonicalInputSource({
 }): UserInputSource {
   return {
     id: span?.span_id ?? sourceSpanId,
-    name: span?.name || span?.span_id || sourceSpanId || fallbackName,
+    name: span
+      ? spanNameWithToolFallback(span) || span.span_id
+      : sourceSpanId || fallbackName,
     isRoot: Boolean(span && span.span_id === rootSpan?.span_id),
     messages: [
       {
@@ -930,9 +937,12 @@ export function NativeTraceDetail({
     if (!span) return null
     const size = getSpanSubtreeIds(tree, selectedSpanId).size
     return size > 1 && size < spans.length
-      ? { spanId: selectedSpanId, label: span.name }
+      ? { spanId: selectedSpanId, label: spanNameWithToolFallback(span) }
       : null
   }, [tree, selectedSpanId, spanById, spans.length])
+  const activeBranchScopeSpan = branchSpanId
+    ? spanById.get(branchSpanId)
+    : undefined
   const handleBranchScopeChange = useCallback((spanId: string | null) => {
     setBranchSpanId(spanId)
     setSearchMatchIndex(0)
@@ -1181,7 +1191,7 @@ export function NativeTraceDetail({
         : undefined
     const spanSources = spans.map((span) => ({
       id: span.span_id,
-      name: span.name || span.span_id,
+      name: spanNameWithToolFallback(span) || span.span_id,
       attributes: span.attributes,
       startTime: span.start_time_unix_nano,
       parentId: span.parent_span_id,
@@ -1228,6 +1238,9 @@ export function NativeTraceDetail({
     () => spans.find((span) => span.span_id === selectedSpanId) ?? null,
     [spans, selectedSpanId]
   )
+  const selectedSpanDisplayName = selectedSpan
+    ? spanNameWithToolFallback(selectedSpan)
+    : ""
 
   /* eslint-disable react-hooks/set-state-in-effect -- selection belongs to the current trace and route focus */
   useEffect(() => {
@@ -1774,9 +1787,9 @@ export function NativeTraceDetail({
                 </button>
                 <span
                   className="min-w-0 truncate text-xs text-muted-foreground"
-                  title={selectedSpan?.name}
+                  title={selectedSpanDisplayName || undefined}
                 >
-                  {selectedSpan?.name || t("traceLabels.preview")}
+                  {selectedSpanDisplayName || t("traceLabels.preview")}
                 </span>
               </div>
               <div
@@ -1994,9 +2007,9 @@ export function NativeTraceDetail({
                 </button>
                 <span
                   className="min-w-0 truncate text-xs text-muted-foreground"
-                  title={selectedSpan?.name}
+                  title={selectedSpanDisplayName || undefined}
                 >
-                  {selectedSpan?.name || t("traceLabels.preview")}
+                  {selectedSpanDisplayName || t("traceLabels.preview")}
                 </span>
               </div>
               <TraceDetailLayout
@@ -2265,9 +2278,11 @@ export function NativeTraceDetail({
                           active: branchSpanId
                             ? {
                                 spanId: branchSpanId,
-                                label:
-                                  spanById.get(branchSpanId)?.name ??
-                                  branchSpanId,
+                                label: activeBranchScopeSpan
+                                  ? spanNameWithToolFallback(
+                                      activeBranchScopeSpan
+                                    )
+                                  : branchSpanId,
                               }
                             : null,
                           candidate: branchCandidate,
@@ -2670,7 +2685,7 @@ function TracePreview({
           exclude={outputData}
           sources={spans.map((span) => ({
             id: span.span_id,
-            name: span.name || span.span_id,
+            name: spanNameWithToolFallback(span) || span.span_id,
             output: spanIO(span.attributes ?? {}, "output", {
               preserveValue: true,
             })?.value,

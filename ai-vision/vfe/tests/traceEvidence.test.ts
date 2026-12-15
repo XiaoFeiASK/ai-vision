@@ -851,6 +851,36 @@ test("derived canonical input preserves source navigation when its span is not l
   assert.equal(typeof input.props.onViewSource, "function")
 })
 
+test("derived canonical input uses the tool-name fallback for known tool spans", () => {
+  const { preview } = traceUi(
+    {
+      ...canonical,
+      input: [{ role: "user", content: "Canonical question" }],
+      ioSources: {
+        input: {
+          spanId: "tool",
+          rule: "primary_agent_input_user_message",
+        },
+        output: null,
+      },
+    },
+    [
+      {
+        trace_id: "trace",
+        span_id: "tool",
+        name: "execute_tool",
+        attributes: {
+          "gen_ai.operation.name": "execute_tool",
+          "gen_ai.tool.name": "lookup_order",
+        },
+      },
+    ]
+  )
+  const sources = uiElements(preview, "TraceUserInput")[0].props
+    .sources as Array<{ name: string }>
+  assert.equal(sources[0].name, "execute_tool lookup_order")
+})
+
 test("process output source agrees with preview and never borrows an unrelated root", () => {
   const root = {
     trace_id: "trace",
