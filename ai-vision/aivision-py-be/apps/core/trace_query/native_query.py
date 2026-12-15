@@ -239,6 +239,21 @@ def _root_status(observation):
     return "unknown"
 
 
+def _root_completion_end(observation):
+    """Return a root-owned end only when its own interval is valid."""
+    start = timestamp_ns(observation.get("startTime"))
+    end = timestamp_ns(observation.get("endTime"))
+    if (
+        start is None
+        or end is None
+        or not 0 <= start < 2**64
+        or not 0 <= end < 2**64
+        or end < start
+    ):
+        return None
+    return end
+
+
 def _content_source(topic, span, direction):
     source = {"topic": topic, "spanId": span["id"], "spanStartNs": str(timestamp_ns(span["startTime"]))}
     if direction:
@@ -291,7 +306,7 @@ class NativeTraceWindow:
             resource = {"resource.attributes." + k: v for k, v in root["resourceAttributes"].items()}
             last_end = max((timestamp_ns(o["endTime"]) for o in trace["observations"] if o["endTime"]), default=None)
             root_status = _root_status(root)
-            root_end = timestamp_ns(root.get("endTime"))
+            root_end = _root_completion_end(root)
             row = {**attrs, **resource, "trace_id": trace["id"], "name": trace["name"], "session_id": trace["sessionId"],
                    "start_time_unix_nano": str(timestamp_ns(trace["timestamp"])),
                    "end_time_unix_nano": str(last_end) if last_end is not None else None,

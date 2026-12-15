@@ -118,6 +118,48 @@ class CanonicalSessionTests(SimpleTestCase):
         self.assertEqual(row["end_time_unix_nano"], child["end_time_unix_nano"])
         self.assertGreater(int(row["end_time_unix_nano"]), int(row["root_end_time_unix_nano"]))
 
+    def test_root_completion_uses_root_bounds_with_enclosing_child_times(self):
+        trace = detail("conversation")
+        root = trace["spans"][0]
+        root["status_code"] = 0
+        root_start = int(root["start_time_unix_nano"])
+        root["start_time_unix_nano"] = str(root_start + 900_000_000)
+        root["end_time_unix_nano"] = str(root_start + 700_000_000)
+        trace["spans"].append(span(
+            "trace-0", "conversation", "child", second=0, parent="span-0", kind="TOOL",
+        ))
+
+        reversed_row = NativeTraceWindow(
+            [trace], project_id="space-a", prices=[], include_previews=True,
+        ).rows[0]
+        self.assertIsNone(reversed_row["root_end_time_unix_nano"])
+        reversed_session = CanonicalSessionWindow(
+            [{**reversed_row, "_traceTags": []}],
+        ).list(self.params)["data"][0]
+        self.assertEqual(reversed_session["root_status_counts"], {
+            "unset": 1, "ok": 0, "error": 0, "unknown": 0,
+        })
+        self.assertEqual(reversed_session["root_ended_counts"], {
+            "ended": 0, "unfinished": 1,
+        })
+        self.assertEqual(reversed_session["session_status"], "unset")
+
+        root["end_time_unix_nano"] = str(root_start + 900_000_000)
+        completed_row = NativeTraceWindow(
+            [trace], project_id="space-a", prices=[], include_previews=True,
+        ).rows[0]
+        self.assertEqual(completed_row["root_end_time_unix_nano"], str(root_start + 900_000_000))
+        completed_session = CanonicalSessionWindow(
+            [{**completed_row, "_traceTags": []}],
+        ).list(self.params)["data"][0]
+        self.assertEqual(completed_session["root_status_counts"], {
+            "unset": 1, "ok": 0, "error": 0, "unknown": 0,
+        })
+        self.assertEqual(completed_session["root_ended_counts"], {
+            "ended": 1, "unfinished": 0,
+        })
+        self.assertEqual(completed_session["session_status"], "unset")
+
     def test_legacy_or_partial_rows_omit_root_evidence_without_changing_raw_counts(self):
         trace = detail("conversation")
         trace["spans"][0]["status_code"] = 0
