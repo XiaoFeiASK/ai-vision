@@ -170,6 +170,7 @@ import {
 } from "@/agents/traces/tracePreparation"
 import {
   keepTraceListPage,
+  resolveTraceListDisplay,
   useTraceListDetailsQuery,
   useTraceListRefresh,
   useTraceListRetention,
@@ -204,6 +205,8 @@ function nativeListNotice(
   if (fetchStatus === "paused")
     return { kind: "waiting", label: "traceLabels.listOffline" }
   if (!error) return null
+  if (isTraceBusyError(error))
+    return { kind: "error", label: "traceLabels.listBusy" }
   if (fetchStatus === "fetching") {
     if (!isTracePreparationError(error)) return null
     return {
@@ -231,8 +234,6 @@ function nativeListNotice(
       label: "traceLabels.listPreparationRange",
       retryable: false,
     }
-  if (isTraceBusyError(error))
-    return { kind: "error", label: "traceLabels.listBusy" }
   return null
 }
 
@@ -866,13 +867,25 @@ export default function NativeTracePage({
     failureReason: sessionsFailureReason,
     isError: sessionsError,
   })
+  const traceDisplay = resolveTraceListDisplay({
+    retention: traceListRetention,
+    data,
+    isError: tracesError,
+  })
+  const sessionDisplay = resolveTraceListDisplay({
+    retention: sessionListRetention,
+    data: sessionsData,
+    isError: sessionsError,
+  })
   const sessionsLoading =
     !sessionListRetention.isStale &&
+    !sessionListRetention.busyError &&
     (sessionQueryLoading ||
       sessionFetchStatus === "fetching" ||
       sessionFetchStatus === "paused")
   const isLoading =
     !traceListRetention.isStale &&
+    !traceListRetention.busyError &&
     (traceQueryLoading ||
       traceFetchStatus === "fetching" ||
       traceFetchStatus === "paused")
@@ -1028,14 +1041,10 @@ export default function NativeTracePage({
     []
   )
 
-  const traceDisplayData = traceListRetention.isStale
-    ? traceListRetention.staleData
-    : data
-  const sessionDisplayData = sessionListRetention.isStale
-    ? sessionListRetention.staleData
-    : sessionsData
-  const traceDisplayError = tracesError && !traceListRetention.isStale
-  const sessionDisplayError = sessionsError && !sessionListRetention.isStale
+  const traceDisplayData = traceDisplay.data
+  const sessionDisplayData = sessionDisplay.data
+  const traceDisplayError = traceDisplay.error
+  const sessionDisplayError = sessionDisplay.error
   const traceDisplayReadAt = traceListRetention.isStale
     ? (traceListRetention.staleUpdatedAt ?? traceReadAt)
     : traceReadAt
@@ -1407,7 +1416,8 @@ export default function NativeTracePage({
   const activeMeta = view === "trace" ? meta : sessionMeta
   const activeListLoading = view === "trace" ? isLoading : sessionsLoading
   const activeRowCount = view === "trace" ? traces.length : sessions.length
-  const activeDisplayError = activeListError && !activeRetention.isStale
+  const activeDisplayError =
+    view === "trace" ? traceDisplayError : sessionDisplayError
   // Same-selection placeholder data retains pagination metadata only.
   const hasPaginationMeta =
     !!activeMeta &&

@@ -160,8 +160,12 @@ def _build_passthrough_params(query_params):
 
 def _passthrough_response(resp):
     retry_after = retry_after_header(getattr(resp, "headers", None))
+    try:
+        body = resp.json()
+    except ValueError:
+        body = {"error": "Upstream service returned an invalid response"}
     return Response(
-        resp.json(),
+        body,
         status=resp.status_code,
         headers={"Retry-After": retry_after} if retry_after is not None else None,
     )

@@ -17,6 +17,7 @@ function setup({
   error = false,
   empty = false,
   traceCount = 1,
+  traceName = "trace",
   agentUuid = undefined as string | undefined,
 } = {}) {
   let params = new URLSearchParams(url)
@@ -41,9 +42,19 @@ function setup({
       : Array.from({ length: traceCount }, (_, i) => ({
           trace_id: i ? `trace-${i}` : "trace",
           id: i ? `trace-${i}` : "trace",
-          name: "trace",
+          name: traceName,
         })),
     meta: { totalItems: empty ? 0 : 60, totalPages: empty ? 0 : 3 },
+  }
+  const listState = {
+    data: { data: queryResult },
+    dataUpdatedAt: 1_000,
+    error: null as Error | null,
+    failureReason: null as Error | null,
+    isError: error,
+    isLoading: false,
+    isFetching: false,
+    fetchStatus: "idle" as "idle" | "fetching" | "paused",
   }
   const notices: string[] = []
   const react = {
@@ -104,13 +115,17 @@ function setup({
           String(query.queryKey[0])
         )
         return {
-          data: isList ? { data: queryResult } : undefined,
+          data: isList ? listState.data : undefined,
+          dataUpdatedAt: isList ? listState.dataUpdatedAt : 0,
           isLoading: false,
-          isError: error && isList,
+          isError: isList && listState.isError,
+          error: isList ? listState.error : null,
+          failureReason: isList ? listState.failureReason : null,
+          fetchStatus: isList ? listState.fetchStatus : "idle",
           refetch: () => {
             refetches++
           },
-          isFetching: false,
+          isFetching: isList && listState.isFetching,
         }
       },
       useQueries: () => [],
@@ -270,10 +285,17 @@ function setup({
     refetches: () => refetches,
     urlWrites: () => urlWrites,
     subscriber: () => subscriber,
+    listState,
   }
 }
 const filters = (tree: unknown) => uiElements(tree, "TraceListFilters")[0]
 const search = (tree: unknown) => uiElements(tree, "TraceSearchBar")[0]
+const traceRowCount = (tree: unknown, external: boolean) =>
+  external
+    ? uiElements(tree, "tr").filter(
+        (node) => typeof node.props.onClick === "function"
+      ).length
+    : uiElements(tree, "TraceRow").length
 
 test("Business Native traces preserve UNSET status while applying valid numeric predicates", async () => {
   const h = setup({
@@ -446,6 +468,88 @@ test("Native time-window changes reset later pagination", () => {
   })
   assert.equal(uiElements(next, "TracePagination")[0].props.page, 1)
 })
+
+for (const external of [false, true]) {
+  const surface = external ? "Langfuse" : "Native"
+  const initialRange = {
+    fromTimestamp: "2026-12-15T01:00:00.000Z",
+    toTimestamp: "2026-12-15T04:00:00.000Z",
+  }
+  const advancedRange = {
+    fromTimestamp: "2026-12-15T01:05:00.000Z",
+    toTimestamp: "2026-12-15T04:05:00.000Z",
+  }
+  const observedAt = Date.UTC(2026, 11, 15, 1, 5, 0)
+  const busy = Object.assign(new Error("query busy"), {
+    statusCode: 429,
+    retryAfter: "120",
+    retryAfterObservedAt: observedAt,
+  })
+  const failPending = (h: ReturnType<typeof setup>) => {
+    h.listState.failureReason = busy
+    h.listState.isError = false
+    h.listState.error = null
+    h.listState.isFetching = true
+    h.listState.fetchStatus = "fetching"
+  }
+
+  test(`${surface} hides placeholder rows and shows cooldown on the first busy failure for a new window`, () => {
+    const h = setup({ external, traceName: "window-a-row" })
+    const originalNow = Date.now
+    Date.now = () => observedAt
+    try {
+      const initial = h.render({ timeRange: initialRange })
+      assert.equal(traceRowCount(initial, external), 1)
+
+      failPending(h)
+      const next = h.render({ timeRange: advancedRange })
+      const notices = uiElements(next, "TraceListRetryNotice")
+      assert.equal(notices.length, 1)
+      assert.equal(notices[0].props.stale, undefined)
+      assert.equal((notices[0].props.retryAfter as { raw: string }).raw, "120")
+      assert.equal(notices[0].props.cooldownUntil, observedAt + 120_000)
+      assert.equal(traceRowCount(next, external), 0)
+    } finally {
+      Date.now = originalNow
+    }
+  })
+
+  test(`${surface} keeps confirmed rows, marks them stale, and clears the warning for unchanged bounds`, () => {
+    const h = setup({ external, traceName: "window-a-row" })
+    const originalNow = Date.now
+    Date.now = () => observedAt
+    try {
+      h.render({ timeRange: initialRange })
+      failPending(h)
+      const retained = h.render({ timeRange: initialRange })
+      const notices = uiElements(retained, "TraceListRetryNotice")
+      assert.equal(notices.length, 1)
+      assert.equal(notices[0].props.stale, true)
+      assert.equal(notices[0].props.updatedAt, 1_000)
+      assert.equal(notices[0].props.cooldownUntil, observedAt + 120_000)
+      assert.equal(traceRowCount(retained, external), 1)
+
+      const meta = h.listState.data.data.meta
+      h.listState.data = {
+        data: {
+          data: [{ trace_id: "trace", id: "trace", name: "window-b-row" }],
+          meta,
+        },
+      }
+      h.listState.dataUpdatedAt = 2_000
+      h.listState.failureReason = null
+      h.listState.isError = false
+      h.listState.error = null
+      h.listState.isFetching = false
+      h.listState.fetchStatus = "idle"
+      const recovered = h.render({ timeRange: initialRange })
+      assert.equal(uiElements(recovered, "TraceListRetryNotice").length, 0)
+      assert.equal(traceRowCount(recovered, external), 1)
+    } finally {
+      Date.now = originalNow
+    }
+  })
+}
 
 test("Native Trace applies URL thresholds and sorts Tokens and duration on the server", async () => {
   const h = setup({

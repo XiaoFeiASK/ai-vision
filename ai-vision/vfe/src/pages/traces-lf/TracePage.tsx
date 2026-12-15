@@ -84,6 +84,7 @@ import { parseTraceListFilters } from "@/agents/traces/sofaTraceTime"
 import { useDetailNavigation } from "@/agents/traces/useDetailNavigation"
 import {
   keepTraceListPage,
+  resolveTraceListDisplay,
   useTraceListDetailsQuery,
   useTraceListRefresh,
   useTraceListRetention,
@@ -675,10 +676,13 @@ export default function TracePage({
     failureReason: tracesFailureReason,
     isError: tracesError,
   })
-  const traceDisplayData = traceListRetention.isStale
-    ? traceListRetention.staleData
-    : tracesData
-  const traceDisplayError = tracesError && !traceListRetention.isStale
+  const traceDisplay = resolveTraceListDisplay({
+    retention: traceListRetention,
+    data: tracesData,
+    isError: tracesError,
+  })
+  const traceDisplayData = traceDisplay.data
+  const traceDisplayError = traceDisplay.error
 
   const tracesResp = traceDisplayError
     ? undefined
@@ -755,19 +759,22 @@ export default function TracePage({
     failureReason: sessionsFailureReason,
     isError: sessionsError,
   })
-  const sessionDisplayData = sessionListRetention.isStale
-    ? sessionListRetention.staleData
-    : sessionsData
-  const sessionDisplayError = sessionsError && !sessionListRetention.isStale
+  const sessionDisplay = resolveTraceListDisplay({
+    retention: sessionListRetention,
+    data: sessionsData,
+    isError: sessionsError,
+  })
+  const sessionDisplayData = sessionDisplay.data
+  const sessionDisplayError = sessionDisplay.error
   const activeListKey = view === "trace" ? traceQueryKey : sessionQueryKey
   const refetchList = view === "trace" ? refetchTraces : refetchSessions
-  const activeListError = view === "trace" ? tracesError : sessionsError
   const activeQueryError =
     view === "trace" ? tracesQueryError : sessionsQueryError
   const activeFailureReason =
     view === "trace" ? tracesFailureReason : sessionsFailureReason
   const activeRetention =
     view === "trace" ? traceListRetention : sessionListRetention
+  const activeBusyError = activeRetention.busyError
 
   useTraceListRefresh({
     refresh: listRefresh,
@@ -1059,9 +1066,11 @@ export default function TracePage({
     </Button>
   )
   const totalPages = activeMeta?.totalPages ?? 1
-  const activeDisplayError = activeListError && !activeRetention.isStale
+  const activeDisplayError =
+    view === "trace" ? traceDisplayError : sessionDisplayError
   const isLoading =
     !activeRetention.isStale &&
+    !activeBusyError &&
     (view === "trace" ? tracesLoading : sessionsLoading)
   const showEmptyBanner =
     !isLoading &&
@@ -1297,7 +1306,11 @@ export default function TracePage({
                       username: facets?.username,
                       tags: facets?.tags,
                     }}
-                    loading={!traceListRetention.isStale && tracesLoading}
+                    loading={
+                      !traceListRetention.isStale &&
+                      !traceListRetention.busyError &&
+                      tracesLoading
+                    }
                     error={
                       tracesError &&
                       !traceListRetention.isStale &&
@@ -1409,7 +1422,11 @@ export default function TracePage({
                       env: sessionFacets.env,
                       username: sessionFacets.username,
                     }}
-                    loading={!sessionListRetention.isStale && sessionsLoading}
+                    loading={
+                      !sessionListRetention.isStale &&
+                      !sessionListRetention.busyError &&
+                      sessionsLoading
+                    }
                     error={sessionsError && !sessionListRetention.isStale}
                     onRetry={() => void refetchSessions()}
                     filters={listFilters}
@@ -1482,13 +1499,14 @@ export default function TracePage({
             />
           ) : null}
           {activeDisplayError ? (
-            isTraceBusyError(activeQueryError) ? (
+            activeBusyError || isTraceBusyError(activeQueryError) ? (
               <div className="mx-auto max-w-2xl py-6">
                 <TraceListRetryNotice
                   retryAfter={activeRetention.retryAfter}
                   cooldownUntil={activeRetention.cooldownUntil}
                   errorDetail={
-                    (activeFailureReason ?? activeQueryError)?.message
+                    (activeBusyError ?? activeFailureReason ?? activeQueryError)
+                      ?.message
                   }
                   onRetry={() => void refetchList()}
                 />
