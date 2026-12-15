@@ -170,7 +170,6 @@ import {
 } from "@/agents/traces/tracePreparation"
 import {
   keepTraceListPage,
-  resolveTraceListDisplay,
   useTraceListDetailsQuery,
   useTraceListRefresh,
   useTraceListRetention,
@@ -867,16 +866,6 @@ export default function NativeTracePage({
     failureReason: sessionsFailureReason,
     isError: sessionsError,
   })
-  const traceDisplay = resolveTraceListDisplay({
-    retention: traceListRetention,
-    data,
-    isError: tracesError,
-  })
-  const sessionDisplay = resolveTraceListDisplay({
-    retention: sessionListRetention,
-    data: sessionsData,
-    isError: sessionsError,
-  })
   const sessionsLoading =
     !sessionListRetention.isStale &&
     !sessionListRetention.busyError &&
@@ -1041,10 +1030,22 @@ export default function NativeTracePage({
     []
   )
 
-  const traceDisplayData = traceDisplay.data
-  const sessionDisplayData = sessionDisplay.data
-  const traceDisplayError = traceDisplay.error
-  const sessionDisplayError = sessionDisplay.error
+  const traceDisplayData = traceListRetention.isStale
+    ? traceListRetention.staleData
+    : traceListRetention.busyError || tracesError
+      ? undefined
+      : data
+  const sessionDisplayData = sessionListRetention.isStale
+    ? sessionListRetention.staleData
+    : sessionListRetention.busyError || sessionsError
+      ? undefined
+      : sessionsData
+  const traceDisplayError =
+    !traceListRetention.isStale &&
+    (!!traceListRetention.busyError || tracesError)
+  const sessionDisplayError =
+    !sessionListRetention.isStale &&
+    (!!sessionListRetention.busyError || sessionsError)
   const traceDisplayReadAt = traceListRetention.isStale
     ? (traceListRetention.staleUpdatedAt ?? traceReadAt)
     : traceReadAt

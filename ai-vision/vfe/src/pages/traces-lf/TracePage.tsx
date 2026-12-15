@@ -84,7 +84,6 @@ import { parseTraceListFilters } from "@/agents/traces/sofaTraceTime"
 import { useDetailNavigation } from "@/agents/traces/useDetailNavigation"
 import {
   keepTraceListPage,
-  resolveTraceListDisplay,
   useTraceListDetailsQuery,
   useTraceListRefresh,
   useTraceListRetention,
@@ -676,13 +675,14 @@ export default function TracePage({
     failureReason: tracesFailureReason,
     isError: tracesError,
   })
-  const traceDisplay = resolveTraceListDisplay({
-    retention: traceListRetention,
-    data: tracesData,
-    isError: tracesError,
-  })
-  const traceDisplayData = traceDisplay.data
-  const traceDisplayError = traceDisplay.error
+  const traceDisplayData = traceListRetention.isStale
+    ? traceListRetention.staleData
+    : traceListRetention.busyError || tracesError
+      ? undefined
+      : tracesData
+  const traceDisplayError =
+    !traceListRetention.isStale &&
+    (!!traceListRetention.busyError || tracesError)
 
   const tracesResp = traceDisplayError
     ? undefined
@@ -759,13 +759,14 @@ export default function TracePage({
     failureReason: sessionsFailureReason,
     isError: sessionsError,
   })
-  const sessionDisplay = resolveTraceListDisplay({
-    retention: sessionListRetention,
-    data: sessionsData,
-    isError: sessionsError,
-  })
-  const sessionDisplayData = sessionDisplay.data
-  const sessionDisplayError = sessionDisplay.error
+  const sessionDisplayData = sessionListRetention.isStale
+    ? sessionListRetention.staleData
+    : sessionListRetention.busyError || sessionsError
+      ? undefined
+      : sessionsData
+  const sessionDisplayError =
+    !sessionListRetention.isStale &&
+    (!!sessionListRetention.busyError || sessionsError)
   const activeListKey = view === "trace" ? traceQueryKey : sessionQueryKey
   const refetchList = view === "trace" ? refetchTraces : refetchSessions
   const activeQueryError =

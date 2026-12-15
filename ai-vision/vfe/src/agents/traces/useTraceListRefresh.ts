@@ -73,20 +73,6 @@ export type TraceListRetention<T> = {
   busyError: Error | null
 }
 
-export function resolveTraceListDisplay<T>({
-  retention,
-  data,
-  isError,
-}: {
-  retention: TraceListRetention<T>
-  data: T | undefined
-  isError: boolean
-}): { data: T | undefined; error: boolean } {
-  if (retention.isStale) return { data: retention.staleData, error: false }
-  if (retention.busyError || isError) return { data: undefined, error: true }
-  return { data, error: false }
-}
-
 // Keep the last confirmed response with the full selection identity that
 // produced it. A busy refresh may display it again, but a new selection can
 // never inherit rows from the previous one.
