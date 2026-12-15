@@ -32,6 +32,7 @@ import {
   formatTraceTimeRangeDisplay,
   getDateTimeLocalInputOptions,
   isValidTraceTimeRange,
+  normalizeTraceTimeBound,
   resolveDateTimeLocalInputValue,
   toDateTimeLocalInputValue,
 } from "@/agents/traces/sofaTraceTime"
@@ -468,12 +469,18 @@ export function NativeTraceDetail({
   const [adjustFromOffset, setAdjustFromOffset] = useState("")
   const [adjustToOffset, setAdjustToOffset] = useState("")
   const [adjustError, setAdjustError] = useState(false)
-  const boundsKey = `${traceId ?? ""}|${fromTimestamp ?? ""}|${toTimestamp ?? ""}`
+  const normalizedFromTimestamp =
+    normalizeTraceTimeBound(fromTimestamp) ?? undefined
+  const normalizedToTimestamp =
+    normalizeTraceTimeBound(toTimestamp) ?? undefined
+  const boundsKey = `${traceId ?? ""}|${normalizedFromTimestamp ?? ""}|${normalizedToTimestamp ?? ""}`
   const adjustOpen = adjustOpenKey === boundsKey
   const effectiveFromTimestamp =
-    adjustedRange?.key === boundsKey ? adjustedRange.from : fromTimestamp
+    adjustedRange?.key === boundsKey
+      ? adjustedRange.from
+      : normalizedFromTimestamp
   const effectiveToTimestamp =
-    adjustedRange?.key === boundsKey ? adjustedRange.to : toTimestamp
+    adjustedRange?.key === boundsKey ? adjustedRange.to : normalizedToTimestamp
   const effectiveFormat = contentMode === "enhanced" ? "formatted" : formatMode
   const [copied, setCopied] = useState(false)
   const [globalCollapsed, setGlobalCollapsed] = useState(false)

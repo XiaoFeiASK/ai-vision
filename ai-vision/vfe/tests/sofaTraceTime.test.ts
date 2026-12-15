@@ -9,6 +9,7 @@ import {
   getDateTimeLocalInputOptions,
   isSofaTraceId,
   isValidTraceTimeRange,
+  normalizeTraceTimeBound,
   parseDateTimeLocalInputValue,
   resolveDateTimeLocalInputValue,
   resolveTraceDetailTimeWindow,
@@ -96,6 +97,36 @@ test("detail time-window resolution uses explicit, legacy, SOFA and bounded fall
       fallback
     ),
     { ...fallback, source: "fallback" }
+  )
+})
+
+test("offset-free detail bounds use the provider's UTC interpretation", () => {
+  assert.equal(
+    normalizeTraceTimeBound("2026-12-15T10:00:00"),
+    "2026-12-15T10:00:00.000Z"
+  )
+  assert.equal(
+    normalizeTraceTimeBound("2026-12-15 10:00:00.123"),
+    "2026-12-15T10:00:00.123Z"
+  )
+  assert.equal(
+    normalizeTraceTimeBound("2026-12-15T10:00:00+08:00"),
+    "2026-12-15T10:00:00+08:00"
+  )
+  assert.equal(normalizeTraceTimeBound("1700000000000"), "1700000000000")
+  assert.equal(normalizeTraceTimeBound("2026-02-31T10:00:00"), null)
+
+  assert.deepEqual(
+    resolveTraceDetailTimeWindow(
+      new URLSearchParams("from=2026-12-15T10:00:00&to=2026-12-15T11:00:00"),
+      randomW3cTraceId,
+      fallback
+    ),
+    {
+      from: "2026-12-15T10:00:00.000Z",
+      to: "2026-12-15T11:00:00.000Z",
+      source: "legacy",
+    }
   )
 })
 

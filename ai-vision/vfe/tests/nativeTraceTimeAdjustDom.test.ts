@@ -33,7 +33,13 @@ await i18n.init({
 type TraceDetailProps = Record<string, unknown>
 type TraceRange = { from: string; to: string }
 
-async function setup() {
+async function setup(
+  options: {
+    timeZone?: string
+    fromTimestamp?: string
+    toTimestamp?: string
+  } = {}
+) {
   const dom = new JSDOM("<div id='root'></div>", {
     url: "https://test.invalid",
     pretendToBeVisual: true,
@@ -57,7 +63,7 @@ async function setup() {
     Object.defineProperty(globalThis, key, { configurable: true, value })
   }
   const previousTimeZone = process.env.TZ
-  process.env.TZ = "America/New_York"
+  process.env.TZ = options.timeZone ?? "America/New_York"
   const react = require("react")
   const { createRoot } = require("react-dom/client")
   const requestedQueries = new Set<string>()
@@ -147,8 +153,8 @@ async function setup() {
     spaceId: "space-a",
     traceId: "trace",
     sourceSystem: "signoz",
-    fromTimestamp: "2026-11-01T06:30:00.000Z",
-    toTimestamp: "2026-11-01T08:30:00.000Z",
+    fromTimestamp: options.fromTimestamp ?? "2026-11-01T06:30:00.000Z",
+    toTimestamp: options.toTimestamp ?? "2026-11-01T08:30:00.000Z",
     onClose() {},
     onAdjustTimeRange: (range: TraceRange) => adjustments.push(range),
   } satisfies TraceDetailProps
@@ -228,6 +234,45 @@ async function setup() {
     },
   }
 }
+
+test("offset-free legacy bounds display and retry with the provider's UTC meaning", async () => {
+  const ui = await setup({
+    timeZone: "Asia/Shanghai",
+    fromTimestamp: "2026-12-15T10:00:00",
+    toTimestamp: "2026-12-15T11:00:00",
+  })
+  try {
+    await ui.render()
+    await ui.click("trace-adjust-range")
+
+    const from = ui.dom.window.document.querySelector<HTMLInputElement>(
+      '[data-testid="trace-adjust-from"]'
+    )
+    const to = ui.dom.window.document.querySelector<HTMLInputElement>(
+      '[data-testid="trace-adjust-to"]'
+    )
+    assert.equal(from?.value.slice(0, 16), "2026-12-15T18:00")
+    assert.equal(to?.value.slice(0, 16), "2026-12-15T19:00")
+
+    await ui.changeInput("trace-adjust-to", "2026-12-15T19:30:00")
+    await ui.submit()
+
+    const expected = {
+      from: "2026-12-15T10:00:00.000Z",
+      to: "2026-12-15T11:30:00.000Z",
+    }
+    assert.deepEqual(ui.adjustments.at(-1), expected)
+    assert.equal(ui.requests.at(-1)?.from, expected.from)
+    assert.equal(ui.requests.at(-1)?.to, expected.to)
+    const searched = ui.dom.window.document.querySelector<HTMLElement>(
+      '[data-testid="trace-searched-window"]'
+    )
+    assert.equal(searched?.dataset.from, expected.from)
+    assert.equal(searched?.dataset.to, expected.to)
+  } finally {
+    await ui.close()
+  }
+})
 
 test("editing only the end bound preserves an untouched fall-back start instant", async () => {
   const ui = await setup()

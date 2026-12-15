@@ -140,6 +140,47 @@ export function parseTraceTimeBoundMs(
   return ms !== null && Number.isFinite(ms) && ms >= 0 ? ms : null
 }
 
+const OFFSET_FREE_ISO_DATETIME =
+  /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,9}))?)?$/
+
+/**
+ * Match the provider: ISO datetimes without an explicit offset are UTC.
+ * Strings with an offset, epoch values and malformed values keep their form.
+ */
+export function normalizeTraceTimeBound(
+  value: string | null | undefined
+): string | null {
+  if (value === null || value === undefined) return null
+  const trimmed = value.trim()
+  if (!trimmed) return null
+  const match = OFFSET_FREE_ISO_DATETIME.exec(trimmed)
+  if (!match) return trimmed
+  const [, yearRaw, monthRaw, dayRaw, hourRaw, minuteRaw, secondRaw, msRaw] =
+    match
+  const year = Number(yearRaw)
+  const month = Number(monthRaw)
+  const day = Number(dayRaw)
+  const hour = Number(hourRaw)
+  const minute = Number(minuteRaw)
+  const second = Number(secondRaw ?? 0)
+  const millisecond = Number((msRaw ?? "").padEnd(3, "0").slice(0, 3) || 0)
+  const parsed = new Date(0)
+  parsed.setUTCFullYear(year, month - 1, day)
+  parsed.setUTCHours(hour, minute, second, millisecond)
+  if (
+    parsed.getUTCFullYear() !== year ||
+    parsed.getUTCMonth() !== month - 1 ||
+    parsed.getUTCDate() !== day ||
+    parsed.getUTCHours() !== hour ||
+    parsed.getUTCMinutes() !== minute ||
+    parsed.getUTCSeconds() !== second ||
+    parsed.getUTCMilliseconds() !== millisecond
+  ) {
+    return null
+  }
+  return parsed.toISOString()
+}
+
 export function isValidTraceTimeRange(
   from: string | null | undefined,
   to: string | null | undefined
@@ -190,14 +231,14 @@ export function resolveTraceDetailTimeWindow(
   traceId: string,
   fallback: Required<TraceQueryTimeRange>
 ): ResolvedTraceDetailTimeWindow {
-  const traceFrom = params.get("trace_from")
-  const traceTo = params.get("trace_to")
+  const traceFrom = normalizeTraceTimeBound(params.get("trace_from"))
+  const traceTo = normalizeTraceTimeBound(params.get("trace_to"))
   if (isValidTraceTimeRange(traceFrom, traceTo)) {
     return { from: traceFrom!, to: traceTo!, source: "explicit" }
   }
 
-  const legacyFrom = params.get("from")
-  const legacyTo = params.get("to")
+  const legacyFrom = normalizeTraceTimeBound(params.get("from"))
+  const legacyTo = normalizeTraceTimeBound(params.get("to"))
   if (!params.has("range") && isValidTraceTimeRange(legacyFrom, legacyTo)) {
     return { from: legacyFrom!, to: legacyTo!, source: "legacy" }
   }
