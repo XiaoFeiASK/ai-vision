@@ -36,6 +36,7 @@ AI Vision 当前仅上线了个人空间能力，个人空间数据只有本人�
   "iat": 1748969600,       // issued_at (unix timestamp)
   "exp": 1749574400,       // expires_at (iat + TTL)
   "u": "花名",             // sharer_name
+  "fs": "span-id",         // 可选：Trace 分享默认定位的 Span ID
   "v": 1                   // version
 }
 ```
@@ -75,6 +76,7 @@ logger.info("share_link_%s", action, extra={
 **POST `/api/v1/spaces/{space_id}/share-links/generate`**
 
 - 构建 claims，HMAC 签名，拼接完整 URL
+- Trace 分享可传可选的 `focus_span_id`；后端存为签名 claim `fs`，仅用于公开页初始定位，不改变 Trace 查询范围
 - 记录 create 审计日志
 - 返回 `{ url, expires_at }`
 
@@ -87,7 +89,7 @@ logger.info("share_link_%s", action, extra={
 - 根据 `resource_type` 调用 `TraceQueryService.get_trace_detail()` 或 `.get_session_detail()`
 - 根据 claims 中 `protocol` 字段设置 `source_system_override`（`signoz` → signoz）
 - 记录 view 审计日志
-- 返回 `{ resource_type, trace/session, share_info, agent_product, space_id, protocol }`
+- 返回 `{ resource_type, trace/session, share_info, agent_product, space_id, protocol }`；带目标 Span 的 Trace 分享另含经签名校验的 `focus_span_id`
 
 **GET `/api/v1/share/observations/{observation_id}?payload=...&sig=...`**
 
@@ -122,6 +124,7 @@ logger.info("share_link_%s", action, extra={
 点击分享按钮弹出 Dialog：
 - 调用 generate API 获取分享链接
 - 只读 Input 展示链接（点击全选）
+- 当前选中非根 Span 时，默认生成打开所选步骤的链接，并允许显式切换到完整 Trace；根 Span 和未选择 Span 保持完整 Trace 行为
 - 复制链接按钮 + toast 提示
 - 灰字有效期说明
 
@@ -139,6 +142,7 @@ logger.info("share_link_%s", action, extra={
 - **根据 `protocol` 字段分支渲染**：
   - `protocol === "lf"`：Langfuse 组件（TraceDetailPanel / SessionDetailPanel），传入 `traceData` / `sessionData` prop 跳过自行 fetch
   - `protocol === "signoz"`：Native 组件（NativeTraceDetail / NativeSessionDetailPanel），传入 spaceId、traceId/sessionId 由组件自行 fetch
+- Trace 分享响应含 `focus_span_id` 时传给 `NativeTraceDetail.focusSpanId`；目标存在则展开祖先并选中，缺失或不可见时保留完整 Trace 并说明请求步骤不可用
 - `showHeaderActions={false}` 隐藏操作按钮
 - 顶部渲染分享 Banner（分享者、时间、有效期）
 - 错误态：过期、无效、数据不存在
@@ -185,5 +189,6 @@ Session/Trace 详情页右上角操作栏增加「分享」按钮（`Share2` ico
 
 - 分享页不可再分享（隐藏分享按钮）
 - 分享页只读（不可编辑、不可触发写操作）
+- 分享链接只携带经校验的 Span ID，不携带搜索词、过滤表达式、视图选择或 I/O 内容
 - 关联数据不可跳转（隐藏跳转入口）
 - 不支持撤销（无状态设计，7 天自动失效）

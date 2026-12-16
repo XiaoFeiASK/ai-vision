@@ -212,8 +212,46 @@ class ExternalTraceShareApiTests(SpaceKeyTestCase):
         self.assertEqual(response.status_code, 400)
         self.assertEqual(response.data["code"], 4000)
         self.assertEqual(
-            response.data["message"], "Only trace_id, from and to are supported"
+            response.data["message"],
+            "Only trace_id, from, to and focus_span_id are supported",
         )
+
+    @patch(
+        "apps.core.services.session_share_link_service.get_default_trace_query_service"
+    )
+    def test_generates_trace_share_link_with_focus_span(self, mock_get_service):
+        mock_get_service.return_value.get_trace_detail.return_value = {
+            "traceId": "trace-1",
+            "spans": [{"span_id": "span-1"}],
+        }
+
+        response = self.client.post(
+            self.url,
+            {**self.payload, "focus_span_id": "span-1"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 200)
+        parsed_url = urlparse(response.data["data"]["url"])
+        query = parse_qs(parsed_url.query)
+        claims = parse_and_verify_share(query["payload"][0], query["sig"][0])
+        self.assertEqual(claims["fs"], "span-1")
+
+    def test_rejects_invalid_focus_span_id(self):
+        for value in (123, " span-1", "span 1", "x" * 129):
+            with self.subTest(value=value):
+                response = self.client.post(
+                    self.url,
+                    {**self.payload, "focus_span_id": value},
+                    format="json",
+                )
+                self.assertEqual(response.status_code, 400)
+                self.assertEqual(response.data["code"], 4000)
+                self.assertEqual(
+                    response.data["message"],
+                    "focus_span_id must be a non-empty string without whitespace "
+                    "and at most 128 characters",
+                )
 
     def test_missing_space_key_is_rejected(self):
         response = APIClient().post(self.url, self.payload, format="json")
@@ -313,18 +351,50 @@ class ExternalTraceShareApiTests(SpaceKeyTestCase):
         }
         mock_get_create_service.return_value.get_trace_detail.return_value = trace
         mock_get_share_service.return_value.get_trace_detail.return_value = trace
-        generated = self.client.post(self.url, self.payload, format="json")
-        query = urlparse(generated.data["data"]["url"]).query
+        for focus_span_id in (None, "span-1"):
+            with self.subTest(focus_span_id=focus_span_id):
+                payload = {
+                    **self.payload,
+                    **(
+                        {"focus_span_id": focus_span_id}
+                        if focus_span_id
+                        else {}
+                    ),
+                }
+                generated = self.client.post(self.url, payload, format="json")
+                query = urlparse(generated.data["data"]["url"]).query
 
-        response = APIClient().get(f"/api/v1/share/data?{query}")
+                response = APIClient().get(
+                    f"/api/v1/share/data?{query}&focus_span_id=other-span"
+                )
 
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.data["code"], 0)
-        self.assertEqual(response.data["data"]["resource_type"], "trace")
-        self.assertEqual(response.data["data"]["trace"], trace)
-        self.assertEqual(response.data["data"]["agent_product"], "autopilot-v3-prod")
-        self.assertEqual(response.data["data"]["protocol"], "signoz")
-        call = mock_get_share_service.return_value.get_trace_detail.call_args.kwargs
-        self.assertEqual(call["query_params"]["from"], self.payload["from"])
-        self.assertEqual(call["query_params"]["to"], self.payload["to"])
-        self.assertEqual(call["source_system_override"], "signoz")
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.data["code"], 0)
+                self.assertEqual(
+                    response.data["data"]["resource_type"], "trace"
+                )
+                self.assertEqual(response.data["data"]["trace"], trace)
+                self.assertEqual(
+                    response.data["data"]["agent_product"],
+                    "autopilot-v3-prod",
+                )
+                self.assertEqual(response.data["data"]["protocol"], "signoz")
+                if focus_span_id:
+                    self.assertEqual(
+                        response.data["data"]["focus_span_id"],
+                        focus_span_id,
+                    )
+                else:
+                    self.assertNotIn(
+                        "focus_span_id", response.data["data"]
+                    )
+                call = (
+                    mock_get_share_service.return_value.get_trace_detail.call_args.kwargs
+                )
+                self.assertEqual(
+                    call["query_params"]["from"], self.payload["from"]
+                )
+                self.assertEqual(
+                    call["query_params"]["to"], self.payload["to"]
+                )
+                self.assertEqual(call["source_system_override"], "signoz")

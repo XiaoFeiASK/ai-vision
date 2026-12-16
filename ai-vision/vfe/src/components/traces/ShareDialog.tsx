@@ -1,5 +1,5 @@
 import { writeClipboardText } from "@/lib/clipboard"
-import { useState } from "react"
+import { useId, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { useQuery } from "@tanstack/react-query"
 import { Check, Copy, Loader2 } from "lucide-react"
@@ -28,6 +28,9 @@ interface ShareDialogProps {
    */
   fromTimestamp?: string
   toTimestamp?: string
+  focusSpanId?: string | null
+  focusSpanLabel?: string
+  focusSpanHasError?: boolean
 }
 
 interface GenerateResponse {
@@ -50,9 +53,27 @@ export function ShareDialog({
   protocol = "lf",
   fromTimestamp,
   toTimestamp,
+  focusSpanId,
+  focusSpanLabel,
+  focusSpanHasError = false,
 }: ShareDialogProps) {
   const { t, i18n } = useTranslation()
+  const scopeRadioName = useId()
   const [copied, setCopied] = useState(false)
+  const [shareScope, setShareScope] = useState<"selected-span" | "full-trace">(
+    resourceType === "trace" && focusSpanId ? "selected-span" : "full-trace"
+  )
+  const canShareSelectedSpan = resourceType === "trace" && Boolean(focusSpanId)
+  const requestedFocusSpanId =
+    canShareSelectedSpan && shareScope === "selected-span"
+      ? focusSpanId || undefined
+      : undefined
+  const targetLabel = [
+    focusSpanLabel?.trim() || focusSpanId || "",
+    focusSpanHasError ? t("share.statusError") : "",
+  ]
+    .filter(Boolean)
+    .join(" · ")
 
   const { data, isLoading, error } = useQuery({
     queryKey: [
@@ -65,6 +86,7 @@ export function ShareDialog({
       protocol,
       fromTimestamp,
       toTimestamp,
+      requestedFocusSpanId,
     ],
     queryFn: () =>
       api.post<GenerateResponse>(`/spaces/${spaceId}/share-links/generate`, {
@@ -75,6 +97,9 @@ export function ShareDialog({
         protocol,
         from: fromTimestamp || "",
         to: toTimestamp || "",
+        ...(requestedFocusSpanId
+          ? { focus_span_id: requestedFocusSpanId }
+          : {}),
       }),
     enabled: open,
     retry: false,
@@ -107,8 +132,18 @@ export function ShareDialog({
     }
   }
 
+  const handleOpenChange = (nextOpen: boolean) => {
+    if (!nextOpen) {
+      setShareScope(
+        resourceType === "trace" && focusSpanId ? "selected-span" : "full-trace"
+      )
+      setCopied(false)
+    }
+    onOpenChange(nextOpen)
+  }
+
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogContent size="compact">
         <DialogHeader>
           <DialogTitle>
@@ -119,6 +154,53 @@ export function ShareDialog({
           </DialogTitle>
         </DialogHeader>
         <div className="flex flex-col gap-4">
+          {canShareSelectedSpan && (
+            <fieldset className="space-y-2">
+              <legend className="mb-2 text-xs font-medium text-muted-foreground">
+                {t("share.openScope")}
+              </legend>
+              <label className="flex cursor-pointer items-start gap-3 rounded-lg border p-3 transition-colors hover:bg-muted/40 has-[:checked]:border-foreground/40 has-[:checked]:bg-muted/60">
+                <input
+                  type="radio"
+                  name={scopeRadioName}
+                  checked={shareScope === "selected-span"}
+                  onChange={() => {
+                    setShareScope("selected-span")
+                    setCopied(false)
+                  }}
+                  className="mt-0.5 size-4 shrink-0 accent-foreground"
+                />
+                <span className="min-w-0">
+                  <span className="block text-sm font-medium">
+                    {t("share.openSelectedStep")}
+                  </span>
+                  <span className="block text-xs [overflow-wrap:anywhere] text-muted-foreground">
+                    {t("share.openAtSpan", { span: targetLabel })}
+                  </span>
+                </span>
+              </label>
+              <label className="flex cursor-pointer items-start gap-3 rounded-lg border p-3 transition-colors hover:bg-muted/40 has-[:checked]:border-foreground/40 has-[:checked]:bg-muted/60">
+                <input
+                  type="radio"
+                  name={scopeRadioName}
+                  checked={shareScope === "full-trace"}
+                  onChange={() => {
+                    setShareScope("full-trace")
+                    setCopied(false)
+                  }}
+                  className="mt-0.5 size-4 shrink-0 accent-foreground"
+                />
+                <span className="min-w-0">
+                  <span className="block text-sm font-medium">
+                    {t("share.openFullTrace")}
+                  </span>
+                  <span className="block text-xs text-muted-foreground">
+                    {t("share.openFullTraceDescription")}
+                  </span>
+                </span>
+              </label>
+            </fieldset>
+          )}
           {isLoading ? (
             <div className="flex items-center justify-center py-6">
               <Loader2 className="size-5 animate-spin text-muted-foreground" />

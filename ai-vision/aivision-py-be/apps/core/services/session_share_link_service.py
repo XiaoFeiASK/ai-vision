@@ -14,9 +14,11 @@ from apps.core.trace_query.defaults import get_default_trace_query_service
 from apps.core.trace_query.routing import get_trace_datasource
 from apps.core.trace_query.types import TraceQueryServiceError
 from apps.core.utils.share_signing import (
+    ShareLinkValidationError,
     build_share_payload,
     get_share_link_ttl,
     log_share_event,
+    normalize_optional_share_focus_span_id,
     sign_share_payload,
 )
 
@@ -179,13 +181,21 @@ def create_external_trace_share_link(
 ) -> dict:
     if not isinstance(payload, dict):
         raise SessionShareLinkError("request body must be an object", 4000)
-    if set(payload) - {"trace_id", "from", "to"}:
-        raise SessionShareLinkError("Only trace_id, from and to are supported", 4000)
+    if set(payload) - {"trace_id", "from", "to", "focus_span_id"}:
+        raise SessionShareLinkError(
+            "Only trace_id, from, to and focus_span_id are supported", 4000
+        )
 
     raw_trace_id = payload.get("trace_id")
     if not isinstance(raw_trace_id, str) or not raw_trace_id.strip():
         raise SessionShareLinkError("trace_id is required", 4000)
     trace_id = raw_trace_id.strip()
+    try:
+        focus_span_id = normalize_optional_share_focus_span_id(
+            payload.get("focus_span_id")
+        )
+    except ShareLinkValidationError as exc:
+        raise SessionShareLinkError(exc.public_message, 4000) from exc
     query_from = _parse_trace_time(payload.get("from"), "from")
     query_to = _parse_trace_time(payload.get("to"), "to")
     if query_to <= query_from:
@@ -256,6 +266,8 @@ def create_external_trace_share_link(
         ),
         "v": 1,
     }
+    if focus_span_id:
+        claims["fs"] = focus_span_id
     share_payload = build_share_payload(claims)
     signature = sign_share_payload(share_payload)
     url = f"{site_url}/share/trace?payload={share_payload}&sig={signature}"

@@ -2392,6 +2392,52 @@ test("share generation keys and HTTP payload distinguish instances of the same p
   assert.equal(requests[0].path, "/spaces/space/share-links/generate")
 })
 
+test("share generation sends a selected span only when the trace link targets it", async () => {
+  type Query = { queryKey: unknown[]; queryFn: () => Promise<unknown> }
+  const queries: Query[] = []
+  const requests: { payload: Record<string, unknown> }[] = []
+  const harness = nativeUiHarness({
+    "@tanstack/react-query": {
+      useQuery: (query: Query) => {
+        queries.push(query)
+        return { isLoading: true }
+      },
+    },
+    "@/lib/api": {
+      api: {
+        post: async (_path: string, payload: Record<string, unknown>) => {
+          requests.push({ payload })
+          return { code: 0, data: { url: "/share/trace" } }
+        },
+      },
+    },
+  })
+  const { ShareDialog } = harness.load<{ ShareDialog: Component }>(
+    "components/traces/ShareDialog.tsx"
+  )
+  const baseProps = {
+    open: true,
+    spaceId: "space",
+    resourceType: "trace",
+    resourceId: "shared-trace",
+    protocol: "signoz",
+  }
+  ShareDialog({
+    ...baseProps,
+    focusSpanId: "span-1",
+    focusSpanLabel: "knowledge_search",
+    focusSpanHasError: true,
+  })
+  await queries.at(-1)!.queryFn()
+  ShareDialog(baseProps)
+  await queries.at(-1)!.queryFn()
+
+  assert.ok(queries[0].queryKey.includes("span-1"))
+  assert.ok(!queries[1].queryKey.includes("span-1"))
+  assert.equal(requests[0].payload.focus_span_id, "span-1")
+  assert.ok(!("focus_span_id" in requests[1].payload))
+})
+
 for (const viewMode of ["json", "formatted"]) {
   for (const preserveValue of [false, true]) {
     test(`absent shared IO is safe and cannot copy a fabricated value: ${viewMode}/${preserveValue}`, () => {

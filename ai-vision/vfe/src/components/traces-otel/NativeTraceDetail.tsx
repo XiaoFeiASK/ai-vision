@@ -171,6 +171,7 @@ import {
   getNativeSpanDisplaySearchText,
 } from "./spanSearch"
 import { getToolSpanTitleFallback } from "./toolSpanPresentation"
+import { hasExplicitErrorMarker } from "./spanStatus"
 import { cn } from "@/lib/utils"
 import { ShareDialog } from "@/components/traces/ShareDialog"
 import { DecisionSummary } from "@/components/labs/decision/DecisionSummary"
@@ -270,6 +271,7 @@ interface NativeTraceDetailProps {
   /** Use authorized structured results locally without enabling excerpt selection. */
   allowAssistantEvidence?: boolean
   allowAssistantExcerpts?: boolean
+  focusSpanUnavailableMessage?: string
   shareBanner?: React.ReactNode
 }
 
@@ -510,6 +512,7 @@ export function NativeTraceDetail({
   showHeaderActions = true,
   allowAssistantExcerpts = false,
   allowAssistantEvidence = allowAssistantExcerpts,
+  focusSpanUnavailableMessage,
   shareBanner,
 }: NativeTraceDetailProps) {
   const { t, i18n } = useTranslation()
@@ -1456,6 +1459,10 @@ export function NativeTraceDetail({
   const selectedSpanDisplayName = selectedSpan
     ? spanNameWithToolFallback(selectedSpan)
     : ""
+  const selectedShareSpan =
+    selectedSpan && selectedSpan.span_id !== rootSpan?.span_id
+      ? selectedSpan
+      : null
 
   /* eslint-disable react-hooks/set-state-in-effect -- selection belongs to the current trace and route focus */
   useEffect(() => {
@@ -1472,6 +1479,15 @@ export function NativeTraceDetail({
     traceId,
     focusSpanId,
   ])
+  /* eslint-enable react-hooks/set-state-in-effect */
+
+  /* eslint-disable react-hooks/set-state-in-effect -- route focus decides whether the call list is needed */
+  useEffect(() => {
+    if (!focusSpanId || isLoading) return
+    if (!spans.some((span) => span.span_id === focusSpanId)) {
+      setCallListOpen(true)
+    }
+  }, [focusSpanId, isLoading, spans])
   /* eslint-enable react-hooks/set-state-in-effect */
 
   const totalDuration = useMemo(() => {
@@ -1794,7 +1810,8 @@ export function NativeTraceDetail({
             !isLoading &&
             !spans.some((span) => span.span_id === focusSpanId) ? (
               <p className="mb-3 text-xs text-muted-foreground">
-                {t("diagnose.quick.sourceStepUnavailable")}
+                {focusSpanUnavailableMessage ??
+                  t("diagnose.quick.sourceStepUnavailable")}
               </p>
             ) : null}
             {outline && (
@@ -2407,6 +2424,11 @@ export function NativeTraceDetail({
                 </HeaderIconButton>
                 {showHeaderActions && (
                   <ShareDialog
+                    key={
+                      shareOpen
+                        ? (selectedShareSpan?.span_id ?? "full-trace")
+                        : "closed"
+                    }
                     open={shareOpen}
                     onOpenChange={setShareOpen}
                     spaceId={spaceId}
@@ -2417,6 +2439,18 @@ export function NativeTraceDetail({
                     protocol="signoz"
                     fromTimestamp={effectiveFromTimestamp}
                     toTimestamp={effectiveToTimestamp}
+                    focusSpanId={selectedShareSpan?.span_id}
+                    focusSpanLabel={
+                      selectedShareSpan
+                        ? spanNameWithToolFallback(selectedShareSpan) ||
+                          selectedShareSpan.span_id
+                        : undefined
+                    }
+                    focusSpanHasError={
+                      selectedShareSpan
+                        ? hasExplicitErrorMarker(selectedShareSpan)
+                        : false
+                    }
                   />
                 )}
               </div>
@@ -2701,7 +2735,9 @@ export function NativeTraceDetail({
                         tokenDefault={tokenDefault}
                         costCurrency={
                           pricingCurrency.format("0").currency as
-                            "USD" | "CNY" | "JPY"
+                            | "USD"
+                            | "CNY"
+                            | "JPY"
                         }
                         costRates={pricingCurrency.exchangeRates?.rates}
                         costRateDate={pricingCurrency.exchangeRates?.rateDate}

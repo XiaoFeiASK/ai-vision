@@ -30,6 +30,7 @@ from ..utils.share_signing import (
     build_share_payload,
     sign_share_payload,
     get_share_link_ttl,
+    normalize_optional_share_focus_span_id,
     parse_and_verify_share,
     log_share_event,
 )
@@ -192,6 +193,7 @@ class GenerateShareLinkView(APIView):
         protocol = request.data.get("protocol", "lf")
         query_from = request.data.get("from", "")
         query_to = request.data.get("to", "")
+        raw_focus_span_id = request.data.get("focus_span_id")
 
         if resource_type not in ("trace", "session"):
             return error_response("resource_type must be 'trace' or 'session'", 4001)
@@ -216,6 +218,21 @@ class GenerateShareLinkView(APIView):
                 # Freeze its real backend and Agent scope just like explicit
                 # native callers, before signing an anonymous read capability.
                 protocol = "signoz"
+
+        try:
+            focus_span_id = normalize_optional_share_focus_span_id(
+                raw_focus_span_id
+            )
+        except ShareLinkValidationError as exc:
+            return error_response(exc.public_message, 4001)
+        if focus_span_id and resource_type != "trace":
+            return error_response(
+                "focus_span_id is only supported for trace shares", 4001
+            )
+        if focus_span_id and protocol != "signoz":
+            return error_response(
+                "focus_span_id is only supported for SigNoz trace shares", 4001
+            )
 
         agent = None
         if agent_uuid or protocol == "signoz":
@@ -276,6 +293,8 @@ class GenerateShareLinkView(APIView):
             claims["qf"] = query_from
         if query_to:
             claims["qt"] = query_to
+        if focus_span_id:
+            claims["fs"] = focus_span_id
 
         payload = build_share_payload(claims)
         sig = sign_share_payload(payload)
@@ -348,6 +367,8 @@ class ShareDataView(APIView):
                     "space_id": str(space.uuid),
                     "protocol": protocol,
                 }
+                if claims.get("fs"):
+                    result["focus_span_id"] = claims["fs"]
             elif resource_type == "session":
                 data = service.get_session_detail(
                     space=space,

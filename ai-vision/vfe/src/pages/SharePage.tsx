@@ -44,6 +44,7 @@ type ShareDataResponse = {
   agent_product: string
   share_info: ShareInfo
   protocol?: string
+  focus_span_id?: string | null
   simulated_usage?: boolean
 }
 
@@ -196,6 +197,7 @@ function ShareVisit() {
     agent_product,
     space_id,
     protocol = "lf",
+    focus_span_id,
   } = detail
   const isNativeProtocol = protocol === "signoz"
   const demoCost = detail.simulated_usage === true
@@ -322,6 +324,7 @@ function ShareVisit() {
             <NativeTraceDetail
               spaceId={space_id}
               traceId={String(traceId)}
+              focusSpanId={focus_span_id ?? null}
               agentProduct={agent_product}
               sourceSystem={nativeSourceSystem}
               onClose={handleClose}
@@ -330,6 +333,7 @@ function ShareVisit() {
               showHeaderActions={false}
               labsApi={false}
               shareBanner={shareBanner}
+              focusSpanUnavailableMessage={t("share.requestedStepUnavailable")}
             />
           ) : (
             <TraceDetailPanel

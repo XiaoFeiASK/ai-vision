@@ -13,6 +13,11 @@ logger = logging.getLogger("aivision.share")
 
 SHARE_LINK_VERSION = 1
 REQUIRED_CLAIMS = ("t", "id", "s", "a", "uid", "sub", "iat", "exp", "v")
+FOCUS_SPAN_ID_MAX_LENGTH = 128
+INVALID_FOCUS_SPAN_ID_MESSAGE = (
+    "focus_span_id must be a non-empty string without whitespace "
+    "and at most 128 characters"
+)
 
 
 
@@ -22,6 +27,22 @@ class ShareLinkValidationError(ValueError):
     def __init__(self, public_message: str):
         super().__init__(public_message)
         self.public_message = public_message
+
+
+def normalize_optional_share_focus_span_id(value: object) -> str | None:
+    if value in (None, ""):
+        return None
+    if (
+        not isinstance(value, str)
+        or value != value.strip()
+        or len(value) > FOCUS_SPAN_ID_MAX_LENGTH
+        or any(
+            character.isspace() or ord(character) < 32 or ord(character) == 127
+            for character in value
+        )
+    ):
+        raise ShareLinkValidationError(INVALID_FOCUS_SPAN_ID_MESSAGE)
+    return value
 
 
 def get_share_link_ttl() -> int:
@@ -97,6 +118,15 @@ def validate_share_claims(claims: dict) -> None:
     now_ts = int(timezone.now().timestamp())
     if iat > now_ts or exp <= now_ts:
         raise ShareLinkValidationError("Share link expired")
+
+    if "fs" in claims:
+        focus_span_id = normalize_optional_share_focus_span_id(claims["fs"])
+        if (
+            focus_span_id is None
+            or claims.get("t") != "trace"
+            or claims.get("p") != "signoz"
+        ):
+            raise ShareLinkValidationError("Invalid focus span reference")
 
 
 def verify_share_signature(payload_raw: str, sig: str) -> bool:

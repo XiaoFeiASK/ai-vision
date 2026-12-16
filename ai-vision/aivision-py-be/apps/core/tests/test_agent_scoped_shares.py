@@ -166,6 +166,67 @@ class AgentScopedShareTests(TestCase):
         rejected = self.read(query, ShareObservationView, observation_id="trace-B-root")
         self.assertEqual(rejected.data["code"], 3025)
 
+    def test_trace_share_preserves_only_signed_focus_span(self):
+        query = self.link(self.generate(
+            agent_uuid=self.a.uuid,
+            resource_type="trace",
+            resource_id="trace-A",
+            focus_span_id="trace-A-root",
+        ))
+        claims = parse_and_verify_share(query["payload"], query["sig"])
+        self.assertEqual(claims["fs"], "trace-A-root")
+
+        response = self.read({**query, "focus_span_id": "trace-B-root"})
+
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data["data"]["focus_span_id"], "trace-A-root")
+
+    def test_trace_share_without_focus_span_keeps_legacy_response_shape(self):
+        query = self.link(self.generate(
+            agent_uuid=self.a.uuid, resource_type="trace", resource_id="trace-A",
+        ))
+        claims = parse_and_verify_share(query["payload"], query["sig"])
+        self.assertNotIn("fs", claims)
+
+        response = self.read(query)
+
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertNotIn("focus_span_id", response.data["data"])
+
+    def test_focus_span_is_only_accepted_for_native_trace_shares(self):
+        session_response = self.generate(
+            agent_uuid=self.a.uuid,
+            resource_type="session",
+            resource_id="same-session",
+            focus_span_id="trace-A-root",
+        )
+        self.assertEqual(session_response.data["code"], 4001)
+        self.assertEqual(
+            session_response.data["message"],
+            "focus_span_id is only supported for trace shares",
+        )
+
+        invalid_values = (
+            123,
+            " trace-A-root",
+            "trace A root",
+            "x" * 129,
+        )
+        for value in invalid_values:
+            with self.subTest(value=value):
+                response = self.generate(
+                    agent_uuid=self.a.uuid,
+                    resource_type="trace",
+                    resource_id="trace-A",
+                    focus_span_id=value,
+                )
+                self.assertEqual(response.data["code"], 4001)
+                self.assertEqual(
+                    response.data["message"],
+                    "focus_span_id must be a non-empty string without whitespace "
+                    "and at most 128 characters",
+                )
+
     def test_foreign_disabled_or_product_mismatched_agent_cannot_be_signed(self):
         foreign_space = Space.objects.create(name="Other", type=2, creator=self.user)
         foreign = create_test_agent(
