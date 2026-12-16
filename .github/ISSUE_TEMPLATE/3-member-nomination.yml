@@ -26,4 +26,6 @@ body:
   - type: markdown
     attributes:
       value: |
+        This form is for public community nominations. Do not include internal appointment records or private contact details. See the [governance guide](https://github.com/antgroup/ai-vision/blob/develop/GOVERNANCE.md#nominate-a-member).
+
         A self-nomination confirms the proposed scope. For other nominations, the candidate confirms it in a comment. A maintainer can sponsor the nomination in this issue.

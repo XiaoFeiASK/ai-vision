@@ -332,8 +332,22 @@ for (const ids of [[traceId], [traceId, expiredId]]) {
     ).toBe(false)
     if (multiple) {
       await originals.filter({ hasText: expiredId }).click()
-      await expect(page.getByText(expiredId, { exact: true })).toBeVisible()
-      await expect(page.getByText(/may have expired/)).toBeVisible()
+      const detail = page.getByTestId("native-trace-detail")
+      await expect(detail).toHaveAttribute("data-guide-state", "error")
+      await expect(detail.getByText(expiredId, { exact: true })).toBeVisible()
+      await expect(detail.getByTestId("trace-searched-window")).toBeVisible()
+      await expect(
+        detail.getByRole("button", {
+          name: uiText("en-US", "traceLabels.adjustTimeRange"),
+        })
+      ).toBeVisible()
+      await expect(page.getByText(/may have expired/i)).toHaveCount(0)
+      const expiredParams = new URL(page.url()).searchParams
+      expect(expiredParams.has("trace_from")).toBe(true)
+      expect(expiredParams.has("trace_to")).toBe(true)
+      expect(Date.parse(expiredParams.get("trace_to")!)).toBeGreaterThan(
+        Date.parse(expiredParams.get("trace_from")!)
+      )
       await page.screenshot({
         path: info.outputPath("expired.png"),
         animations: "disabled",
@@ -462,7 +476,12 @@ test("a different execution space cannot use the current personal space", async 
   )
   await expect(page).toHaveURL((url) => !url.searchParams.has("spaceId"))
   await expect(page.getByText(traceId, { exact: true })).toBeVisible()
-  await expect(page.getByText(/may have expired/)).toBeVisible()
+  await expect(
+    page.getByText(
+      uiText("en-US", "diagnose.job.task.originalTraces.unavailable")
+    )
+  ).toBeVisible()
+  await expect(page.getByText(/may have expired/i)).toHaveCount(0)
   expect(
     requests.filter((u) => u.pathname.endsWith("/source-window"))
   ).toHaveLength(0)
@@ -500,7 +519,29 @@ for (const { outcome, status, json } of [
       true
     )
     await expect(detail.getByText(traceId, { exact: true })).toBeVisible()
-    await expect(detail.getByText(/may have expired/)).toBeVisible()
+    await expect(
+      detail.getByText(uiText("en-US", "traceLabels.traceNotFoundInWindow"))
+    ).toBeVisible()
+    await expect(detail.getByTestId("trace-searched-range")).toContainText(
+      "Searched time range:"
+    )
+    await expect(detail.getByTestId("trace-searched-timezone")).toContainText(
+      "Time zone:"
+    )
+    await expect(detail.getByTestId("trace-adjust-range")).toBeVisible()
+    await expect(page.getByText(/may have expired/i)).toHaveCount(0)
+    const detailParams = new URL(page.url()).searchParams
+    expect(detailParams.has("trace_from")).toBe(true)
+    expect(detailParams.has("trace_to")).toBe(true)
+    const searched = detail.getByTestId("trace-searched-window")
+    await expect(searched).toHaveAttribute(
+      "data-from",
+      detailParams.get("trace_from")!
+    )
+    await expect(searched).toHaveAttribute(
+      "data-to",
+      detailParams.get("trace_to")!
+    )
     await page.screenshot({
       path: info.outputPath("detail-unavailable.png"),
       animations: "disabled",
@@ -514,6 +555,95 @@ for (const { outcome, status, json } of [
     await expect(detail).toHaveCount(0)
   })
 }
+
+test("adjusting a missing detail window retries with exact bounds and keeps the trace scope", async ({
+  page,
+}, info) => {
+  const { requests } = await fixture(page, [traceId])
+  const focusSpanId = trace.spans[0].span_id
+  const wrongFrom = new Date(sourceTime - 3 * 60 * 60 * 1000).toISOString()
+  const wrongTo = new Date(sourceTime - 2 * 60 * 60 * 1000).toISOString()
+  const params = new URLSearchParams({
+    spaceId: "space-a",
+    agent: "Eino",
+    agent_uuid: "eino-checkout",
+    source_system: "signoz",
+    traceId,
+    trace_from: wrongFrom,
+    trace_to: wrongTo,
+    focus_span: focusSpanId,
+  })
+  await page.goto(`/trace?${params}`)
+  const detail = page.getByTestId("native-trace-detail")
+  await expect(detail).toHaveAttribute("data-guide-state", "error")
+  await expect(detail.getByTestId("trace-searched-window")).toHaveAttribute(
+    "data-from",
+    wrongFrom
+  )
+  const detailRequests = () =>
+    requests.filter((url) => url.pathname.endsWith(`/trace/${traceId}/detail`))
+  const requestsBeforeAdjust = detailRequests().length
+  const localInput = (ms: number) =>
+    page.evaluate((value) => {
+      const date = new Date(value)
+      const pad = (part: number) => String(part).padStart(2, "0")
+      const milliseconds = String(date.getMilliseconds()).padStart(3, "0")
+      return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}.${milliseconds}`
+    }, ms)
+  // Playwright's fill validation rejects exact-zero millisecond datetime-local
+  // values, so set the native input value and notify React directly.
+  const setDateTime = async (testId: string, value: string) => {
+    await page.getByTestId(testId).evaluate((element, next) => {
+      const input = element as HTMLInputElement
+      const setter = Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        "value"
+      )?.set
+      setter?.call(input, next)
+      input.dispatchEvent(new Event("input", { bubbles: true }))
+    }, value)
+  }
+
+  await detail.getByTestId("trace-adjust-range").click()
+  const retry = detail.getByRole("button", {
+    name: uiText("en-US", "common.retry"),
+    exact: true,
+  })
+
+  await setDateTime("trace-adjust-from", await localInput(endTime + 60_000))
+  await setDateTime("trace-adjust-to", await localInput(sourceTime))
+  await retry.click()
+  await expect(detail.getByRole("alert")).toHaveText(
+    uiText("en-US", "traceLabels.invalidTimeRange")
+  )
+  expect(detailRequests()).toHaveLength(requestsBeforeAdjust)
+
+  const adjustedFrom = new Date(sourceTime - 600_000).toISOString()
+  const adjustedTo = new Date(endTime + 600_000).toISOString()
+  await setDateTime("trace-adjust-from", await localInput(sourceTime - 600_000))
+  await setDateTime("trace-adjust-to", await localInput(endTime + 600_000))
+  await retry.click()
+  await expect(detail).toHaveAttribute("data-guide-state", "ready")
+  await expect
+    .poll(() => detailRequests().at(-1)?.searchParams.get("from"))
+    .toBe(adjustedFrom)
+  await expect
+    .poll(() => detailRequests().at(-1)?.searchParams.get("to"))
+    .toBe(adjustedTo)
+
+  const url = new URL(page.url())
+  expect(url.searchParams.get("spaceId")).toBe("space-a")
+  expect(url.searchParams.get("agent")).toBe("Eino")
+  expect(url.searchParams.get("agent_uuid")).toBe("eino-checkout")
+  expect(url.searchParams.get("traceId")).toBe(traceId)
+  expect(url.searchParams.get("focus_span")).toBe(focusSpanId)
+  expect(url.searchParams.get("trace_from")).toBe(adjustedFrom)
+  expect(url.searchParams.get("trace_to")).toBe(adjustedTo)
+  await page.screenshot({
+    path: info.outputPath("detail-adjusted.png"),
+    animations: "disabled",
+  })
+})
 
 test("a disabled original source keeps the selected trace ID next to the reason", async ({
   page,

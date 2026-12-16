@@ -65,17 +65,24 @@ export function OriginalTraceDestination() {
     retry: false,
     gcTime: 0,
   })
-  if (inScope && lookup.isSuccess && lookup.data) {
-    const { from, to } = computeTraceDetailTimeWindow(
-      lookup.data.start_ms,
-      lookup.data.end_ms
-    )
+  if (inScope && lookup.isSuccess) {
     const next = new URLSearchParams(params)
     next.delete("diagnosis_task")
     next.delete("diagnosis_space")
     next.set("source_system", "signoz")
-    next.set("trace_from", from)
-    next.set("trace_to", to)
+    if (lookup.data) {
+      const { from, to } = computeTraceDetailTimeWindow(
+        lookup.data.start_ms,
+        lookup.data.end_ms
+      )
+      next.set("trace_from", from)
+      next.set("trace_to", to)
+    } else {
+      // No source window is recorded. Let TraceEntry seed and persist the
+      // current bounded filter so the detail still has a recoverable window.
+      next.delete("trace_from")
+      next.delete("trace_to")
+    }
     const search = setAgentProductInSearch(
       next.toString(),
       currentAgent.agent_product,
@@ -87,7 +94,6 @@ export function OriginalTraceDestination() {
   }
   const unavailable =
     !inScope ||
-    lookup.isSuccess ||
     (lookup.error instanceof ApiBusinessError &&
       [403, 404, 410].includes(lookup.error.statusCode ?? 0))
   return (

@@ -1,8 +1,10 @@
 import { writeClipboardText } from "../src/lib/clipboard.ts"
 import assert from "node:assert/strict"
-import { readFileSync } from "node:fs"
+import { existsSync, readFileSync } from "node:fs"
 import { createRequire } from "node:module"
+import path from "node:path"
 import test from "node:test"
+import { fileURLToPath } from "node:url"
 import { JSDOM } from "jsdom"
 import { act, createElement } from "react"
 import { createRoot } from "react-dom/client"
@@ -26,6 +28,7 @@ type HookState = {
   markError?: boolean
   expectedCountInvalid?: boolean
   report?: traceVerificationReport.TraceVerificationReport | null
+  traceWindow?: { from: string; to: string } | null
   setExpectedCount: (value: string) => void
   setTraceId: (value: string) => void
   verify: () => Promise<void>
@@ -33,11 +36,21 @@ type HookState = {
 
 const traceId = "a".repeat(32)
 const spanId = "1".repeat(16)
+const traceStartMs = Date.parse("2026-10-16T00:00:00Z")
+const traceEndMs = traceStartMs + 6_000
 const readableTrace = () => ({
   code: 0,
   data: {
     traceId,
-    spans: [{ trace_id: traceId, span_id: spanId, name: "request" }],
+    spans: [
+      {
+        trace_id: traceId,
+        span_id: spanId,
+        name: "request",
+        start_time_unix_nano: `${traceStartMs}000000`,
+        end_time_unix_nano: `${traceEndMs}000000`,
+      },
+    ],
   },
 })
 
@@ -128,19 +141,38 @@ async function fixture() {
   ;(
     dependencies["@/components/traces-otel/api"] as { nativeApi: unknown }
   ).nativeApi = (dependencies["@/lib/api"] as { api: unknown }).api
-  function load(name: string): unknown {
+  const sourceRoot = fileURLToPath(new URL("../src", import.meta.url))
+  const moduleCache = new Map<string, unknown>()
+  function resolveSource(name: string, fromFile?: string) {
+    const base = name.startsWith("@/")
+      ? path.join(sourceRoot, name.slice(2))
+      : name.startsWith(".") && fromFile
+        ? path.resolve(path.dirname(fromFile), name)
+        : null
+    if (!base) return null
+    return (
+      [base, `${base}.ts`, `${base}.tsx`, path.join(base, "index.ts")].find(
+        existsSync
+      ) ?? null
+    )
+  }
+  function load(name: string, fromFile?: string): unknown {
     if (name in dependencies) return dependencies[name]
-    if (!name.startsWith("@/")) return require(name)
-    const path = new URL(`../src/${name.slice(2)}.ts`, import.meta.url)
-    const { outputText } = ts.transpileModule(readFileSync(path, "utf8"), {
+    const resolved = resolveSource(name, fromFile)
+    if (!resolved) return require(name)
+    if (moduleCache.has(resolved)) return moduleCache.get(resolved)
+    const { outputText } = ts.transpileModule(readFileSync(resolved, "utf8"), {
       compilerOptions: {
         module: ts.ModuleKind.CommonJS,
         target: ts.ScriptTarget.ES2022,
       },
     })
     const source = {}
-    dependencies[name] = source
-    new Function("require", "exports", outputText)(load, source)
+    moduleCache.set(resolved, source)
+    new Function("require", "exports", outputText)(
+      (dependency: string) => load(dependency, resolved),
+      source
+    )
     return source
   }
   const exports = load("@/pages/onboarding/useOnboarding") as Record<
@@ -237,6 +269,10 @@ test("only a readable matching trace can verify the selected project", async () 
       "a".repeat(32),
       { agentProduct: "langfuse", agentUuid: "project-a", detail: "1" },
     ])
+    assert.deepEqual(f.state().traceWindow, {
+      from: new Date(traceStartMs - 10 * 60 * 1000).toISOString(),
+      to: new Date(traceEndMs + 10 * 60 * 1000).toISOString(),
+    })
     await f.render("useOnboardingTraceVerification", "project-b")
     assert.equal(f.state().verified, false)
     f.setSpace("space-b")

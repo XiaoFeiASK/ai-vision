@@ -1,6 +1,7 @@
 import { useState } from "react"
 import { useTranslation } from "react-i18next"
 import { useNavigate, useSearchParams } from "react-router-dom"
+import { buildTraceDetailHref } from "@/agents/traces/sofaTraceTime"
 import {
   OnboardingPageTemplate,
   type OnboardingCodeBlock,
@@ -209,10 +210,20 @@ export function RelayOnboardingPage() {
         isRefreshing: detection.isRefreshing,
         onRefresh: detection.refresh,
         viewGraphLabel: t("relayOnboarding.viewGraph"),
-        onViewGraph: () =>
+        onViewGraph: () => {
+          const params = new URLSearchParams({
+            agent: RELAY_AGENT_PRODUCT,
+            agent_uuid: relayProjectUuid ?? "",
+            spaceId,
+          })
           navigate(
-            `/trace?agent=${RELAY_AGENT_PRODUCT}&agent_uuid=${encodeURIComponent(relayProjectUuid ?? "")}&spaceId=${encodeURIComponent(spaceId)}&traceId=${encodeURIComponent(verification.traceId.trim().toLowerCase())}`
-          ),
+            buildTraceDetailHref(
+              params,
+              verification.traceId.trim().toLowerCase(),
+              verification.traceWindow
+            )
+          )
+        },
       }}
       supportTitle={t("relayOnboarding.supportMatrixTitle")}
       supportControls={

@@ -649,7 +649,7 @@ export function BadCasePage() {
           openFromList({
             kind: "trace",
             id: traceId,
-            timeRange: traceWindow,
+            timeRange: traceWindow ?? boardTimeWindow,
           })
         }}
       />

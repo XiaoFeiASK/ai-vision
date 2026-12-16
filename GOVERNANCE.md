@@ -16,7 +16,13 @@ This agreement takes effect when the PR introducing it receives approval from at
 
 Existing repository permissions remain in place. This document grants no new permissions and does not assume that anyone has accepted additional responsibilities. The public entry points are this repository's [Issues](https://github.com/antgroup/ai-vision/issues) and [Pull requests](https://github.com/antgroup/ai-vision/pulls). Existing maintainers take ownership and coordinate reviews in those records; core maintainers assign work when ownership is unclear. Anyone unable to continue should record that fact and arrange a handoff.
 
-Add a named maintainer roster and path ownership when responsibilities have been assigned and accepted. Do not invent names, delegates, or `CODEOWNERS` entries in advance.
+### Maintainer roster
+
+| GitHub handle | Project role |
+|---|---|
+| [webup](https://github.com/webup) | Maintainer |
+
+This roster records public roles only. It does not assign component ownership, update `CODEOWNERS`, or grant repository permissions. Record component ownership separately once responsibilities are assigned and accepted.
 
 ## Pending owner and contact confirmations
 
@@ -79,6 +85,12 @@ A Member is a contributor who agrees to help look after an area of `antgroup/ai-
 2. **Find a sponsor.** A current maintainer familiar with the work comments in the issue, explains why the evidence supports the proposed scope, and agrees to help the Member get started. A candidate can ask for a sponsor in the nomination.
 3. **Record the decision.** A core maintainer other than the candidate or sponsor considers the evidence and any concerns. They record approval, deferral, or decline with a reason in the issue. For approval, they state the agreed scope and effective date. For a deferral, they explain what would support reconsideration. The sponsor adds the approved appointment to the roster below by PR.
 
+### Internally confirmed appointments
+
+An existing maintainer who is not an appointee or the sponsor verifies the appointment and consent to public attribution before approving a roster PR. This review does not appoint the reviewer or the candidates by itself. Keep the appointment decision, agreed scope, and effective date in the internal record. Publish the person's GitHub handle and project role. Include an affiliation or broad focus area only when approved for public display. A focus area helps contributors route questions; it does not assign component ownership. Do not put internal decision links or details in public issues or PRs.
+
+The [public nomination process](#nominate-a-member) remains the route for community nominations and retains its public decision record. A roster entry does not change GitHub permissions. An authorized administrator handles any separately approved access change.
+
 ### Access and handoff
 
 After a nomination is approved, an authorized administrator checks the Member's effective access to `antgroup/ai-vision`. The standard repository role for a Member is **Triage**. If existing access already covers Triage, record that verification in the nomination issue. Otherwise, invite someone outside the `antgroup` organization to this repository as an [outside collaborator](https://docs.github.com/en/organizations/managing-user-access-to-your-organizations-repositories/managing-outside-collaborators/adding-outside-collaborators-to-repositories-in-your-organization) and explicitly select Triage. For an organization member, grant Triage on this repository. Record a new invitation as pending, then confirm effective access in the issue once the Member accepts.
@@ -87,16 +99,26 @@ Triage applies across the repository. Members use it within their agreed area to
 
 If the agreed work requires **Write**, such as pushing updates to a shared branch in this repository, a core maintainer other than the candidate or sponsor may authorize it in the nomination issue at appointment or later. Record the reason and agreed responsibilities, then have an administrator grant and verify Write. Write applies to the entire repository. GitHub can count a Write holder's review toward a branch's required approvals. The project still requires [review by a relevant maintainer other than the PR author](#contributions-and-decisions).
 
-A Member can narrow their scope or step back by updating the nomination issue and handing off open work. To expand the scope, record the Member's consent, sponsorship, and independent confirmation in the same issue. For an involuntary change, a core maintainer gives the Member an opportunity to respond and records the decision. The sponsor or a core maintainer updates the roster. An administrator adjusts access to the new duties or, on departure, cancels any pending invitation and removes access granted solely for membership. Preserve access held for other responsibilities and historical credit. The [reconsideration process](#contributions-and-decisions) applies.
+A Member can narrow their scope or step back by updating the appointment record and handing off open work. To expand the scope, record the Member's consent, sponsorship, and independent confirmation in the same record. Keep internally confirmed appointments and changes in the internal record. For an involuntary change, a core maintainer gives the Member an opportunity to respond and records the decision. The sponsor or a core maintainer updates the roster. An administrator adjusts access to the new duties or, on departure, cancels any pending invitation and removes access granted solely for membership. Preserve access held for other responsibilities and historical credit. The [reconsideration process](#contributions-and-decisions) applies.
 
 ### Member roster
 
-Add one entry per approved Member with their GitHub handle, agreed area, effective date, and a link to the nomination decision. Mark former Members with their end date.
+For publicly nominated Members, record the GitHub handle, agreed area, effective date, and nomination decision. Mark former Members with their end date. For internally confirmed Members, use the separate minimal listing below.
+
+#### Public nominations
 
 | Member | Agreed responsibilities | Effective date | Nomination record |
 |---|---|---|---|
 | [@knqiufan](https://github.com/knqiufan) | Web platform: triage user-reported issues and verify fixes against the original reports. | 2026-12-01 | [Approval](https://github.com/antgroup/ai-vision/issues/111#issuecomment-7298394546), [recommendation](https://github.com/antgroup/ai-vision/issues/111#issuecomment-7297688153) |
 | [@XiaoFeiASK](https://github.com/XiaoFeiASK) | Web platform: triage user-reported issues and verify fixes against the original reports, initially in Trace views and Space settings. | 2026-12-08 | [Approval](https://github.com/antgroup/ai-vision/issues/253#issuecomment-7515725888), [sponsorship](https://github.com/antgroup/ai-vision/issues/253#issuecomment-7515451425) |
+
+#### Internally confirmed Members
+
+| GitHub handle | Project role | Public focus area |
+|---|---|---|
+| [kic635](https://github.com/kic635) | Project Member (OceanBase) | General project support |
+| [longbingljw](https://github.com/longbingljw) | Project Member (OceanBase) | Diagnosis |
+| [sc-source](https://github.com/sc-source) | Project Member (OceanBase) | Tracing |
 
 ## Contributor growth and future governance
 
