@@ -1316,25 +1316,42 @@ function producerLinksRead(
   )
 }
 
+// An oversized sibling can lose its tool attributes and have a display name
+// like "execute_tool skill_view". Its name alone cannot rule out a second load.
+function unresolvedHermesSibling(item: OTelSpan) {
+  if (item.contentUnavailableReason !== "span_payload_limit") return false
+  const attrs = item.attributes ?? {}
+  const tool = rawToolName(attrs)
+  return !tool || tool === "skill_view" || isHermesSkillView(attrs)
+}
+
 export function hermesSkillRelationCandidates(
   span: OTelSpan,
   outline: OTelSpan[]
 ): OTelSpan[] {
   if (!span.parent_span_id || !hermesSkillLoadNames(span).length) return []
-  const candidates = outline.filter(
-    (item) =>
-      item.span_id !== span.span_id &&
-      item.trace_id === span.trace_id &&
-      item.parent_span_id === span.parent_span_id &&
-      (rawToolName(item.attributes ?? {}) ?? item.name.toLowerCase()) ===
-        "skill_view"
-  )
-  // Bound the selected call to four reads (96 candidates). Above that budget,
-  // omit inferred relations because ownership depends on the entire sibling set.
-  return candidates.length <=
-    HERMES_SKILL_RELATION_BATCH_SIZE * MAX_HERMES_SKILL_RELATION_BATCHES
-    ? candidates
-    : []
+  const candidates: OTelSpan[] = []
+  for (const item of outline) {
+    if (
+      item.span_id === span.span_id ||
+      item.trace_id !== span.trace_id ||
+      item.parent_span_id !== span.parent_span_id
+    )
+      continue
+    if (unresolvedHermesSibling(item)) return []
+    if (
+      (rawToolName(item.attributes ?? {}) ?? item.name.toLowerCase()) !==
+      "skill_view"
+    )
+      continue
+    candidates.push(item)
+    if (
+      candidates.length >
+      HERMES_SKILL_RELATION_BATCH_SIZE * MAX_HERMES_SKILL_RELATION_BATCHES
+    )
+      return []
+  }
+  return candidates
 }
 
 function linkedEntryRead(
@@ -1461,6 +1478,10 @@ export function resolveSkillRelatedSpans(
         candidate.span_id !== span.span_id &&
         candidate.parent_span_id === span.parent_span_id
       ) {
+        if (unresolvedHermesSibling(candidate)) {
+          hermesOwners.clear()
+          break
+        }
         for (const owner of hermesSkillLoadNames(candidate)) {
           hermesOwners.delete(owner)
         }

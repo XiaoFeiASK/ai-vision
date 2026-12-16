@@ -75,6 +75,60 @@ class SigNozTraceProviderTests(SimpleTestCase):
 
     @patch("apps.core.trace_query.signoz.provider.get_space_model_prices", return_value=[])
     @patch.object(SignozTraceProvider, "_context")
+    def test_oversized_parent_keeps_complete_outline_and_direct_child_access(self, context, _prices):
+        from copy import deepcopy
+
+        client = Mock()
+        context.return_value = client, self.config
+        common = {
+            "trace_id": "trace-1", "start_time_unix_nano": "1000000000",
+            "resource": {"aivision.space.id": "space-1", "aivision.agent.id": "agent-1"},
+        }
+        parent = {
+            **common, "span_id": "root", "name": "oversized", "parent_span_id": "",
+            "attributes": {}, "source_row_revision": "1", "contentUnavailableReason": "span_payload_limit",
+            "outline_pricing_evidence": "clipped", "outline_environment_evidence": "clipped",
+        }
+        child = {
+            **common, "span_id": "child", "name": "model", "parent_span_id": "root",
+            "attributes": {"langfuse.observation.type": "GENERATION", "gen_ai.usage.total_tokens": 42},
+            "source_row_revision": "2", "outline_pricing_evidence": "complete",
+        }
+        outline = {
+            "traceId": "trace-1", "view": "outline", "spans": [parent, child],
+            # Even a contradictory whole-trace hint must not trigger a body read.
+            "fullPreviewAvailable": True,
+        }
+        count = {"traceId": "trace-1", "view": "count", "spanCount": 2}
+        params = {"from": 1000, "to": 2000, "agent_uuid": "agent-1"}
+        client.get.side_effect = [deepcopy(outline), count, deepcopy(outline), count]
+        query = TraceDetailQuery(self.space, self.user, {**params, "allow_outline": "1"}, "trace-1")
+        tree = self.provider.get_trace_detail(query)
+        self.assertTrue(tree["meta"]["complete"])
+        self.assertFalse(tree["meta"]["fullPreviewAvailable"])
+        self.assertEqual(tree["spans"][0]["contentUnavailableReason"], "span_payload_limit")
+        self.assertEqual(tree["spans"][1]["parent_span_id"], "root")
+        self.assertNotIn("contentUnavailableReason", tree["spans"][1])
+        self.assertIsNone(tree["semantics"]["reportedUsage"])
+        self.assertIsNone(tree["semantics"]["environment"])
+        client.post.return_value = {"spans": [
+            {**child, "attributes": {**child["attributes"], "langfuse.observation.output": "answer"}},
+        ]}
+        detail = self.provider.get_observation_detail(ObservationDetailQuery(
+            self.space, self.user, {**params, "lookup": "direct"}, "child", "trace-1",
+        ))
+        self.assertEqual(detail["attributes"]["langfuse.observation.output"], "answer")
+        self.assertEqual(detail["usage"]["total"], 42)
+        self.assertEqual(client.post.call_args.kwargs["payload"]["span_ids"], ["child"])
+
+        parent["resource"] = {"aivision.space.id": "space-1", "aivision.agent.id": "other"}
+        client.get.side_effect = [outline]
+        with self.assertRaises(TraceQueryServiceError) as error:
+            self.provider.get_trace_detail(query)
+        self.assertEqual(error.exception.code, 3019)
+
+    @patch("apps.core.trace_query.signoz.provider.get_space_model_prices", return_value=[])
+    @patch.object(SignozTraceProvider, "_context")
     def test_legacy_drawer_reuses_full_detail_and_checks_its_scoped_count(self, context, _prices):
         client = Mock()
         context.return_value = client, self.config

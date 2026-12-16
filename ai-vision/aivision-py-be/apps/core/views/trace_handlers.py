@@ -356,8 +356,10 @@ def _result_data_list(result):
     return []
 
 
-def _get_trace_item_id(item):
-    if not isinstance(item, dict):
+def _enrichment_trace_id(item):
+    # Both enrichment batches read full detail. Retrying a known oversized
+    # Trace here would fail an otherwise usable summary page.
+    if not isinstance(item, dict) or item.get("summaryPartial") is True:
         return None
     for key in ("trace_id", "traceId", "id"):
         value = item.get(key)
@@ -398,16 +400,16 @@ def enrich_list_with_io(data, space, user, query_params, source_system, max_trac
     items = data.get("data") if isinstance(data, dict) else data
     if not items or not isinstance(items, list):
         return data
-    trace_ids = [_get_trace_item_id(item) for item in items]
+    trace_ids = [_enrichment_trace_id(item) for item in items]
     trace_ids = [trace_id for trace_id in trace_ids if trace_id][:max_traces]
     if not trace_ids:
         return data
     io_result = query_trace_io_batch(space, user, trace_ids, query_params, source_system)
     io_list = _result_data_list(io_result)
     if io_list:
-        io_map = {item.get("id"): item for item in io_list}
+        io_map = {item["id"]: item for item in io_list if item.get("id")}
         for item in items:
-            io_item = io_map.get(_get_trace_item_id(item))
+            io_item = io_map.get(_enrichment_trace_id(item))
             if io_item:
                 item["input"] = io_item.get("input")
                 item["output"] = io_item.get("output")
@@ -418,16 +420,16 @@ def enrich_list_with_usage(data, space, user, query_params, source_system, max_t
     items = data.get("data") if isinstance(data, dict) else data
     if not items or not isinstance(items, list):
         return data
-    trace_ids = [_get_trace_item_id(item) for item in items]
+    trace_ids = [_enrichment_trace_id(item) for item in items]
     trace_ids = [trace_id for trace_id in trace_ids if trace_id][:max_traces]
     if not trace_ids:
         return data
     usage_result = query_trace_usage_batch(space, user, trace_ids, query_params, source_system)
     usage_list = _result_data_list(usage_result)
     if usage_list:
-        usage_map = {item.get("id"): item for item in usage_list}
+        usage_map = {item["id"]: item for item in usage_list if item.get("id")}
         for item in items:
-            usage_item = usage_map.get(_get_trace_item_id(item))
+            usage_item = usage_map.get(_enrichment_trace_id(item))
             if usage_item:
                 item["usage"] = usage_item.get("usage")
     return data

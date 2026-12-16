@@ -4,6 +4,7 @@ import json
 import logging
 import math
 import io
+import re
 import tempfile
 from contextvars import copy_context
 from dataclasses import replace
@@ -164,7 +165,7 @@ class _SigNozClient:
         return headers
 
     @staticmethod
-    def _decode(response: requests.Response) -> dict[str, Any]:
+    def _decode(response: requests.Response, *, bounded_content=False) -> dict[str, Any]:
         limit = positive_setting("AIVISION_TRACE_RESPONSE_MAX_BYTES", 32 * 1024 * 1024)
         try:
             if response.status_code == 404:
@@ -187,6 +188,13 @@ class _SigNozClient:
                     error = json.loads(error_body).get("error", {}) if len(error_body) <= 8192 else {}
                 except (ValueError, AttributeError, RecursionError):
                     error = {}
+                # Older stores ignore bounded_content and fail in the generic
+                # row reader. Only a list's exact body read may recover this way.
+                if (bounded_content and isinstance(error, dict) and error.get("code") == "invalid_input"
+                        and isinstance(error.get("message"), str)
+                        and re.fullmatch(r"query exceeds the [1-9][0-9]* row result limit; narrow the time range or filters",
+                                         error["message"])):
+                    raise TraceQueryServiceError("Trace exceeds the content-filter Span limit", 3036)
                 if (isinstance(error, dict) and error.get("code") == "invalid_input"
                         and isinstance(error.get("message"), str)
                         and error["message"].startswith("complete recovery window exceeds ")):
@@ -247,7 +255,7 @@ class _SigNozClient:
                 timeout=30,
                 stream=True,
             )
-            return self._decode(response)
+            return self._decode(response, bounded_content=(params or {}).get("bounded_content") == "1")
 
     def session_recovery(self, *, params):
         from .session_recovery import (
@@ -589,6 +597,22 @@ class SignozTraceProvider:
         from .pagination import query_trace_page
         return query_trace_page(self, query)
 
+    def _exact_content_result(self, query, *, facets_only, allow_preparation):
+        from .content_trace import query_content_window
+
+        try:
+            scoped_window = query_content_window(self, query, facets_only=facets_only, bounded_content=allow_preparation)
+            if scoped_window is None:
+                return None
+            render = self._facet_window if facets_only else self._list_trace_window
+            return render(query, *scoped_window)
+        except TraceQueryServiceError as exc:
+            # A single body or media scan can exceed its limit. Release the
+            # detail before trying the same scoped predicate against summaries.
+            if exc.code != 3036 or not allow_preparation or request_byte_budget_exhausted():
+                raise
+            return None
+
     def query_traces(self, query: TraceListQuery) -> dict[str, Any]:
         from ..content import parse_content_filter
         from ..native_query import (
@@ -607,10 +631,9 @@ class SignozTraceProvider:
         if mode != "raw" and bounded:
             frozen = replace(frozen, query_params=summary_params(frozen.query_params))
         if parse_content_filter(frozen.query_params).active:
-            from .content_trace import query_content_window
-            scoped_window = query_content_window(self, frozen)
-            if scoped_window is not None:
-                return self._list_trace_window(frozen, *scoped_window)
+            exact = self._exact_content_result(frozen, facets_only=False, allow_preparation=mode != "raw" and bounded)
+            if exact is not None:
+                return exact
         if mode == "raw":
             return self._query_traces_legacy(frozen)
         try:
@@ -701,26 +724,31 @@ class SignozTraceProvider:
                 "agent_uuid": query.agent_uuid, "agent_product": query.agent_product}}
 
     def list_facets(self, query: TraceListQuery) -> dict[str, Any]:
+        from .list_preparation import ordinary_list, query_prepared_list
         from .read_model import facet_result, query_read_model
         from .query_control import query_mode
         mode = query_mode()
         frozen = replace(query, query_params=self._freeze_window_params(query))
         if mode == "raw":
             return self._list_facets_legacy(frozen)
-        from .content_trace import query_content_window
-        scoped_window = query_content_window(self, frozen, facets_only=True)
-        if scoped_window is not None:
-            return self._facet_window(frozen, *scoped_window)
+        bounded = ordinary_list(frozen.query_params)
+        exact = self._exact_content_result(frozen, facets_only=True, allow_preparation=bounded)
+        if exact is not None:
+            return exact
         witness = replace(frozen, query_params={
             **frozen.query_params, "page": 1, "limit": 1, "fields": ["trace_id"]})
-        candidate, diagnostic = query_read_model(self, witness, bounded_summary=True)
+        try:
+            candidate, diagnostic = query_read_model(self, witness, bounded_summary=True)
+        except TraceQueryServiceError as exc:
+            if exc.code != 3036 or not bounded or request_byte_budget_exhausted():
+                raise
+            candidate, diagnostic = None, {"state": "fallback", "reason": "page_capacity"}
         if candidate is not None:
             projected = facet_result(candidate)
             if projected is not None:
                 projected["meta"]["readModel"] = {"mode": mode, **diagnostic}
                 return projected
             diagnostic = {"state": "fallback", "reason": "facet_window_count_unavailable"}
-        from .list_preparation import query_prepared_list
         result = facet_result(query_prepared_list(self, witness))
         result["meta"]["readModel"] = {"mode": mode, **diagnostic}
         return result
@@ -837,7 +865,12 @@ class SignozTraceProvider:
                               "timeBoundary": "fromInclusiveToExclusive"}
             is_outline = result.get("view") == "outline"
             if is_outline:
-                result["meta"]["fullPreviewAvailable"] = result.pop("fullPreviewAvailable", None) is True
+                # Completeness proves membership only. Keep per-span exclusions
+                # on the tree and never fetch all bodies when one is unavailable.
+                result["meta"]["fullPreviewAvailable"] = (
+                    result.pop("fullPreviewAvailable", None) is True
+                    and not any(span.get("contentUnavailableReason") for span in spans)
+                )
             from apps.core.trace_query.semantics.observations import project_native_trace
             prices = get_space_model_prices(query.space) if prices is None else prices
             canonical = project_native_trace(result, project_id=str(query.space.uuid), prices=prices)

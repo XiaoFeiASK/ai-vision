@@ -292,6 +292,7 @@ function plainToolName(
 ): string | null {
   if (
     !span ||
+    span.contentUnavailableReason ||
     node.children.length ||
     span.parent_span_id !== parentId ||
     resolveSpanKind(span) !== "tool" ||

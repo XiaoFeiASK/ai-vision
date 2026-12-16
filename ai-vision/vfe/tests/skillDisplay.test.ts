@@ -1274,6 +1274,27 @@ test("Hermes links explicitly owned companion reads without counting them as loa
     attributes: { ...file.attributes, "gen_ai.skill.name": null },
   }
   const spans = [load, file, missing, otherTurn, noOwner]
+  const clipped = {
+    ...load,
+    span_id: "clipped",
+    name: "execute_tool skill_view",
+    attributes: {},
+    contentUnavailableReason: "span_payload_limit" as const,
+  }
+  for (const sibling of [
+    clipped,
+    { ...clipped, parent_span_id: otherTurn.parent_span_id },
+    { ...clipped, trace_id: "other-trace" },
+    { ...clipped, attributes: { "gen_ai.tool.name": "unrelated" } },
+  ]) {
+    const group = [load, file, sibling]
+    const expected = sibling === clipped ? [] : [file]
+    assert.deepEqual(hermesSkillRelationCandidates(load, group), expected)
+    assert.deepEqual(
+      resolveSkillRelatedSpans(load, group).files.map(({ span }) => span),
+      expected
+    )
+  }
   assert.deepEqual(resolveCountedSkillSpans(spans).counted, [load])
   assert.deepEqual(resolveCountedSkillSpans(spans).failedReads, [missing])
   assert.deepEqual(
@@ -1318,7 +1339,7 @@ test("Hermes links explicitly owned companion reads without counting them as loa
   )
 })
 
-test("Hermes relation discovery declines a same-parent set beyond four 24-span batches", () => {
+test("Hermes relation discovery skips oversized siblings and sets beyond four 24-span batches", () => {
   const load = {
     trace_id: "trace-hermes",
     span_id: "load",
@@ -1346,6 +1367,14 @@ test("Hermes relation discovery declines a same-parent set beyond four 24-span b
   )
   assert.deepEqual(
     hermesSkillRelationCandidates(load, [load, ...candidates]),
+    []
+  )
+  assert.deepEqual(
+    hermesSkillRelationCandidates(load, [
+      load,
+      candidates[0],
+      { ...candidates[1], contentUnavailableReason: "span_payload_limit" },
+    ]),
     []
   )
 })

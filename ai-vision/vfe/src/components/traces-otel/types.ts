@@ -16,6 +16,8 @@ export interface OTelSpan {
   span_id: string
   /** Opaque storage revision shared by bounded outline and preview reads. */
   source_row_revision?: string
+  /** The node belongs in the tree, but its body cannot be read. */
+  contentUnavailableReason?: "span_payload_limit"
   parent_span_id?: string
   name: string
   kind?: string
@@ -77,6 +79,8 @@ export interface NativeTraceUsageEvidence {
 }
 
 export interface NativeTraceListItem extends NativeTraceUsageEvidence {
+  summaryPartial?: boolean
+  summaryReason?: string
   matchedContentTypes?: TraceContentType[]
   io?: NativeIOItem
   ioPreview?: NativeTraceIOPreview | null
@@ -143,7 +147,14 @@ export interface NativeTraceListResponse {
     limit: number
     totalItems: number
     totalPages: number
-    /** False means legacy storage cannot provide canonical environment facets. */
+    /** Summary limits in the authorized time window, before filters. */
+    partialItems?: number
+    /** Excluded from results because their filter match is unknown. */
+    incompleteItems?: number
+    complete?: boolean
+    /** Too many distinct values to offer a complete picker in this window. */
+    unavailableFacets?: (keyof TraceFacets)[]
+    /** Legacy storage or a read limit can leave these values incomplete. */
     environmentFacetsComplete?: boolean
     /** Complete canonical SDK user identity facets for this query scope. */
     userIdentityFacetsComplete?: boolean

@@ -308,7 +308,7 @@ test("a filtered large outline locates body-only PDF evidence without preloading
 
 test("large trace loads its complete outline and reads only the selected node", async ({
   page,
-}) => {
+}, testInfo) => {
   const language = "en-US"
   const spaceId = "space-a"
   const traceId = trace.traceId
@@ -341,6 +341,9 @@ test("large trace loads its complete outline and reads only the selected node", 
         ...trace.spans[4],
         span_id: `node-${index + 1}`,
         name: `Outline node ${index + 1}`,
+        ...(index === 4 && {
+          contentUnavailableReason: "span_payload_limit" as const,
+        }),
         status:
           index === 2
             ? { code: "STATUS_CODE_ERROR", message: "Native fixture error" }
@@ -387,6 +390,11 @@ test("large trace loads its complete outline and reads only the selected node", 
         return route.fulfill({
           status: 413,
           json: { code: 413, message: "Synthetic node exceeds loading limit" },
+        })
+      }
+      if (url.pathname === `${endpoint}/span/node-6/detail`) {
+        return route.fulfill({
+          json: { code: 3036, message: "Synthetic node exceeds loading limit" },
         })
       }
       return route.fulfill({
@@ -475,8 +483,23 @@ test("large trace loads its complete outline and reads only the selected node", 
   assertScope(traceReads[0].searchParams)
   expect(spanReads).toEqual([])
 
-  await node(1).click()
   const panel = drawer.getByTestId("native-span-detail")
+  const limitMessage = uiText(language, "traceLabels.spanTooLarge")
+  await expect(node(5)).toContainText(
+    uiText(language, "traceLabels.spanContentLimit")
+  )
+  await node(5).click()
+  await expect(panel).toContainText(limitMessage)
+  await expect(panel).toContainText("node-5")
+  await expect(panel.getByTestId("span-missing-content")).toHaveCount(0)
+  await expect(tree.getByTestId("native-chain-span")).toHaveCount(152)
+  expect(spanReads).toEqual([])
+  await page.screenshot({
+    path: testInfo.outputPath("oversized-span.png"),
+    animations: "disabled",
+  })
+
+  await node(1).click()
   await expect(panel.getByTestId("trace-io-output")).toContainText(
     "Enhanced synthetic output"
   )
@@ -506,6 +529,12 @@ test("large trace loads its complete outline and reads only the selected node", 
   await expect(tree.getByTestId("native-chain-span")).toHaveCount(152)
   expect(spanReads).toHaveLength(3)
   expect(spanReads[2].pathname).toBe(`${endpoint}/span/node-2/detail`)
+
+  await node(6).click()
+  await expect(panel).toContainText("node-6")
+  await expect(panel).toContainText(limitMessage)
+  await expect(tree.getByTestId("native-chain-span")).toHaveCount(152)
+  expect(spanReads).toHaveLength(4)
 
   await node(1).click()
   await expect(panel.getByTestId("trace-io-output")).toContainText(
@@ -1284,12 +1313,36 @@ const fullPreview = (mode: string): NativeTraceDetailResponse => ({
 async function openSmallOutline(
   page: Page,
   fullPreviewAvailable: boolean,
-  servePreview: (route: Route) => Promise<void>
+  servePreview: (route: Route) => Promise<void>,
+  limitedSpanId?: string
 ) {
   const language = "en-US"
   const endpoint = `/api/v1/spaces/space-a/signoz/trace/${trace.traceId}`
   const reads: URL[] = []
   const selectedReads: URL[] = []
+  const meta: NonNullable<NativeTraceDetailResponse["meta"]> = {
+    ...previewMeta,
+    fullPreviewAvailable,
+    canReadSensitiveContent: true,
+  }
+  const outline = {
+    traceId: trace.traceId,
+    view: "outline",
+    meta,
+    spans: versionedSpans.map(
+      (span): OTelSpan => ({
+        ...span,
+        ...(span.span_id === limitedSpanId && {
+          contentUnavailableReason: "span_payload_limit",
+        }),
+        attributes: {},
+      })
+    ),
+  } satisfies NativeTraceDetailResponse
+  const plainBody = {
+    ...versionedSpans[4],
+    attributes: { "output.value": "Direct node body" },
+  }
   await prepare(page, language)
   const fixture = await mcpPage(page, { traceDetail: true, navigate: false })
   await page.route(
@@ -1298,20 +1351,7 @@ async function openSmallOutline(
       const url = new URL(route.request().url())
       reads.push(url)
       if (url.searchParams.has("allow_outline")) {
-        return route.fulfill({
-          json: {
-            code: 0,
-            data: {
-              traceId: trace.traceId,
-              view: "outline",
-              meta: { ...previewMeta, fullPreviewAvailable },
-              spans: versionedSpans.map((span) => ({
-                ...span,
-                attributes: {},
-              })),
-            },
-          },
-        })
+        return route.fulfill({ json: { code: 0, data: outline } })
       }
       return servePreview(route)
     }
@@ -1320,15 +1360,7 @@ async function openSmallOutline(
     (url) => url.pathname === `${endpoint}/span/plain/detail`,
     (route) => {
       selectedReads.push(new URL(route.request().url()))
-      return route.fulfill({
-        json: {
-          code: 0,
-          data: {
-            ...trace.spans[4],
-            attributes: { "output.value": "Direct node body" },
-          },
-        },
-      })
+      return route.fulfill({ json: { code: 0, data: plainBody } })
     }
   )
   await page.route("**/signoz/traces/list", (route) =>
@@ -1373,8 +1405,92 @@ async function openSmallOutline(
   await expect(tree.getByTestId("native-chain-span")).toHaveCount(
     trace.spans.length
   )
-  return { drawer, tree, reads, selectedReads, fixture }
+  return { drawer, tree, reads, selectedReads, fixture, outline, plainBody }
 }
+
+test("reopening a trace respects current permission, node limits and source revisions", async ({
+  page,
+}) => {
+  const { drawer, tree, selectedReads, fixture, outline, plainBody } =
+    await openSmallOutline(page, false, (route) => route.abort(), "root")
+  const panel = drawer.getByTestId("native-span-detail")
+  const plain = tree.locator('[data-span-id="plain"]')
+  const node = outline.spans.find((span) => span.span_id === "plain")!
+  const reopen = async () => {
+    await page.keyboard.press("Escape")
+    await expect(drawer).toBeHidden()
+    await page.getByRole("row").filter({ hasText: "Small trace row" }).click()
+    await plain.click()
+  }
+  await plain.click()
+  await expect(panel).toContainText("Direct node body")
+  await tree.locator('[data-span-id="root"]').click()
+  await expect(panel).toContainText(uiText("en-US", "traceLabels.spanTooLarge"))
+  await plain.click()
+  await expect(panel).toContainText("Direct node body")
+  expect(selectedReads).toHaveLength(1)
+
+  node.contentUnavailableReason = "span_payload_limit"
+  await reopen()
+  await expect(panel).toContainText(uiText("en-US", "traceLabels.spanTooLarge"))
+  await expect(panel).not.toContainText("Direct node body")
+  expect(selectedReads).toHaveLength(1)
+
+  delete node.contentUnavailableReason
+  outline.meta.canReadSensitiveContent = false
+  plainBody.attributes["output.value"] = "Filtered body"
+  await reopen()
+  await expect(panel).toContainText("Filtered body")
+  await expect(panel).not.toContainText("Direct node body")
+  expect(selectedReads).toHaveLength(2)
+
+  node.source_row_revision = "new-revision"
+  await reopen()
+  await expect(
+    drawer.getByText(uiText("en-US", "traceLabels.spanChanged"))
+  ).toBeVisible()
+  await expect(panel).toHaveCount(0)
+  expect(selectedReads).toHaveLength(3)
+  plainBody.source_row_revision = node.source_row_revision
+  plainBody.attributes["output.value"] = "Updated filtered body"
+  await reopen()
+  await expect(panel).toContainText("Updated filtered body")
+  expect(selectedReads).toHaveLength(4)
+  expect(fixture.unexpected).toEqual([])
+})
+
+test("an oversized root prevents an unsafe full preview and keeps children available in all views", async ({
+  page,
+}) => {
+  const { drawer, tree, reads, selectedReads, fixture } =
+    await openSmallOutline(
+      page,
+      true,
+      (route) => route.fulfill({ status: 413 }),
+      "root"
+    )
+  const marker = uiText("en-US", "traceLabels.spanContentLimit")
+  await tree.locator('[data-span-id="root"]').click()
+  await expect(drawer.getByTestId("native-span-detail")).toContainText(
+    uiText("en-US", "traceLabels.spanTooLarge")
+  )
+  for (const mode of ["graph", "timeline", "chain"]) {
+    await drawer
+      .getByRole("radio", {
+        name: uiText("en-US", `traceLabels.${mode}`),
+        exact: true,
+      })
+      .click()
+    await expect(tree.getByText(marker, { exact: true })).toBeVisible()
+  }
+  await tree.locator('[data-span-id="plain"]').click()
+  await expect(drawer.getByTestId("trace-io-output")).toContainText(
+    "Direct node body"
+  )
+  expect(reads).toHaveLength(1)
+  expect(selectedReads).toHaveLength(1)
+  expect(fixture.unexpected).toEqual([])
+})
 
 test("a certified small trace keeps nodes usable while loading complete mode-specific content", async ({
   page,
@@ -1553,6 +1669,57 @@ const denySpaceAccess = (route: Route) =>
       data: null,
     },
   })
+
+test("a pending node read cannot affect a reopened outline", async ({
+  page,
+}) => {
+  const { drawer, tree, selectedReads, fixture } = await openSmallOutline(
+    page,
+    false,
+    (route) => route.abort(),
+    "root"
+  )
+  const path = "**/span/plain/detail*"
+  const first = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  await page.route(
+    path,
+    async (route) => {
+      first.resolve()
+      await release.promise
+      await denySpaceAccess(route)
+    },
+    { times: 1 }
+  )
+  const plain = tree.locator('[data-span-id="plain"]')
+  try {
+    await plain.click()
+    await first.promise
+    await page.keyboard.press("Escape")
+    await expect(drawer).toBeHidden()
+    await page.getByRole("row").filter({ hasText: "Small trace row" }).click()
+    await plain.click()
+    const panel = drawer.getByTestId("native-span-detail")
+    await expect(panel).toContainText("Direct node body")
+    const late = page.waitForResponse(
+      (response) =>
+        response.url().includes("/span/plain/detail") &&
+        response.status() === 400
+    )
+    release.resolve()
+    await (await late).finished()
+    await tree.locator('[data-span-id="root"]').click()
+    await expect(panel).toContainText(
+      uiText("en-US", "traceLabels.spanTooLarge")
+    )
+    await plain.click()
+    await expect(panel).toContainText("Direct node body")
+    expect(selectedReads).toHaveLength(1)
+    expect(fixture.unexpected).toEqual([])
+  } finally {
+    release.resolve()
+  }
+})
 
 for (const deniedRead of ["preview", "selected span"] as const) {
   test(`a denied Original ${deniedRead} evicts cached Enhanced content and closes the trace`, async ({

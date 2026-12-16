@@ -253,6 +253,36 @@ class OpenAPITraceViewTests(SpaceKeySimpleTestCase):
             None,
         )
 
+    @patch("apps.core.views.openapi_trace._log_access")
+    @patch("apps.core.views.trace_handlers.query_trace_usage_batch")
+    @patch("apps.core.views.trace_handlers.query_trace_io_batch")
+    @patch("apps.core.views.openapi_trace.query_trace_list")
+    @patch("apps.core.views.openapi_trace.check_space_key_access")
+    def test_trace_list_enrichment_skips_partial_rows(
+        self, check_access, query_list, query_io, query_usage, _log_access
+    ):
+        check_access.return_value = (self.space, None)
+        partial = {"trace_id": "large", "summaryPartial": True, "summaryReason": "source_trace_payload_limit"}
+        query_io.return_value = {"data": [{"id": "ok", "input": "hello", "output": "world"}]}
+        query_usage.return_value = {"data": [{"id": "ok", "usage": {"total_tokens": 3}}]}
+        request = SimpleNamespace(
+            data={}, query_params={"io": "true", "usage": "true"},
+            auth_type="space_key", auth=SimpleNamespace(creator=self.user),
+        )
+        for rows in ([partial.copy(), {"trace_id": "ok"}], [partial.copy()]):
+            query_list.return_value = {"data": rows, "meta": {"partialItems": 1}}
+            response = OpenAPITraceListView().post(request, space_id="space-1", agent_product="Codex")
+            self.assertEqual(response.status_code, 200)
+            result = response.data["data"]
+            self.assertEqual(result["data"][0], partial)
+            self.assertEqual(result["meta"]["partialItems"], 1)
+            if len(rows) == 2:
+                self.assertEqual(result["data"][1]["input"], "hello")
+                self.assertEqual(result["data"][1]["usage"], {"total_tokens": 3})
+        for batch in (query_io, query_usage):
+            batch.assert_called_once()
+            self.assertEqual(batch.call_args.args[2], ["ok"])
+
     @patch("apps.core.views.openapi_trace.query_trace_list")
     @patch("apps.core.views.openapi_trace.check_space_key_access")
     def test_trace_list_filter_validation_error_returns_json_400(

@@ -4,7 +4,10 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from django.test import SimpleTestCase, override_settings
+from requests import HTTPError
 
+from apps.core.tests.test_trace_query_memory import response
+from apps.core.trace_query.memory_budget import consume_bytes, query_memory_scope
 from apps.core.trace_query.native_query import NativeTraceWindow
 from apps.core.trace_query.service import TraceQueryService
 from apps.core.trace_query.signoz.provider import SignozTraceProvider, _SigNozClient
@@ -66,10 +69,12 @@ class ExactContentTraceTests(SimpleTestCase):
         self.assertEqual(params, {
             "space_id": "space-1", "agent_product": "Codex", "user": "collector-user",
             "from": 1000, "to": 2000, "media_view": "1", **({"view": "count"} if "view" in params else {}),
+            **({"bounded_content": "1"} if "bounded_content" in params else {}),
             **({"filters": params["filters"]} if "filters" in params else {}),
         })
         return self.count if "view" in params else self.detail
 
+    @override_settings(AIVISION_QUERY_MODE="auto")
     def test_exact_keyword_matches_nonroot_content_and_combines_canonical_predicates(self):
         # A raw-window call in this fixture would fail before fetching any rows,
         # because another trace has an over-budget body.
@@ -88,6 +93,8 @@ class ExactContentTraceTests(SimpleTestCase):
         self.assertEqual(self.client.get.call_count, 6)
         self.assertEqual([(call.kwargs["params"].get("view"), "filters" in call.kwargs["params"])
                           for call in self.client.get.call_args_list], [("count", True), (None, True), ("count", False)] * 2)
+        self.assertEqual([call.kwargs["params"].get("bounded_content")
+                          for call in self.client.get.call_args_list], [None, "1", None] * 2)
 
     def test_outline_hints_use_authorized_sources_from_the_existing_large_trace_read(self):
         root, report = self.detail["spans"]
@@ -181,6 +188,7 @@ class ExactContentTraceTests(SimpleTestCase):
         self.assertEqual(result["meta"]["queryMode"], "exact_trace")
         self.assertEqual(result["data"][0]["matchedContentTypes"], ["pdf"])
         self.assertEqual(self.client.get.call_count, 3)
+        self.assertTrue(all("bounded_content" not in call.kwargs["params"] for call in self.client.get.call_args_list))
 
     def test_exact_alias_composes_with_content_misses_and_out_of_range_page(self):
         self.client.get.side_effect = self.read_only_target
@@ -276,7 +284,7 @@ class ExactContentTraceTests(SimpleTestCase):
         self.assertEqual(snapshot.call_count, 2)
         self.assertTrue(all(call.kwargs["raw"] for call in snapshot.call_args_list))
 
-    def test_authoritative_absence_is_complete_and_capacity_failure_propagates(self):
+    def test_authoritative_absence_is_complete(self):
         self.client.get.return_value = {**self.count, "spanCount": 0}
         result = self.provider.query_traces(self.query())
         self.assertEqual(result["data"], [])
@@ -284,13 +292,138 @@ class ExactContentTraceTests(SimpleTestCase):
         self.assertTrue(result["meta"]["complete"])
         self.assertTrue(all(not values for values in result["facets"].values()))
         self.assertEqual(self.client.get.call_args.args, (self.detail_path,))
-        self.client.reset_mock()
+        self.client.post.assert_not_called()
+
+    @override_settings(AIVISION_QUERY_MODE="raw")
+    def test_raw_capacity_failure_propagates(self):
         self.client.get.side_effect = [self.count, TraceQueryServiceError("Trace response exceeds the byte budget", 3036)]
         with self.assertRaises(TraceQueryServiceError) as error:
             self.provider.query_traces(self.query())
         self.assertEqual(error.exception.code, 3036)
         self.assertIn("The selected Trace", error.exception.message)
         self.assertEqual(self.client.get.call_count, 2)
+        self.client.post.assert_not_called()
+        self.assertNotIn("bounded_content", self.client.get.call_args.kwargs["params"])
+
+    @override_settings(AIVISION_QUERY_MODE="auto")
+    def test_exact_row_limit_skips_body_and_prepares_only_with_original_predicate(self):
+        self.client.get.return_value = {**self.count, "spanCount": 10001}
+        self.client._native_performance_capabilities = {"prepared_content_sources": True}
+        self.client.post.return_value = {"supported": False, "reason": "preparation_not_found"}
+        for method in (self.provider.query_traces, self.provider.list_facets):
+            self.client.reset_mock()
+            with self.assertRaises(TraceQueryServiceError) as error:
+                method(self.query())
+            self.assertEqual(error.exception.code, 3039)
+            self.client.get.assert_called_once()
+            self.assertEqual(self.client.get.call_args.kwargs["params"]["view"], "count")
+            body = self.client.post.call_args.kwargs["payload"]
+            self.assertEqual(body["agent_uuid"], "agent-1")
+            self.assertEqual(body["query_spec"]["keyword"], self.trace_id)
+            self.assertEqual(body["query_spec"]["content_types"], "pdf")
+
+    @override_settings(AIVISION_QUERY_MODE="auto")
+    def test_legacy_row_limit_is_only_capacity_for_a_bounded_content_body(self):
+        client = _SigNozClient({"endpoint": "http://example.invalid"})
+        client._native_performance_capabilities = {"prepared_content_sources": True}
+        self.provider._context.return_value = client, self.config
+        message = "query exceeds the 500 row result limit; narrow the time range or filters"
+
+        def rejected(text):
+            return response(json.dumps({"error": {"code": "invalid_input", "message": text}}).encode(), status=400)
+
+        with patch("requests.get", return_value=rejected(message)) as get, patch.object(
+            client, "post", return_value={"supported": False, "reason": "preparation_not_found"},
+        ) as post:
+            with self.assertRaises(TraceQueryServiceError) as error:
+                self.provider.query_traces(self.query(agent_uuid=None))
+            self.assertEqual(error.exception.code, 3039)
+            self.assertEqual(get.call_args.kwargs["params"]["bounded_content"], "1")
+            post.assert_called_once()
+        for raw, text in ((True, message), (False, "invalid filter"), (False, message + " (other)")):
+            with override_settings(AIVISION_QUERY_MODE="raw" if raw else "auto"), patch(
+                "requests.get", return_value=rejected(text),
+            ), patch.object(client, "post") as post:
+                with self.assertRaises(HTTPError):
+                    self.provider.query_traces(self.query(agent_uuid=None))
+                post.assert_not_called()
+
+    @override_settings(AIVISION_QUERY_MODE="auto")
+    def test_exact_body_and_inspection_limits_recover_both_lists_and_facets_with_original_scope(self):
+        def prepared_unknown(path, *, payload, headers):
+            scope = {key: value for key, value in payload.items() if key != "query_spec"}
+            contract = "native-trace-list-prepared-v1"
+            proof = {"query_id": "a" * 64, "query_spec": payload["query_spec"]}
+            return {
+                **proof, "supported": True, "contract": contract, "state": "ready", "scope": scope,
+                "data": [], "facets": {"env": [], "scene": [], "username": [], "tags": []},
+                "meta": {**proof, **scope, "complete": True, "singleSnapshot": True, "queryContract": contract,
+                         "page": 1, "limit": 1, "totalItems": 0, "totalPages": 0, "windowTotalItems": 1,
+                         "partialItems": 1, "incompleteItems": 1},
+            }
+
+        self.client._native_performance_capabilities = {"prepared_content_sources": True}
+        self.client.post.side_effect = prepared_unknown
+        viewer = replace(self.query(content_types="pdf,mcp", content_mode="any"), allow_sensitive_media=False)
+        for method in (self.provider.query_traces, self.provider.list_facets):
+            for query in (viewer, self.query()):
+                with self.subTest(method=method.__name__, media=query.allow_sensitive_media), patch(
+                    "apps.core.trace_query.content._MAX_MEDIA_SCAN_NODES", 1,
+                ):
+                    self.client.reset_mock()
+                    self.client.get.side_effect = (
+                        self.read_only_target if query.allow_sensitive_media
+                        else [self.count, TraceQueryServiceError("Trace response exceeds capacity", 3036)]
+                    )
+                    result = method(query)
+                    self.assertFalse(result["meta"]["complete"])
+                    self.assertEqual(result["meta"]["incompleteItems"], 1)
+                    self.assertNotIn("matchedContentSources", result["meta"])
+                    self.client.post.assert_called_once()
+                    call = self.client.post.call_args
+                    self.assertTrue(call.args[0].endswith("/list-prepare"))
+                    body = call.kwargs["payload"]
+                    self.assertEqual((body["space_id"], body["user"], body["agent_product"], body["agent_uuid"]),
+                                     ("space-1", "collector-user", "Codex", "agent-1"))
+                    self.assertEqual((body["from"], body["to"]), (1000, 2000))
+                    self.assertEqual(body["query_spec"]["keyword"], self.trace_id)
+                    self.assertEqual(body["query_spec"]["content_types"], query.get_param("content_types"))
+                    self.assertIs(body["query_spec"]["_allow_sensitive_media"], query.allow_sensitive_media)
+
+    @override_settings(AIVISION_QUERY_MODE="auto")
+    def test_facet_witness_capacity_uses_preparation_without_retrying_a_raw_window(self):
+        query = self.query(keyword=self.trace_id[:8], content_types="", content_direction="any")
+        self.client.get.side_effect = TraceQueryServiceError("Summary row too large", 3036)
+        self.client.post.return_value = {"supported": False, "reason": "preparation_not_found"}
+        with self.assertRaises(TraceQueryServiceError) as error:
+            self.provider.list_facets(query)
+        self.assertEqual(error.exception.code, 3039)
+        self.client.get.assert_called_once()
+        self.client.post.assert_called_once()
+        self.assertTrue(self.client.post.call_args.args[0].endswith("/list-prepare"))
+        self.client.reset_mock()
+        with query_memory_scope(max_bytes=1), self.assertRaises(TraceQueryServiceError) as error:
+            consume_bytes(1)
+            self.provider.list_facets(query)
+        self.assertEqual(error.exception.code, 3036)
+        self.client.post.assert_not_called()
+
+    @override_settings(AIVISION_QUERY_MODE="auto")
+    def test_exact_capacity_does_not_mask_request_budget_or_non_list_and_scope_errors(self):
+        member = self.query(purpose="session_members", trace_id=self.trace_id)
+        for method in (self.provider.query_traces, self.provider.list_facets):
+            for query, code, exhausted in (
+                (self.query(), 3036, True), (member, 3036, False), (self.query(), 3035, False),
+                (self.query(), 3037, False), (self.query(), 3011, False),
+            ):
+                with self.subTest(method=method.__name__, code=code, exhausted=exhausted), query_memory_scope(max_bytes=1):
+                    if exhausted:
+                        consume_bytes(1)
+                    self.client.get.side_effect = [self.count, TraceQueryServiceError("Unable to read Trace", code)]
+                    with self.assertRaises(TraceQueryServiceError) as error:
+                        method(query)
+                    self.assertEqual(error.exception.code, code)
+                    self.client.post.assert_not_called()
 
     def test_inconsistent_scope_or_incomplete_bodies_fail_closed(self):
         root, child = self.detail["spans"]

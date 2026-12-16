@@ -14,7 +14,12 @@ import {
 } from "@/components/ui/hover-card"
 import type { GraphNode } from "./graph-utils"
 import { formatDurationMs } from "../format"
-import { ErrorBadge, ModelBadge, TraceBadge } from "../shared/TraceBadge"
+import {
+  ErrorBadge,
+  ModelBadge,
+  SpanContentLimitBadge,
+  TraceBadge,
+} from "../shared/TraceBadge"
 import {
   PowerContextSpanIcon,
   POWER_CONTEXT_SPAN_COLOR,
@@ -219,6 +224,9 @@ function AgentGraphNodeComponent({ data, selected }: NodeProps) {
           ) : null}
           <div className="flex items-center gap-2 text-xs text-muted-foreground">
             {latencyStr && <span>{latencyStr}</span>}
+            {node.contentUnavailableReason === "span_payload_limit" && (
+              <SpanContentLimitBadge />
+            )}
             {node.hasUsage && (
               <span className="min-w-0 truncate" title={usageText}>
                 {usageText}
