@@ -373,6 +373,45 @@ test("complete canonical environment facets remain immediately usable without an
   expect(fixture.unexpected).toEqual([])
 })
 
+test("a lazy option limit keeps other canonical values without retrying the window", async ({
+  page,
+}) => {
+  const fixture = await tracePage(page)
+  let reads = 0
+  await page.route("**/signoz/traces/facets", (route) => {
+    reads++
+    return route.fulfill({
+      json: {
+        code: 0,
+        data: {
+          data: {
+            env: [],
+            scene: [],
+            tags: [],
+            username: [{ value: "available-user", count: 1 }],
+          },
+          meta: {
+            complete: true,
+            environmentFacetsComplete: false,
+            unavailableFacets: ["env"],
+          },
+        },
+      },
+    })
+  })
+  await openFacet(page, "environment")
+  await expect(
+    page.getByText(uiText("en-US", "traceFilters.tooManyValues"))
+  ).toBeVisible()
+  await expect(page.getByRole("alert")).toHaveCount(0)
+  await openFacet(page, "username")
+  await expect(
+    page.getByRole("option", { name: /available-user/ })
+  ).toBeVisible()
+  expect(reads).toBe(1)
+  await expect(fixture.row).toBeVisible()
+})
+
 for (const [dimension, value] of [
   ["environment", "local"],
   ["username", "reviewer"],

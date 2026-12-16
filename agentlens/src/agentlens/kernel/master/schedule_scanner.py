@@ -3,10 +3,12 @@ from collections.abc import Callable
 from datetime import datetime
 
 from croniter import croniter
+from sqlalchemy.exc import DBAPIError
 
 from agentlens.domain.enums import JobStatus, JobTriggerType, TaskStatus
 from agentlens.domain.errors import Validation
 from agentlens.domain.task import Task
+from agentlens.infra.ob.engine import is_lock_conflict
 from agentlens.infra.ob.tables.dataset_table import DatasetTable
 from agentlens.infra.ob.tables.diagnoser_table import DiagnoserTable
 from agentlens.infra.ob.tables.job_table import JobTable
@@ -69,9 +71,11 @@ class ScheduleScanner:
                         expected_cron=cron,
                         expected_modified=job.gmt_modified,
                     )
-                except Validation as exc:
-                    # A rejected definition/policy belongs to this Job. Release
-                    # its freeze locks and allow unrelated Spaces to schedule.
+                except (Validation, DBAPIError) as exc:
+                    if isinstance(exc, DBAPIError) and not is_lock_conflict(exc):
+                        raise
+                    # Release this Job's locks and let the next tick recheck it.
+                    # Other Spaces can still schedule in this tick.
                     self.jobs.s.rollback()
                     if self.tasks.s is not self.jobs.s:
                         self.tasks.s.rollback()

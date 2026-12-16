@@ -18,6 +18,7 @@ from ..semantics.observations import timestamp_ns
 from ..types import TraceQueryServiceError
 
 _TRACE_ID = re.compile(r"[a-fA-F0-9]{32}")
+_MAX_EXACT_CONTENT_SPANS = 10000
 
 
 def _trace_candidate(params, filters):
@@ -83,7 +84,7 @@ def _legacy_count(client, scope, trace_id):
     raise TraceQueryServiceError("Invalid Trace span count; retry", 3035)
 
 
-def _read_candidate(provider, query, trace_id, scope, agent_scope, client):
+def _read_candidate(provider, query, trace_id, scope, agent_scope, client, *, bounded_content):
     path = f"/api/v1/ai-vision/traces/{trace_id}"
     scoped_count, detail = None, None
     try:
@@ -96,7 +97,14 @@ def _read_candidate(provider, query, trace_id, scope, agent_scope, client):
             # Read the stored content and attachment descriptors without pulling
             # the original attachment blobs or using an outline or preview.
             body_scope = scope if agent_scope is None else agent_scope
-            detail = client.get(path, params={**body_scope, "media_view": "1"})
+            params = {**body_scope, "media_view": "1"}
+            if bounded_content:
+                # Older stores ignore the opt-in. Avoid their default row
+                # limit whenever the preceding scoped count already proves it.
+                if scoped_count is not None and scoped_count > _MAX_EXACT_CONTENT_SPANS:
+                    raise TraceQueryServiceError("Trace exceeds the content-filter Span limit", 3036)
+                params["bounded_content"] = "1"
+            detail = client.get(path, params=params)
     except TraceQueryServiceError as exc:
         if exc.code == 3019:
             if scoped_count is None:
@@ -142,7 +150,7 @@ def _read_candidate(provider, query, trace_id, scope, agent_scope, client):
     return [detail]
 
 
-def query_content_window(provider, query, *, facets_only=False):
+def query_content_window(provider, query, *, facets_only=False, bounded_content=False):
     params = query.query_params
     content = parse_content_filter(params)
     if not content.active:
@@ -170,7 +178,7 @@ def query_content_window(provider, query, *, facets_only=False):
     trace_id, possible_match = candidate or (None, False)
     if possible_match and can_match:
         agent_scope = scoped if agent_scoped else None
-        details = _read_candidate(provider, query, trace_id, scope, agent_scope, client)
+        details = _read_candidate(provider, query, trace_id, scope, agent_scope, client, bounded_content=bounded_content)
     prices = get_space_model_prices(query.space) if details else None
     try:
         window = NativeTraceWindow(details, project_id=str(query.space.uuid), prices=prices, include_previews=True)

@@ -14,7 +14,12 @@ import { SpanTimelineMinimap } from "./SpanTimelineMinimap"
 import { computeTicks, useTimelineZoom } from "./useTimelineZoom"
 import { cn } from "@/lib/utils"
 import { getNativeSpanScene, type NativeSpanSearchMatch } from "./spanSearch"
-import { ErrorBadge, ModelBadge, TraceBadge } from "./shared/TraceBadge"
+import {
+  ErrorBadge,
+  ModelBadge,
+  SpanContentLimitBadge,
+  TraceBadge,
+} from "./shared/TraceBadge"
 import { isErrorSpan, resolveMcpSpanInfo } from "@/labs/mcp/mcpDisplay"
 import { resolveDecisionSpanInfo } from "@/components/labs/decision/decisionDisplay"
 import { getModelSpanPresentation } from "@/components/traces/shared/modelSpanPresentation"
@@ -569,6 +574,9 @@ export function SpanTimeline({
                     </TraceBadge>
                   )}
                   {isError && <ErrorBadge />}
+                  {span?.contentUnavailableReason === "span_payload_limit" && (
+                    <SpanContentLimitBadge />
+                  )}
                   {matchingSpanIds !== undefined &&
                     !matchingSpanIds.has(spanId) && (
                       <span className="shrink-0 text-[10px] text-muted-foreground">

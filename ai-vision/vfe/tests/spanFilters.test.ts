@@ -1164,6 +1164,8 @@ test("repeat grouping excludes child calls, MCP, decisions, events, raw command 
     { ...tool("f"), events: [{ name: "inspection" }] },
     { ...tool("g"), parent_span_id: "other" },
     tool("h"),
+    { ...tool("i"), contentUnavailableReason: "span_payload_limit" as const },
+    tool("j"),
   ]
   const tree = [
     { spanId: "root", children: spans.slice(1).map((s) => leaf(s.span_id)) },

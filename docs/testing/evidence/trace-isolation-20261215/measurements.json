@@ -1,0 +1,474 @@
+{
+  "wide": {
+    "traces": 2142,
+    "sourceMiB": 593.24,
+    "workerCandidates": 2143,
+    "pagesPerFilter": 4,
+    "requestsPerPage": 30,
+    "preparationWithoutProjection": {
+      "phase": "background-preparation",
+      "claimed": 2143,
+      "published": 2143,
+      "conflicts": 0,
+      "failed": 0,
+      "seconds": 29.261,
+      "workerPeakRssMiB": 215.2
+    },
+    "indexing": {
+      "phase": "background-indexing",
+      "published": 2143,
+      "seconds": 85.87,
+      "workerPeakRssMiB": 256.3
+    },
+    "managedFirstPageSeconds": 9.3464,
+    "foregroundPeakRssMiB": 72.9,
+    "load": [
+      {
+        "phase": "steady-2-workers-indexed-and-prepared",
+        "requests": 600,
+        "success": 600,
+        "busy3037": 0,
+        "elapsedSeconds": 10.354,
+        "p50Seconds": 0.0325,
+        "p95Seconds": 0.0528,
+        "maxSeconds": 0.1078,
+        "foregroundPeakRssMiB": 67.2
+      },
+      {
+        "phase": "application-burst-8",
+        "requests": 40,
+        "success": 10,
+        "busy3037": 30,
+        "elapsedSeconds": 0.156,
+        "p50Seconds": 0.0234,
+        "p95Seconds": 0.0421,
+        "maxSeconds": 0.0421,
+        "foregroundPeakRssMiB": 67.2
+      },
+      {
+        "phase": "storage-burst-8",
+        "requests": 24,
+        "success": 6,
+        "busy3037": 18,
+        "elapsedSeconds": 0.095,
+        "p50Seconds": 0.029,
+        "p95Seconds": 0.0322,
+        "maxSeconds": 0.0322,
+        "foregroundPeakRssMiB": 67.2
+      },
+      {
+        "phase": "after-overload",
+        "requests": 6,
+        "success": 6,
+        "busy3037": 0,
+        "elapsedSeconds": 0.083,
+        "p50Seconds": 0.0272,
+        "p95Seconds": 0.0316,
+        "maxSeconds": 0.0316,
+        "foregroundPeakRssMiB": 67.2
+      }
+    ],
+    "filters": {
+      "environment-staging": {
+        "mode": "read_model",
+        "count": 1050,
+        "firstRequestSeconds": 0.093622,
+        "firstCode": 0,
+        "preparationCompletionSeconds": 0.0,
+        "workerSourceCalls": 0,
+        "warmSourceCalls": 0,
+        "warmP95MsByPageAndLimit": {
+          "1/5": 29.915,
+          "2/5": 26.677,
+          "1/20": 35.129,
+          "2/20": 23.172
+        }
+      },
+      "username-1": {
+        "mode": "read_model",
+        "count": 525,
+        "firstRequestSeconds": 0.058451,
+        "firstCode": 0,
+        "preparationCompletionSeconds": 0.0,
+        "workerSourceCalls": 0,
+        "warmSourceCalls": 0,
+        "warmP95MsByPageAndLimit": {
+          "1/5": 32.833,
+          "2/5": 24.949,
+          "1/20": 27.109,
+          "2/20": 29.59
+        }
+      },
+      "tags-odd-and-scene-batch": {
+        "mode": "read_model",
+        "count": 1050,
+        "firstRequestSeconds": 0.062441,
+        "firstCode": 0,
+        "preparationCompletionSeconds": 0.0,
+        "workerSourceCalls": 0,
+        "warmSourceCalls": 0,
+        "warmP95MsByPageAndLimit": {
+          "1/5": 43.611,
+          "2/5": 39.629,
+          "1/20": 36.441,
+          "2/20": 32.14
+        }
+      },
+      "error-duration-desc": {
+        "mode": "read_model",
+        "count": 280,
+        "firstRequestSeconds": 0.058773,
+        "firstCode": 0,
+        "preparationCompletionSeconds": 0.0,
+        "workerSourceCalls": 0,
+        "warmSourceCalls": 0,
+        "warmP95MsByPageAndLimit": {
+          "1/5": 35.453,
+          "2/5": 23.836,
+          "1/20": 27.27,
+          "2/20": 23.164
+        }
+      },
+      "token-minimum-100-desc": {
+        "mode": "read_model",
+        "count": 105,
+        "firstRequestSeconds": 0.101567,
+        "firstCode": 0,
+        "preparationCompletionSeconds": 0.0,
+        "workerSourceCalls": 0,
+        "warmSourceCalls": 0,
+        "warmP95MsByPageAndLimit": {
+          "1/5": 26.389,
+          "2/5": 25.921,
+          "1/20": 65.997,
+          "2/20": 72.838
+        }
+      },
+      "indexed-conjunction": {
+        "mode": "read_model",
+        "count": 280,
+        "firstRequestSeconds": 0.166124,
+        "firstCode": 0,
+        "preparationCompletionSeconds": 0.0,
+        "workerSourceCalls": 0,
+        "warmSourceCalls": 0,
+        "warmP95MsByPageAndLimit": {
+          "1/5": 32.114,
+          "2/5": 34.943,
+          "1/20": 39.575,
+          "2/20": 26.224
+        }
+      },
+      "ui-env-user-filters": {
+        "mode": "read_model",
+        "count": 525,
+        "firstRequestSeconds": 0.047445,
+        "firstCode": 0,
+        "preparationCompletionSeconds": 0.0,
+        "workerSourceCalls": 0,
+        "warmSourceCalls": 0,
+        "warmP95MsByPageAndLimit": {
+          "1/5": 26.781,
+          "2/5": 24.34,
+          "1/20": 29.248,
+          "2/20": 21.607
+        }
+      },
+      "ui-visible-combination": {
+        "mode": "read_model",
+        "count": 70,
+        "firstRequestSeconds": 0.048592,
+        "firstCode": 0,
+        "preparationCompletionSeconds": 0.0,
+        "workerSourceCalls": 0,
+        "warmSourceCalls": 0,
+        "warmP95MsByPageAndLimit": {
+          "1/5": 22.772,
+          "2/5": 21.085,
+          "1/20": 23.199,
+          "2/20": 23.922
+        }
+      },
+      "restored-scene-filter": {
+        "mode": "read_model",
+        "count": 1050,
+        "firstRequestSeconds": 0.051757,
+        "firstCode": 0,
+        "preparationCompletionSeconds": 0.0,
+        "workerSourceCalls": 0,
+        "warmSourceCalls": 0,
+        "warmP95MsByPageAndLimit": {
+          "1/5": 42.07,
+          "2/5": 36.542,
+          "1/20": 33.369,
+          "2/20": 39.797
+        }
+      },
+      "restored-scene-full-combination": {
+        "mode": "read_model",
+        "count": 70,
+        "firstRequestSeconds": 0.092229,
+        "firstCode": 0,
+        "preparationCompletionSeconds": 0.0,
+        "workerSourceCalls": 0,
+        "warmSourceCalls": 0,
+        "warmP95MsByPageAndLimit": {
+          "1/5": 24.763,
+          "2/5": 23.744,
+          "1/20": 27.417,
+          "2/20": 28.058
+        }
+      },
+      "low-token-upper-bound-50": {
+        "mode": "prepared_summary",
+        "count": 210,
+        "firstRequestSeconds": 0.098964,
+        "firstCode": 3039,
+        "preparationCompletionSeconds": 3.172125,
+        "workerSourceCalls": 0,
+        "warmSourceCalls": 0,
+        "warmP95MsByPageAndLimit": {
+          "1/5": 11.503,
+          "2/5": 27.349,
+          "1/20": 18.535,
+          "2/20": 18.299
+        }
+      },
+      "name-like": {
+        "mode": "prepared_summary",
+        "count": 525,
+        "firstRequestSeconds": 0.048189,
+        "firstCode": 3039,
+        "preparationCompletionSeconds": 3.007158,
+        "workerSourceCalls": 0,
+        "warmSourceCalls": 0,
+        "warmP95MsByPageAndLimit": {
+          "1/5": 27.431,
+          "2/5": 16.273,
+          "1/20": 18.148,
+          "2/20": 16.309
+        }
+      },
+      "input-token-minimum-50": {
+        "mode": "prepared_summary",
+        "count": 315,
+        "firstRequestSeconds": 0.039688,
+        "firstCode": 3039,
+        "preparationCompletionSeconds": 2.411737,
+        "workerSourceCalls": 0,
+        "warmSourceCalls": 0,
+        "warmP95MsByPageAndLimit": {
+          "1/5": 13.495,
+          "2/5": 16.123,
+          "1/20": 27.477,
+          "2/20": 31.603
+        }
+      },
+      "output-token-minimum-2": {
+        "mode": "prepared_summary",
+        "count": 525,
+        "firstRequestSeconds": 0.053884,
+        "firstCode": 3039,
+        "preparationCompletionSeconds": 3.390244,
+        "workerSourceCalls": 0,
+        "warmSourceCalls": 0,
+        "warmP95MsByPageAndLimit": {
+          "1/5": 19.475,
+          "2/5": 17.353,
+          "1/20": 18.29,
+          "2/20": 20.77
+        }
+      },
+      "name-like-result-no-hit": {
+        "mode": "prepared_summary",
+        "count": 0,
+        "firstRequestSeconds": 0.05935,
+        "firstCode": 3039,
+        "preparationCompletionSeconds": 2.613137,
+        "workerSourceCalls": 0,
+        "warmSourceCalls": 0,
+        "warmP95MsByPageAndLimit": {
+          "1/5": 7.956,
+          "2/5": 7.622,
+          "1/20": 10.877,
+          "2/20": 15.235
+        }
+      },
+      "trace-id-keyword-name-order": {
+        "mode": "prepared_summary",
+        "count": 1,
+        "firstRequestSeconds": 0.138453,
+        "firstCode": 3039,
+        "preparationCompletionSeconds": 2.589863,
+        "workerSourceCalls": 0,
+        "warmSourceCalls": 0,
+        "warmP95MsByPageAndLimit": {
+          "1/5": 10.086,
+          "2/5": 9.064,
+          "1/20": 12.138,
+          "2/20": 16.577
+        }
+      },
+      "input-tail-group-1": {
+        "mode": "prepared_summary",
+        "count": 300,
+        "firstRequestSeconds": 0.096807,
+        "firstCode": 3039,
+        "preparationCompletionSeconds": 4.770777,
+        "workerSourceCalls": 18,
+        "warmSourceCalls": 0,
+        "warmP95MsByPageAndLimit": {
+          "1/5": 11.49,
+          "2/5": 15.227,
+          "1/20": 22.421,
+          "2/20": 33.116
+        }
+      },
+      "output-special": {
+        "mode": "prepared_summary",
+        "count": 191,
+        "firstRequestSeconds": 0.123463,
+        "firstCode": 3039,
+        "preparationCompletionSeconds": 3.665383,
+        "workerSourceCalls": 18,
+        "warmSourceCalls": 0,
+        "warmP95MsByPageAndLimit": {
+          "1/5": 10.795,
+          "2/5": 11.687,
+          "1/20": 14.5,
+          "2/20": 16.002
+        }
+      },
+      "any-observation-model-1": {
+        "mode": "read_model",
+        "count": 700,
+        "firstRequestSeconds": 0.077724,
+        "firstCode": 0,
+        "preparationCompletionSeconds": 0.0,
+        "workerSourceCalls": 0,
+        "warmSourceCalls": 0,
+        "warmP95MsByPageAndLimit": {
+          "1/5": 23.971,
+          "2/5": 26.203,
+          "1/20": 30.479,
+          "2/20": 40.597
+        }
+      },
+      "content-no-hit": {
+        "mode": "prepared_summary",
+        "count": 0,
+        "firstRequestSeconds": 0.132051,
+        "firstCode": 3039,
+        "preparationCompletionSeconds": 4.255652,
+        "workerSourceCalls": 18,
+        "warmSourceCalls": 0,
+        "warmP95MsByPageAndLimit": {
+          "1/5": 8.168,
+          "2/5": 6.674,
+          "1/20": 10.498,
+          "2/20": 9.87
+        }
+      }
+    }
+  },
+  "initialReview": {
+    "input-tail-group-1": {
+      "before": {
+        "firstUsableSeconds": [
+          6.4049,
+          5.9395,
+          6.5441,
+          7.1706
+        ],
+        "medianSeconds": 6.4745,
+        "warmP50Ms": 16.549,
+        "warmP95Ms": 21.817
+      },
+      "after": {
+        "firstUsableSeconds": [
+          7.9119,
+          6.5674,
+          5.7046,
+          7.9086
+        ],
+        "medianSeconds": 7.238,
+        "warmP50Ms": 16.65,
+        "warmP95Ms": 22.67
+      }
+    },
+    "trace-id-keyword-name-order": {
+      "before": {
+        "firstUsableSeconds": [
+          8.6378,
+          4.9884,
+          3.8941,
+          5.1317
+        ],
+        "medianSeconds": 5.0601,
+        "warmP50Ms": 12.093,
+        "warmP95Ms": 18.451
+      },
+      "after": {
+        "firstUsableSeconds": [
+          7.3391,
+          6.7882,
+          5.4117,
+          7.3463
+        ],
+        "medianSeconds": 7.0636,
+        "warmP50Ms": 12.393,
+        "warmP95Ms": 18.482
+      }
+    }
+  },
+  "sameDatabase": {
+    "input-tail-group-1": {
+      "before": {
+        "firstUsableSeconds": [
+          8.714,
+          5.8417,
+          4.987,
+          5.1922
+        ],
+        "medianSeconds": 5.5169,
+        "warmP50Ms": 16.401,
+        "warmP95Ms": 18.355
+      },
+      "after": {
+        "firstUsableSeconds": [
+          4.7027,
+          4.5405,
+          4.3117,
+          4.8074
+        ],
+        "medianSeconds": 4.6216,
+        "warmP50Ms": 15.852,
+        "warmP95Ms": 18.014
+      }
+    },
+    "trace-id-keyword-name-order": {
+      "before": {
+        "firstUsableSeconds": [
+          7.8288,
+          8.7418,
+          6.9505,
+          9.1222
+        ],
+        "medianSeconds": 8.2853,
+        "warmP50Ms": 12.253,
+        "warmP95Ms": 29.134
+      },
+      "after": {
+        "firstUsableSeconds": [
+          7.622,
+          7.5469,
+          5.1988,
+          7.5324
+        ],
+        "medianSeconds": 7.5396,
+        "warmP50Ms": 12.881,
+        "warmP95Ms": 33.999
+      }
+    }
+  }
+}

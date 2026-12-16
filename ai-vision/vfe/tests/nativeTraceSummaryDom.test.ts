@@ -985,6 +985,7 @@ async function contentModeDom() {
   }
   return {
     dom,
+    client,
     load,
     preview,
     render,
@@ -1005,6 +1006,146 @@ async function contentModeDom() {
     },
   }
 }
+
+test("outline disposal releases node and preview caches without disrupting another drawer", async () => {
+  const ui = await contentModeDom()
+  const query =
+    require("@tanstack/react-query") as typeof import("@tanstack/react-query")
+  const client: InstanceType<typeof query.QueryClient> = ui.client
+  const span = {
+    trace_id: "trace",
+    span_id: "root",
+    name: "root",
+    source_row_revision: "r1",
+    attributes: {},
+  }
+  const outline = {
+    traceId: "trace",
+    view: "outline",
+    meta: {
+      complete: true,
+      fullPreviewAvailable: true,
+      expectedSpanCount: 1,
+      canReadSensitiveContent: true,
+    },
+    spans: [span],
+  }
+  let reads = 0
+  let generation = 1
+  let delayRead = false
+  const pending = Promise.withResolvers<void>()
+  const delayedSignals: AbortSignal[] = []
+  const h = nativeUiHarness({
+    react: require("react"),
+    "@/components/labs/decision/DecisionSpanCard": {
+      DecisionSpanCard: () => null,
+    },
+    "@/labs/mcp/McpSpanCard": { McpSpanCard: () => null },
+    "./api": {
+      fetchNativeSpanDetail: async (
+        _space: string,
+        _trace: string,
+        _span: string,
+        { signal }: { signal: AbortSignal }
+      ) => {
+        reads++
+        if (delayRead) {
+          delayedSignals.push(signal)
+          await pending.promise
+        }
+        return { code: 0, data: span }
+      },
+    },
+    "@tanstack/react-query": {
+      ...query,
+      useQuery(options: Parameters<typeof query.useQuery>[0]) {
+        const node = options.queryKey[0] === "nativeSpanDetail"
+        const result = query.useQuery({
+          ...options,
+          enabled: node && options.enabled,
+        })
+        return node || options.queryKey.includes("small-preview")
+          ? result
+          : { data: { code: 0, data: outline }, dataUpdatedAt: generation }
+      },
+    },
+  })
+  const { NativeTraceDetail } = h.load<{ NativeTraceDetail: Component }>(
+    "components/traces-otel/NativeTraceDetail.tsx"
+  )
+  const { SpanDetailPanel } = h.load<{ SpanDetailPanel: Component }>(
+    "components/traces-otel/SpanDetailPanel.tsx"
+  )
+  // Keep both components' hooks and the real cache, omitting the UI shells.
+  function Panel(props: Record<string, unknown>) {
+    SpanDetailPanel(props)
+    return null
+  }
+  function Drawer() {
+    const tree = NativeTraceDetail({
+      spaceId: "space",
+      traceId: "trace",
+      focusSpanId: "root",
+      onClose() {},
+    })
+    const panel = uiElements(tree, "SpanDetailPanel")[0]
+    assert.ok(panel)
+    return createElement(Panel, panel.props)
+  }
+  const render = (...drawers: string[]) =>
+    ui.render(drawers.map((key) => createElement(Drawer, { key })))
+  const cached = () =>
+    client.getQueryCache().findAll({
+      predicate: ({ queryKey }) =>
+        queryKey[0] === "nativeSpanDetail" ||
+        queryKey.includes("small-preview"),
+    })
+  try {
+    await render("a", "b")
+    assert.equal(cached().length, 6)
+    assert.equal(reads, 2)
+    await render("b")
+    assert.equal(cached().length, 3)
+    assert.equal(reads, 2)
+    const prior = cached()
+    outline.meta.canReadSensitiveContent = false
+    await render("b")
+    assert.equal(cached().length, 3)
+    assert.ok(cached().every((item) => !prior.includes(item)))
+    assert.equal(reads, 3)
+    generation++
+    await render("b")
+    assert.equal(cached().length, 3)
+    assert.equal(reads, 4)
+    await render()
+    assert.equal(cached().length, 0)
+
+    for (let cycle = 0; cycle < 10; cycle++) {
+      await render("b")
+      assert.equal(cached().filter((item) => item.state.data).length, 1)
+      await render()
+      assert.equal(cached().length, 0)
+    }
+
+    delayRead = true
+    await render("b")
+    assert.equal(delayedSignals[0].aborted, false)
+    await render()
+    assert.equal(delayedSignals[0].aborted, true)
+    pending.resolve()
+    // Flush the query observer's scheduled notifications before closing jsdom.
+    await act(
+      () =>
+        new Promise<void>((resolve) => {
+          setTimeout(resolve, 0)
+        })
+    )
+    assert.equal(cached().length, 0)
+  } finally {
+    pending.resolve()
+    await ui.close()
+  }
+})
 
 test("Original legacy IO copies literal escapes and JSON-looking strings without changing Enhanced decoding", async () => {
   const ui = await contentModeDom()

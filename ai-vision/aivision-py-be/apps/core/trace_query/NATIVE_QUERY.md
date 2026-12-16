@@ -201,6 +201,75 @@ selected trace/span provenance and completion state. The versioned JSON export
 retains nanosecond timestamps as strings and records query scope and
 completeness; it is a native-span representation, not an OTLP wire payload.
 
+## Oversized Traces and Spans
+
+Ordinary native lists in `auto` mode can show a partial summary when a single
+Trace exceeds the worker's source, inspection or display-row budget. The
+adapter opts in with `X-AIVision-Partial-Summaries: 1`. SigNoz binds the opt-in
+to the prepared query identity. Upgrade SigNoz, the worker and the web adapter
+together to enable recovery. Existing clients and stores keep the previous
+whole-query failure behavior for these cases.
+
+The paged source reader checks 100,000 Spans per Trace, 128 MiB per Trace
+and 32 MiB per source Span. Source estimates include variable-width columns
+and 6,144 bytes of overhead per Span. Encoded source and transport limits
+also apply. On a per-item decline the worker releases the source and calls
+`GET /list-metadata` for that Trace and frozen time window. Storage checks
+the physical owner and Space across the source, then verifies the Agent
+identity of the selected Spans. The worker checks the source revision and
+maintenance generation again before publication. A missing or mixed identity
+cannot prove membership. Whole-query admission limits, transport failures and
+unverified scope retain their error paths.
+
+- An eligible partial row has `summaryPartial=true` and `summaryReason`.
+  It retains its ID, time range, duration when known, and selected Span count.
+  A unique physical root may supply a display name and status. No IO preview,
+  content locator, token estimate or facet value is synthesized for that row.
+  External list enrichment (`io=true`, `usage=true`) skips such rows. Explicit
+  batch and detail requests retain their own limits.
+- Filtering uses the full value. For prepared queries with partial summaries
+  enabled, the 2,048-byte binary sort key reserves space for the Trace ID.
+  Strings use up to 990 UTF-8 bytes. An exact prefix precedes its longer
+  continuations in ascending order. Longer values sharing that prefix tie
+  on Trace ID in the requested direction. A long sort value alone preserves
+  the ordinary row, preview and facets.
+- If a confirmed hit exceeds the 64 KiB publication limit or a facet bound,
+  the worker keeps its sort key and rechecks the scoped metadata. Only
+  `summary_row_capacity` can carry the private `_confirmedMatchRevision`.
+  The revision must match the prepared source. Content queries also require
+  validated topic locators under the same visibility policy. The page adapter
+  rejects conflicting metadata and never exposes the internal revision marker.
+  Source or inspection limits reached before filtering cannot use this proof.
+- ID, time, duration, Span count and Agent predicates use verified metadata.
+  A known exclusion wins. When remaining predicates require unavailable
+  evidence, even for negative or null checks, the row is excluded from
+  `totalItems` and counted in `meta.incompleteItems`. In that case the public
+  API reports `complete=false`. Pagination covers confirmed matches only.
+  Within a lease, storage groups writes for verified ordinary misses of the
+  same encoded size. Revision checks and cache charges remain per candidate.
+  Partial and unresolved candidates keep individual states.
+- `meta.partialItems` counts partial candidates in the authorized window before
+  filters, including indeterminate candidates. Preview and facet completeness
+  flags are false when this count is nonzero. Existing previews and facet
+  values remain usable. Expiry retries partial candidates while retaining
+  healthy summaries at unchanged revisions.
+
+The drawer requests an outline first. A Span above the 32 MiB source limit
+keeps its position and parent link with
+`contentUnavailableReason=span_payload_limit`. The drawer skips its body and
+can load other Spans independently. A selected Span that hits a response
+limit also shows a local error. Direct batch requests check only the selected
+Spans, up to 32 MiB each and 128 MiB in aggregate. An outline still requires
+verified membership and fits up to 10,000 nodes and 16 MiB of encoded Spans.
+Automatic full preview remains limited to 128 Spans and 256 KiB of estimated
+source. Explicit raw reads still require complete data.
+
+In the drawer, node bodies, related Skill reads and small previews are
+scoped to one authorized outline. Reopening or replacing it drops the old
+entries. The drawer rejects a body if both revisions are present and differ.
+An oversized sibling with missing tool identity can obscure a second Hermes
+Skill load. In that case the drawer skips inferred file ownership.
+
 ## Trace list content filter
 
 The native and Langfuse trace-list APIs accept comma-separated `content_types`
@@ -292,15 +361,22 @@ paths validate the same scope, predicates, pagination and bounded summaries.
 
 For up to 1,024 matches and 512 KiB of stored facet JSON, SigNoz counts all
 four dimensions in one pass over the matched facet records. Larger results use
-SQL aggregation. Both paths reject a dimension with 500 or more distinct
-values. Neither reads Span bodies to compute these counts.
+SQL aggregation. At 500 distinct values both paths omit suggestions for that
+dimension and list its key in `meta.unavailableFacets` on opted-in queries.
+Other dimensions, matching rows and exact totals remain available. Explicit
+filters still apply. Legacy clients retain the capacity error. Neither path
+reads Span bodies to compute these counts.
 
 A preparing query returns `3039` with a retry delay. File detection inspects
 structured envelopes of up to 4,194,304 characters and traverses up to 20,000
-nodes and 64 levels per value. If inspection cannot establish a complete
-result, the API reports `content_inspection_limit` with `3036` for a direct
-read or `3040` for a failed preparation. Narrow the time range or remove the
-content filter. The response does not count partially inspected matches.
+nodes and 64 levels per value. Ordinary exact-ID content searches request
+`media_view=1&bounded_content=1`. SigNoz checks at most 10,000 Spans (or the
+lower configured row limit) and 32 MiB combined source bytes in the same
+snapshot as the body read. Over-budget searches can fall back to indexed or
+prepared membership while the request still has budget. Older stores may
+ignore the opt-in. Inconclusive inspections count toward
+`incompleteItems` on compatible stores. Raw reads can return `3036` and
+legacy preparation can return `3040` with `content_inspection_limit`.
 
 Langfuse applies an exact Trace ID to the scoped upstream list and requests
 expanded observations only when the row cannot establish all selected content

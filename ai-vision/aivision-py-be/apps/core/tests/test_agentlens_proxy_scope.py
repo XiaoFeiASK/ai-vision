@@ -848,6 +848,63 @@ class AgentLensAuthorizationTests(TestCase):
         self.assertEqual(response.status_code, 422)
         post.assert_not_called()
 
+    @patch("apps.core.views.agentlens_proxy._forward_delete")
+    @patch("apps.core.views.agentlens_proxy._forward_get")
+    def test_unbinding_requires_job_permission_even_for_personal_admin(self, get, delete):
+        self._sign_in_personal_admin()
+        url = (
+            f"/api/v1/spaces/{self.space.uuid}/diagnose/diagnosers/d-custom"
+            f"?agent_uuid={self.agent.uuid}"
+        )
+        response = self.client.delete(
+            f"{url}&unbind_jobs=true", {"confirmed_jobs": {"j-a": "disable"}}, format="json"
+        )
+        self.assertEqual(response.status_code, 403)
+        get.assert_not_called()
+        delete.assert_not_called()
+
+        # Plain deletion still works without permission to edit jobs.
+        get.return_value = Response(
+            {"data": {"space_uuid": self.space.uuid, "agent_uuid": self.agent.uuid}}
+        )
+        delete.return_value = Response({"code": 0, "data": None})
+        response = self.client.delete(
+            f"{url}&modifier=spoofed", {"confirmed_jobs": {"j-a": "disable"}}, format="json"
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        delete.assert_called_once_with("/api/v1/diagnoser/d-custom", {}, body=None)
+
+    @patch("apps.core.views.agentlens_proxy._forward_delete")
+    @patch("apps.core.views.agentlens_proxy._forward_get")
+    def test_unbinding_checks_agent_and_uses_authenticated_operator(self, get, delete):
+        self.client.force_authenticate(user=self.developer)
+        url = (
+            f"/api/v1/spaces/{self.space.uuid}/diagnose/diagnosers/d-custom"
+            f"?agent_uuid={self.agent.uuid}&unbind_jobs=true&modifier=spoofed"
+        )
+        get.return_value = Response(
+            {"data": {"space_uuid": self.space.uuid, "agent_uuid": self.other_agent.uuid}}
+        )
+        self.assertEqual(self.client.delete(url).status_code, 404)
+        delete.assert_not_called()
+
+        get.return_value = Response(
+            {"data": {"space_uuid": self.space.uuid, "agent_uuid": self.agent.uuid}}
+        )
+        delete.return_value = Response({"code": 0, "data": None})
+        self.assertEqual(self.client.delete(url).status_code, 409)
+        delete.assert_not_called()
+        confirmed = {"j-a": "unbind", "j-b": "disable"}
+        response = self.client.delete(
+            url, {"confirmed_jobs": confirmed, "modifier": "spoofed"}, format="json"
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        delete.assert_called_once_with(
+            "/api/v1/diagnoser/d-custom",
+            {"unbind_jobs": "true", "modifier": str(self.developer.uuid)},
+            body={"confirmed_jobs": confirmed},
+        )
+
     @patch("apps.core.views.agentlens_proxy._forward_patch")
     @patch("apps.core.views.agentlens_proxy._forward_get")
     def test_personal_custom_edit_accepts_legacy_request_without_agent(

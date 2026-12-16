@@ -149,6 +149,33 @@ def _seed_job(
 
 
 @pytest.mark.asyncio
+async def test_lock_conflict_defers_only_the_contended_job(session, monkeypatch):
+    from sqlalchemy.exc import OperationalError
+
+    baseline = datetime(2026, 6, 4, 10, 0)
+    _seed_job(session, baseline=baseline)
+    _seed_job(session, cron="1 * * * *", baseline=baseline)
+    jobs, tasks = JobTable(session), TaskTable(session)
+    scanner = ScheduleScanner(jobs, tasks, now_fn=lambda: datetime(2026, 6, 4, 10, 1))
+    lock = jobs.get_by_uuid_for_update
+    first, second = jobs.list_enabled_schedule_jobs()
+
+    def contend(uuid):
+        if uuid == first.uuid:
+            raise OperationalError("lock", {}, Exception(1213, "deadlock"))
+        return lock(uuid)
+
+    monkeypatch.setattr(jobs, "get_by_uuid_for_update", contend)
+    await scanner.tick()
+    assert [t.job_uuid for t in tasks.list_pending(limit=10)] == [second.uuid]
+    monkeypatch.setattr(jobs, "get_by_uuid_for_update", lock)
+    await scanner.tick()
+    assert sorted(t.job_uuid for t in tasks.list_pending(limit=10)) == sorted(
+        [first.uuid, second.uuid]
+    )
+
+
+@pytest.mark.asyncio
 async def test_every_minute_cron_emits_after_tick(session):
     job = _seed_job(session, cron="* * * * *", baseline=datetime(2026, 6, 4, 10, 0, 30))
     scanner = ScheduleScanner(

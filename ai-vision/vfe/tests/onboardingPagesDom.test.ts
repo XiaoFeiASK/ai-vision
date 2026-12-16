@@ -16,11 +16,21 @@ const messages = JSON.parse(
 )
 const traceId = "a".repeat(32)
 const rootSpanId = "1".repeat(16)
+const traceStartMs = Date.parse("2026-10-16T00:00:00Z")
+const traceEndMs = traceStartMs + 6_000
 const traceResponse = () => ({
   code: 0,
   data: {
     traceId,
-    spans: [{ trace_id: traceId, span_id: rootSpanId, name: "request" }],
+    spans: [
+      {
+        trace_id: traceId,
+        span_id: rootSpanId,
+        name: "request",
+        start_time_unix_nano: `${traceStartMs}000000`,
+        end_time_unix_nano: `${traceEndMs}000000`,
+      },
+    ],
   },
 })
 
@@ -206,6 +216,7 @@ async function fixture(
     body?: Record<string, unknown>
   }[] = []
   const detailRequests: unknown[][] = []
+  const navigations: string[] = []
   let detailResponse: unknown = traceResponse()
   let markFails = false
   let credentialFailure: FixtureApiBusinessError | null = null
@@ -311,7 +322,9 @@ async function fixture(
     "@tanstack/react-query": reactQuery,
     "react-i18next": { useTranslation: () => ({ t: i18n.t.bind(i18n), i18n }) },
     "react-router-dom": {
-      useNavigate: () => () => {},
+      useNavigate: () => (to: unknown) => {
+        navigations.push(String(to))
+      },
       useSearchParams: () => [
         new URLSearchParams(
           editProject ? { agent_uuid: "project-a" } : { tab: "market" }
@@ -548,6 +561,7 @@ async function fixture(
     waitFor,
     requests,
     detailRequests,
+    navigations,
     downloads,
     copiedTexts,
     setClipboard(mode: "missing" | "rejected" | "available") {
@@ -1162,6 +1176,43 @@ test("undoing existing tracing after switching market projects opens the new pro
     await page.cleanup()
   }
 })
+
+for (const [product, guide] of [
+  ["langfuse", "langfuseOnboarding"],
+  ["nvidia-nemo-relay", "relayOnboarding"],
+] as const) {
+  test(`${guide} view graph keeps the verified trace's fixed time bounds`, async () => {
+    const page = await fixture(product)
+    try {
+      await page.selectProject("Project A")
+      await page.enterTrace()
+      await page.click(page.text("frameworkOnboarding.verify"))
+      const viewGraph = page.text(`${guide}.viewGraph`)
+      await page.waitFor(() =>
+        [...page.document.querySelectorAll("button")].some(
+          (element) => element.textContent?.trim() === viewGraph
+        )
+      )
+      await page.click(viewGraph)
+      assert.equal(page.navigations.length, 1)
+      const url = new URL(page.navigations[0], "https://vision.example")
+      assert.equal(url.pathname, "/trace")
+      assert.equal(url.searchParams.get("traceId"), traceId)
+      assert.equal(url.searchParams.get("agent_uuid"), "project-a")
+      assert.equal(url.searchParams.get("spaceId"), "space-a")
+      assert.equal(
+        url.searchParams.get("trace_from"),
+        new Date(traceStartMs - 10 * 60 * 1000).toISOString()
+      )
+      assert.equal(
+        url.searchParams.get("trace_to"),
+        new Date(traceEndMs + 10 * 60 * 1000).toISOString()
+      )
+    } finally {
+      await page.cleanup()
+    }
+  })
+}
 
 test("Relay edit defaults to the first framework and keeps credentials collapsed", async () => {
   const page = await fixture("nvidia-nemo-relay", false, false, false, 2, {

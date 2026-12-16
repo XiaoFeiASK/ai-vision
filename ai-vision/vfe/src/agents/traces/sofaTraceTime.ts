@@ -10,6 +10,7 @@ import {
 } from "./traceContentFilter.ts"
 
 export const SOFA_TRACE_HALF_WINDOW_MS = 30 * 60 * 1000
+const COMPOSITE_SOFA_TRACE_ID_PATTERN = /^([0-9a-fA-F]{25,31})_\d+_(\d{13})$/
 
 export function traceViewFromUrl(params: URLSearchParams) {
   const view = params.get("view")
@@ -67,38 +68,40 @@ export function createLatestSearchParams(prev: URLSearchParams) {
 }
 
 export function isSofaTraceId(value: string): boolean {
-  if (value.length < 25 || value.length > 31) return false
-  if (!/^[0-9a-fA-F]+$/.test(value)) return false
-  const tsRaw = value.slice(8, 21)
+  const traceId = value.trim()
+  if (traceId.length < 25 || traceId.length > 31) return false
+  if (!/^[0-9a-fA-F]+$/.test(traceId)) return false
+  const tsRaw = traceId.slice(8, 21)
   if (tsRaw.length !== 13 || !/^\d+$/.test(tsRaw)) return false
   const ts = Number(tsRaw)
   if (ts < 1262304000000 || ts > 1924997999000) return false
-  const seq = Number(value.slice(21, 25))
+  const seqRaw = traceId.slice(21, 25)
+  if (seqRaw.length !== 4 || !/^\d+$/.test(seqRaw)) return false
+  const seq = Number(seqRaw)
   if (seq < 1000 || seq > 9000) return false
   return true
 }
 
 export function extractSofaTimestampMs(value: string): number | null {
   if (!isSofaTraceId(value)) return null
-  return Number(value.slice(8, 21))
+  return Number(value.trim().slice(8, 21))
 }
 
 /**
  * 统一的 trace 时间戳出口。深链 ?traceId= 需要从 id 推导一个时间窗,
  * 否则 SigNoz detail 无 from/to 会 3012(列存扫描全表失败)。
- * 支持两种内嵌时间戳的 id:
- *  - 老版 sofa trace id(25~31 位,内嵌 13 位 ms 时间戳)
- *  - 新版 SigNoz trace id(UUIDv7 风格 32 位 hex,前 48 bit = unix-ms)
+ * 只识别可验证的 SOFATracer trace id(25~31 位,内嵌 13 位 ms 时间戳)
+ * 以及后端支持的 composite SOFA id(<trace>_<round>_<13位ms>)。
+ * W3C Trace Context trace id 是 32 位随机 hex,即使前 12 位碰巧落在
+ * 合理时间范围内也不代表执行时间,不能据此推断时间窗。
  */
 export function extractTraceTimestampMs(value: string): number | null {
   const sofaTs = extractSofaTimestampMs(value)
   if (sofaTs !== null) return sofaTs
-  // UUIDv7:32 位 hex,前 12 位(48 bit)= unix-ms
-  if (value.length === 32 && /^[0-9a-fA-F]{32}$/.test(value)) {
-    const ts = parseInt(value.slice(0, 12), 16)
-    if (ts > 1262304000000 && ts < 1924997999000) return ts
-  }
-  return null
+  const composite = COMPOSITE_SOFA_TRACE_ID_PATTERN.exec(value.trim())
+  if (!composite || !isSofaTraceId(composite[1])) return null
+  const ts = Number(composite[2])
+  return ts >= 1262304000000 && ts <= 1924997999000 ? ts : null
 }
 
 export function computeTraceTimeWindow(
@@ -114,6 +117,162 @@ export function computeTraceTimeWindow(
     }
   }
   return { from: fallbackFrom, to: fallbackTo }
+}
+
+export type TraceDetailTimeWindowSource =
+  | "explicit"
+  | "legacy"
+  | "trace-id"
+  | "fallback"
+
+export interface ResolvedTraceDetailTimeWindow {
+  from: string
+  to: string
+  source: TraceDetailTimeWindowSource
+}
+
+export function parseTraceTimeBoundMs(
+  value: string | number | null | undefined
+): number | null {
+  if (value === null || value === undefined) return null
+  if (typeof value === "string" && !value.trim()) return null
+  const ms = parseNanoToMs(value)
+  return ms !== null && Number.isFinite(ms) && ms >= 0 ? ms : null
+}
+
+const OFFSET_FREE_ISO_DATETIME =
+  /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,9}))?)?$/
+
+/**
+ * Match the provider: ISO datetimes without an explicit offset are UTC.
+ * Strings with an offset, epoch values and malformed values keep their form.
+ */
+export function normalizeTraceTimeBound(
+  value: string | null | undefined
+): string | null {
+  if (value === null || value === undefined) return null
+  const trimmed = value.trim()
+  if (!trimmed) return null
+  const match = OFFSET_FREE_ISO_DATETIME.exec(trimmed)
+  if (!match) return trimmed
+  const [, yearRaw, monthRaw, dayRaw, hourRaw, minuteRaw, secondRaw, msRaw] =
+    match
+  const year = Number(yearRaw)
+  const month = Number(monthRaw)
+  const day = Number(dayRaw)
+  const hour = Number(hourRaw)
+  const minute = Number(minuteRaw)
+  const second = Number(secondRaw ?? 0)
+  const millisecond = Number((msRaw ?? "").padEnd(3, "0").slice(0, 3) || 0)
+  const parsed = new Date(0)
+  parsed.setUTCFullYear(year, month - 1, day)
+  parsed.setUTCHours(hour, minute, second, millisecond)
+  if (
+    parsed.getUTCFullYear() !== year ||
+    parsed.getUTCMonth() !== month - 1 ||
+    parsed.getUTCDate() !== day ||
+    parsed.getUTCHours() !== hour ||
+    parsed.getUTCMinutes() !== minute ||
+    parsed.getUTCSeconds() !== second ||
+    parsed.getUTCMilliseconds() !== millisecond
+  ) {
+    return null
+  }
+  return parsed.toISOString()
+}
+
+export function isValidTraceTimeRange(
+  from: string | null | undefined,
+  to: string | null | undefined
+): boolean {
+  const fromMs = parseTraceTimeBoundMs(from)
+  const toMs = parseTraceTimeBoundMs(to)
+  return fromMs !== null && toMs !== null && fromMs < toMs
+}
+
+export function setTraceDetailTimeRange(
+  params: URLSearchParams,
+  range: TraceQueryTimeRange | null | undefined
+) {
+  const from = range?.from
+  const to = range?.to
+  if (from && to && isValidTraceTimeRange(from, to)) {
+    params.set("trace_from", from)
+    params.set("trace_to", to)
+  } else {
+    params.delete("trace_from")
+    params.delete("trace_to")
+  }
+  return params
+}
+
+export function buildTraceDetailHref(
+  base: URLSearchParams,
+  traceId: string,
+  range?: TraceQueryTimeRange | null,
+  focusSpanId?: string | null
+) {
+  const params = new URLSearchParams(base)
+  params.set("traceId", traceId)
+  if (focusSpanId) params.set("focus_span", focusSpanId)
+  else params.delete("focus_span")
+  setTraceDetailTimeRange(params, range)
+  return `/trace?${params.toString()}`
+}
+
+/**
+ * Resolve the detail request window without ever guessing from a random W3C
+ * trace id. Explicit detail bounds win; old detail links stored from/to when
+ * no preset range was present; a verifiable SOFATracer id supplies its own
+ * window; otherwise the current bounded list filter is the initial window.
+ */
+export function resolveTraceDetailTimeWindow(
+  params: URLSearchParams,
+  traceId: string,
+  fallback: Required<TraceQueryTimeRange>
+): ResolvedTraceDetailTimeWindow {
+  const traceFrom = normalizeTraceTimeBound(params.get("trace_from"))
+  const traceTo = normalizeTraceTimeBound(params.get("trace_to"))
+  if (isValidTraceTimeRange(traceFrom, traceTo)) {
+    return { from: traceFrom!, to: traceTo!, source: "explicit" }
+  }
+
+  const legacyFrom = normalizeTraceTimeBound(params.get("from"))
+  const legacyTo = normalizeTraceTimeBound(params.get("to"))
+  if (!params.has("range") && isValidTraceTimeRange(legacyFrom, legacyTo)) {
+    return { from: legacyFrom!, to: legacyTo!, source: "legacy" }
+  }
+
+  const timestampMs = extractTraceTimestampMs(traceId)
+  if (timestampMs !== null) {
+    return {
+      ...computeTraceTimeWindow(traceId, fallback.from, fallback.to),
+      source: "trace-id",
+    }
+  }
+
+  return { from: fallback.from, to: fallback.to, source: "fallback" }
+}
+
+export function computeTraceSpansTimeWindow(
+  spans: ReadonlyArray<{
+    start_time_unix_nano?: string
+    end_time_unix_nano?: string
+  }>
+): Required<TraceQueryTimeRange> | null {
+  let earliestStart: number | null = null
+  let latestEnd: number | null = null
+  for (const span of spans) {
+    const start = parseNanoToMs(span.start_time_unix_nano)
+    if (start === null || !Number.isFinite(start)) continue
+    const parsedEnd = parseNanoToMs(span.end_time_unix_nano)
+    const end = parsedEnd !== null && parsedEnd >= start ? parsedEnd : start
+    earliestStart =
+      earliestStart === null ? start : Math.min(earliestStart, start)
+    latestEnd = latestEnd === null ? end : Math.max(latestEnd, end)
+  }
+  if (earliestStart === null || latestEnd === null) return null
+  return computeTraceDetailTimeWindow(earliestStart, latestEnd)
 }
 
 export function syncTraceViewSearchParams(
@@ -368,4 +527,277 @@ export function computeTraceDetailTimeWindow(
     }
   }
   return { from: new Date(from).toISOString(), to: new Date(to).toISOString() }
+}
+
+export interface TraceTimeRangeDisplay {
+  start: string
+  end: string
+  timeZone: string
+  offset: string
+}
+
+function resolvedTimeZone(): string {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"
+  } catch {
+    return "UTC"
+  }
+}
+
+function zonedWallClockParts(ms: number, timeZone: string) {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(new Date(ms))
+  const values: Record<string, number> = {}
+  for (const part of parts) {
+    if (part.type !== "literal") values[part.type] = Number(part.value)
+  }
+  return {
+    year: values.year,
+    month: values.month,
+    day: values.day,
+    hour: values.hour,
+    minute: values.minute,
+    second: values.second,
+  }
+}
+
+function timeZoneOffsetMinutes(ms: number, timeZone: string): number {
+  const parts = zonedWallClockParts(ms, timeZone)
+  const asUtc = Date.UTC(
+    parts.year,
+    parts.month - 1,
+    parts.day,
+    parts.hour,
+    parts.minute,
+    parts.second
+  )
+  return Math.round((asUtc - Math.floor(ms / 1000) * 1000) / 60_000)
+}
+
+function formatUtcOffset(minutes: number): string {
+  if (minutes === 0) return "UTC"
+  const sign = minutes > 0 ? "+" : "-"
+  const absolute = Math.abs(minutes)
+  const hours = Math.floor(absolute / 60)
+  const remainder = absolute % 60
+  return `UTC${sign}${String(hours).padStart(2, "0")}:${String(remainder).padStart(2, "0")}`
+}
+
+function appendMilliseconds(formatted: string, ms: number): string {
+  const milliseconds = Math.abs(Math.trunc(ms)) % 1000
+  return milliseconds === 0
+    ? formatted
+    : `${formatted}.${String(milliseconds).padStart(3, "0")}`
+}
+
+/** Format the exact request window with an explicit named zone and UTC offset. */
+export function formatTraceTimeRangeDisplay(
+  from: string | null | undefined,
+  to: string | null | undefined,
+  options: { locale?: string; timeZone?: string } = {}
+): TraceTimeRangeDisplay | null {
+  const fromMs = parseTraceTimeBoundMs(from)
+  const toMs = parseTraceTimeBoundMs(to)
+  if (fromMs === null || toMs === null) return null
+  const timeZone = options.timeZone || resolvedTimeZone()
+  try {
+    const format = (ms: number) =>
+      appendMilliseconds(
+        new Intl.DateTimeFormat(options.locale || "en-US", {
+          timeZone,
+          year: "numeric",
+          month: "2-digit",
+          day: "2-digit",
+          hour: "2-digit",
+          minute: "2-digit",
+          second: "2-digit",
+          hourCycle: "h23",
+        }).format(new Date(ms)),
+        ms
+      )
+    const startOffset = formatUtcOffset(timeZoneOffsetMinutes(fromMs, timeZone))
+    const endOffset = formatUtcOffset(timeZoneOffsetMinutes(toMs, timeZone))
+    return {
+      start: format(fromMs),
+      end: format(toMs),
+      timeZone,
+      offset:
+        startOffset === endOffset
+          ? startOffset
+          : `${startOffset} → ${endOffset}`,
+    }
+  } catch {
+    return null
+  }
+}
+
+/** Convert a bound to the browser-local value accepted by datetime-local. */
+export function toDateTimeLocalInputValue(
+  value: string | number | null | undefined
+): string {
+  const ms = parseTraceTimeBoundMs(value)
+  if (ms === null) return ""
+  const date = new Date(ms)
+  const pad = (part: number) => String(part).padStart(2, "0")
+  const base = `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`
+  const milliseconds = date.getMilliseconds()
+  return milliseconds === 0
+    ? base
+    : `${base}.${String(milliseconds).padStart(3, "0")}`
+}
+
+export interface DateTimeLocalInputOption {
+  value: string
+  offset: string
+}
+
+interface DateTimeLocalInputParts {
+  year: number
+  month: number
+  day: number
+  hour: number
+  minute: number
+  second: number
+  millisecond: number
+  wallAsUtc: number
+}
+
+function parseDateTimeLocalInputParts(
+  value: string
+): DateTimeLocalInputParts | null {
+  const match =
+    /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?$/.exec(
+      value.trim()
+    )
+  if (!match) return null
+  const [, yearRaw, monthRaw, dayRaw, hourRaw, minuteRaw, secondRaw, msRaw] =
+    match
+  const year = Number(yearRaw)
+  const month = Number(monthRaw)
+  const day = Number(dayRaw)
+  const hour = Number(hourRaw)
+  const minute = Number(minuteRaw)
+  const second = Number(secondRaw ?? 0)
+  const millisecond = Number((msRaw ?? "").padEnd(3, "0") || 0)
+  const date = new Date(0)
+  date.setUTCFullYear(year, month - 1, day)
+  date.setUTCHours(hour, minute, second, millisecond)
+  if (
+    date.getUTCFullYear() !== year ||
+    date.getUTCMonth() !== month - 1 ||
+    date.getUTCDate() !== day ||
+    date.getUTCHours() !== hour ||
+    date.getUTCMinutes() !== minute ||
+    date.getUTCSeconds() !== second ||
+    date.getUTCMilliseconds() !== millisecond
+  ) {
+    return null
+  }
+  return {
+    year,
+    month,
+    day,
+    hour,
+    minute,
+    second,
+    millisecond,
+    wallAsUtc: date.getTime(),
+  }
+}
+
+function wallClockMatches(
+  parts: DateTimeLocalInputParts,
+  ms: number,
+  timeZone: string
+): boolean {
+  const actual = zonedWallClockParts(ms, timeZone)
+  return (
+    actual.year === parts.year &&
+    actual.month === parts.month &&
+    actual.day === parts.day &&
+    actual.hour === parts.hour &&
+    actual.minute === parts.minute &&
+    actual.second === parts.second
+  )
+}
+
+/**
+ * Resolve a datetime-local value to every instant it can represent in a zone.
+ * A repeated fall-back wall time returns two offset-bearing candidates; a
+ * skipped spring-forward wall time returns none.
+ */
+export function getDateTimeLocalInputOptions(
+  value: string,
+  options: { timeZone?: string } = {}
+): DateTimeLocalInputOption[] {
+  const parts = parseDateTimeLocalInputParts(value)
+  if (!parts) return []
+  const timeZone = options.timeZone || resolvedTimeZone()
+  try {
+    const offsets = new Set<number>()
+    for (const deltaHours of [-48, 0, 48]) {
+      offsets.add(
+        timeZoneOffsetMinutes(
+          parts.wallAsUtc + deltaHours * 60 * 60 * 1000,
+          timeZone
+        )
+      )
+    }
+    const candidates = new Map<string, DateTimeLocalInputOption>()
+    for (const offset of offsets) {
+      const candidateMs = parts.wallAsUtc - offset * 60 * 1000
+      if (
+        timeZoneOffsetMinutes(candidateMs, timeZone) !== offset ||
+        !wallClockMatches(parts, candidateMs, timeZone)
+      ) {
+        continue
+      }
+      const candidate = new Date(candidateMs).toISOString()
+      candidates.set(candidate, {
+        value: candidate,
+        offset: formatUtcOffset(offset),
+      })
+    }
+    return [...candidates.values()].sort((left, right) =>
+      left.value.localeCompare(right.value)
+    )
+  } catch {
+    return []
+  }
+}
+
+/**
+ * Parse a browser-local datetime-local value back to an explicit UTC ISO bound.
+ * When a wall time is repeated, callers that edit the value must choose one of
+ * its offset-bearing options explicitly.
+ */
+export function parseDateTimeLocalInputValue(
+  value: string,
+  options: { timeZone?: string } = {}
+): string | null {
+  return getDateTimeLocalInputOptions(value, options)[0]?.value ?? null
+}
+
+/** Resolve an edited datetime-local value, requiring an explicit repeated-time choice. */
+export function resolveDateTimeLocalInputValue(
+  value: string,
+  options: { timeZone?: string; selectedValue?: string | null } = {}
+): string | null {
+  const candidates = getDateTimeLocalInputOptions(value, options)
+  if (candidates.length === 1) return candidates[0].value
+  if (candidates.length > 1 && options.selectedValue) {
+    return (
+      candidates.find((candidate) => candidate.value === options.selectedValue)
+        ?.value ?? null
+    )
+  }
+  return null
 }

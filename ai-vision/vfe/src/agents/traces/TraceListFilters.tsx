@@ -34,6 +34,7 @@ import {
   parseSpanThreshold,
 } from "@/components/traces-otel/spanThresholds"
 import type {
+  TraceFacets,
   TraceFacetValue,
   TraceListFilters as TraceListFilterValues,
 } from "@/agents/types/langfuse"
@@ -71,7 +72,8 @@ interface TraceListFiltersProps {
   onRetry: () => void
   filters: TraceListFilterValues
   onFilterChange: (filters: TraceListFilterValues) => void
-  enabledDims: ("env" | "username" | "scene" | "tags")[]
+  enabledDims: (keyof TraceFacets)[]
+  unavailableFacets?: (keyof TraceFacets)[]
   nativeMetrics?: boolean
   contentFilters?: boolean
   sessionMetrics?: boolean
@@ -147,6 +149,7 @@ function FilterChip({
 }
 
 function FacetPicker({
+  scope = "",
   label,
   items = [],
   selected = [],
@@ -157,6 +160,7 @@ function FacetPicker({
   onOpenChange,
   multiple = false,
 }: {
+  scope?: string
   label: string
   items?: TraceFacetValue[]
   selected?: string[]
@@ -168,7 +172,11 @@ function FacetPicker({
   multiple?: boolean
 }) {
   const { t } = useTranslation()
-  const [open, setOpen] = useState(false)
+  // Close a picker when the query changes, but keep its trigger mounted
+  // so focus returns to it after choosing a value.
+  const [openScope, setOpenScope] = useState<string | null>(null)
+  const open = openScope === scope
+  if (openScope !== null && !open) setOpenScope(null)
   const [search, setSearch] = useState("")
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>(
     {}
@@ -179,7 +187,7 @@ function FacetPicker({
     return () => onOpenChange(false)
   }, [open, onOpenChange])
   const changeOpen = (next: boolean) => {
-    setOpen(next)
+    setOpenScope(next ? scope : null)
     setSearch("")
   }
   // Search the complete tag candidate set before applying the default collapse.
@@ -626,6 +634,7 @@ export function TraceListFilters({
   filters,
   onFilterChange,
   enabledDims,
+  unavailableFacets,
   facetScope,
   environmentOptions,
   usernameOptions,
@@ -637,7 +646,7 @@ export function TraceListFilters({
   hasExternalSearch = false,
   onClearAll,
 }: TraceListFiltersProps) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const content = contentFilters ? filters.content : undefined
   const [morePanel, setMorePanel] = useState<"filters" | "content" | null>(null)
   const moreTrigger = useRef<HTMLButtonElement>(null)
@@ -705,6 +714,17 @@ export function TraceListFilters({
     usernameSemantics === "collector"
       ? "traceFilters.collectorHint"
       : "traceFilters.usernameHint"
+  )
+  const labels = {
+    env: t("traceFilters.environment"),
+    username: usernameLabel,
+    tags: t("traceFilters.tags"),
+  }
+  const available = enabledDims.filter(
+    (key) => !unavailableFacets?.includes(key)
+  )
+  const limited = enabledDims.flatMap((key) =>
+    key !== "scene" && unavailableFacets?.includes(key) ? [labels[key]] : []
   )
   const username =
     facets.username?.find((item) => item.value === filters.username)?.label ??
@@ -843,10 +863,10 @@ export function TraceListFilters({
                 }
               />
             )}
-            {enabledDims.includes("username") && (
+            {available.includes("username") && (
               <div className="space-y-1.5">
                 <FacetPicker
-                  key={facetScope}
+                  scope={facetScope}
                   label={usernameLabel}
                   items={facets.username}
                   selected={filters.username ? [filters.username] : []}
@@ -861,10 +881,10 @@ export function TraceListFilters({
                 <p className="text-xs text-muted-foreground">{usernameHint}</p>
               </div>
             )}
-            {enabledDims.includes("tags") && (
+            {available.includes("tags") && (
               <div className="space-y-1.5">
                 <FacetPicker
-                  label={t("traceFilters.tags")}
+                  label={labels.tags}
                   items={facets.tags}
                   selected={filters.tags}
                   multiple
@@ -886,11 +906,11 @@ export function TraceListFilters({
                 </p>
               </div>
             )}
-            {enabledDims.includes("env") && (
+            {available.includes("env") && (
               <div className="space-y-1.5">
                 <FacetPicker
-                  key={facetScope}
-                  label={t("traceFilters.environment")}
+                  scope={facetScope}
+                  label={labels.env}
                   items={facets.env}
                   selected={filters.env ? [filters.env] : []}
                   loading={environmentOptions?.loading ?? loading}
@@ -901,6 +921,16 @@ export function TraceListFilters({
                 />
                 <p className="text-xs text-muted-foreground">
                   {t("traceFilters.environmentHint")}
+                </p>
+              </div>
+            )}
+            {limited.length > 0 && (
+              <div role="status" className="space-y-1 text-xs">
+                <p className="font-medium">
+                  {new Intl.ListFormat(i18n.resolvedLanguage).format(limited)}
+                </p>
+                <p className="text-muted-foreground">
+                  {t("traceFilters.tooManyValues")}
                 </p>
               </div>
             )}
@@ -998,7 +1028,7 @@ export function TraceListFilters({
       )}
       {filters.env && (
         <FilterChip
-          label={t("traceFilters.environment")}
+          label={labels.env}
           value={filters.env}
           onClear={() => onFilterChange({ ...filters, env: undefined })}
         />
@@ -1012,7 +1042,7 @@ export function TraceListFilters({
       )}
       {filters.tags?.length ? (
         <FilterChip
-          label={t("traceFilters.tags")}
+          label={labels.tags}
           value={filters.tags.join(", ")}
           onClear={() => onFilterChange({ ...filters, tags: undefined })}
         />

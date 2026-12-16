@@ -120,6 +120,12 @@ AIVISION_NATIVE_TRACE_DELETE_ENABLED = env.bool(
     "AIVISION_NATIVE_TRACE_DELETE_ENABLED", default=False
 )
 AIVISION_TRACE_DELETION_EPOCH = env("AIVISION_TRACE_DELETION_EPOCH", default="")
+# Operator allowlist of hostnames, wildcard suffixes (*.example.internal), CIDRs,
+# or explicit plain-HTTP entries (http://...) permitted for outbound historical
+# telemetry import requests to private or loopback addresses.
+AIVISION_TELEMETRY_IMPORT_ALLOWED_HOSTS = env.list(
+    "AIVISION_TELEMETRY_IMPORT_ALLOWED_HOSTS", default=[]
+)
 # --- SigNoz integration bootstrap (`bootstrap_signoz_integration` command) ---
 # The local forge stack starts signoz UNREGISTERED; the backend bootstrap command
 # registers the root user (=> produces the single deployment org), mints an

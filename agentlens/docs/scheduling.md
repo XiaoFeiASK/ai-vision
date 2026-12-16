@@ -151,6 +151,8 @@ Job Create/PATCH 统一限制 schedule cron 为合法五段表达式，最大相
   按 Job 高效获取最大 `scheduled_at`。
 - Scanner 每轮扫描前会结束上一轮的数据库读事务，避免 MySQL `REPEATABLE READ` 复用旧快照，
   导致运行期间新建或重新启用的定时 Job 一直不可见。
+- 冻结配置或创建 Task 遇到锁等待超时、死锁或序列化冲突时，Scanner 回滚当前 Job 的事务，
+  本轮继续调度其他 Job。下一轮按最新配置和原有调度基线重新判断该 Job 是否到期。
 
 相对查询窗口由 Runner 按 Task 逻辑时间计算：
 

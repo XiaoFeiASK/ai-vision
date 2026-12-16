@@ -348,8 +348,10 @@ Projection；未知 runtime 或投影失败时，只有实际调用 `require_pro
 
 Job 只能绑定与自身 `space_uuid + agent_uuid` 完全一致的 Dataset 和 Diagnoser。Diagnoser 可创建在
 `s-user_shared`、`s-biz_shared`、`s-shard` 作为共享源，但共享源不能被其他 Scope 的 Job 直接绑定；
-当前版本尚未实现挂载 API。诊断器仍被同 Scope Job 引用时，单个删除会返回 `409`；Scope 批量删除中
-任一诊断器仍被引用时整批不删除。
+当前版本尚未实现挂载 API。诊断器仍被同 Scope Job 引用时，单个删除默认返回 `409`。
+删除自定义诊断器时，可通过 `unbind_jobs=true` 和请求体中的 `confirmed_jobs` 在同一事务中
+解除引用并删除诊断器。解绑后没有诊断器的 Job 会被禁用。若要解绑或停用的 Job 超出确认范围，
+整笔操作回滚并返回 `409`。Scope 批量删除中任一诊断器仍被引用时整批不删除。
 
 **输出 `DiagnosisResult`**：Executor 只填写 `metrics` 和 `execution`：
 

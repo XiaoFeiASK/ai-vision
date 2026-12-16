@@ -939,6 +939,8 @@ export function TraceDetailPanel({
             resourceId={traceId}
             agentProduct={agentProduct}
             protocol="lf"
+            fromTimestamp={traceTimeRange?.from}
+            toTimestamp={traceTimeRange?.to}
           />
         </div>
       </div>

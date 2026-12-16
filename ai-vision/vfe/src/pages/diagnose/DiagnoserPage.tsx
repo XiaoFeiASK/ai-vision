@@ -74,7 +74,6 @@ import {
 import {
   listDiagnosers,
   listJobs,
-  updateJob,
   deleteDiagnoser,
   listModelConnections,
   toDiagnoser,
@@ -97,8 +96,27 @@ const filterColors: Record<string, string> = {
 const CARD_GRID =
   "grid grid-cols-[repeat(auto-fill,minmax(min(100%,_340px),1fr))] gap-5"
 
+function deletionImpact(uuid: string, jobs: JobDTO[]) {
+  const affected = jobs.filter((job) => job.diagnoser_uuids.includes(uuid))
+  const confirmedJobs: Record<string, "unbind" | "disable"> = {}
+  const disabledNames: string[] = []
+  for (const job of affected) {
+    const disable = job.diagnoser_uuids.every((id) => id === uuid)
+    confirmedJobs[job.uuid] = disable ? "disable" : "unbind"
+    if (disable) disabledNames.push(job.name)
+  }
+  return {
+    confirmedJobs,
+    disabledNames,
+    names: affected.map((job) => job.name),
+  }
+}
+
+type DeleteTarget = Pick<Diagnoser, "uuid" | "name"> &
+  ReturnType<typeof deletionImpact>
+
 export function DiagnoserPage() {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const queryClient = useQueryClient()
   const {
     currentAgent,
@@ -177,7 +195,7 @@ export function DiagnoserPage() {
       ? editor
       : null
   const [specialistOpen, setSpecialistOpen] = useState(false)
-  const [deleteTarget, setDeleteTarget] = useState<Diagnoser | null>(null)
+  const [deleteTarget, setDeleteTarget] = useState<DeleteTarget | null>(null)
   const [ruleDialog, setRuleDialog] = useState<{
     target: DiagnoserDTO
     displayName: string
@@ -438,47 +456,43 @@ export function DiagnoserPage() {
   const isLoading =
     waitingForAgent || diagnosersQuery.isLoading || jobsQuery.isLoading
 
-  const affectedDeleteJobs = useMemo(() => {
-    if (!deleteTarget) return []
-    return (jobsQuery.data?.items ?? []).filter((job) =>
-      job.diagnoser_uuids.includes(deleteTarget.uuid)
-    )
-  }, [deleteTarget, jobsQuery.data])
-
   const deleteMutation = useMutation({
-    mutationFn: async ({
-      diagnoserUuid,
-      affectedJobs,
-    }: {
-      diagnoserUuid: string
-      affectedJobs: JobDTO[]
-    }) => {
-      await Promise.all(
-        affectedJobs.map((job) => {
-          const diagnoserUuids = job.diagnoser_uuids.filter(
-            (id) => id !== diagnoserUuid
-          )
-          return updateJob(spaceId, job.uuid, {
-            diagnoser_uuids: diagnoserUuids,
-            ...(diagnoserUuids.length === 0 ? { status: "disabled" } : {}),
-          })
-        })
-      )
-      await deleteDiagnoser(spaceId, diagnoserUuid, agentUuid)
-    },
+    mutationFn: ({ uuid, confirmedJobs }: DeleteTarget) =>
+      deleteDiagnoser(spaceId, uuid, agentUuid, confirmedJobs),
     onSuccess: () => {
       toast.success(t("diagnose.diagnoser.deleteSuccess"))
       setDeleteTarget(null)
       diagnosersQuery.refetch()
       jobsQuery.refetch()
     },
-    onError: () => {
+    onError: async (_, target) => {
+      // Keep confirmation disabled until the dialog shows the current impact.
+      const refreshed = await jobsQuery.refetch()
+      if (refreshed.isSuccess) {
+        const impact = deletionImpact(target.uuid, refreshed.data.items)
+        setDeleteTarget((current) =>
+          current === target ? { ...target, ...impact } : current
+        )
+        if (
+          Object.entries(impact.confirmedJobs).some(
+            ([id, action]) => target.confirmedJobs[id] !== action
+          )
+        ) {
+          toast.warning(t("diagnose.diagnoser.deleteImpactChanged"))
+          return
+        }
+      }
       toast.error(t("diagnose.diagnoser.deleteFail"))
     },
   })
 
-  const handleDelete = (d: Diagnoser) => {
-    setDeleteTarget(d)
+  const handleDelete = ({ uuid, name }: Diagnoser) => {
+    // A background refetch must not silently change what the user confirms.
+    setDeleteTarget({
+      uuid,
+      name,
+      ...deletionImpact(uuid, jobsQuery.data?.items ?? []),
+    })
   }
 
   const noResults = visibleDiagnosers.length === 0
@@ -866,24 +880,28 @@ export function DiagnoserPage() {
             <AlertDialogTitle>
               {t("diagnose.diagnoser.deleteTitle")}
             </AlertDialogTitle>
-            <AlertDialogDescription className="flex flex-col gap-1">
+            <AlertDialogDescription className="flex min-w-0 flex-col gap-1 wrap-anywhere">
               <span>{t("diagnose.diagnoser.deleteIrreversible")}</span>
-              {affectedDeleteJobs.length > 0 ? (
+              {deleteTarget && deleteTarget.names.length > 0 ? (
                 <>
                   <span>
                     {t("diagnose.diagnoser.deleteRemoveFromJobs", {
-                      count: affectedDeleteJobs.length,
-                      name: deleteTarget?.name,
+                      count: deleteTarget.names.length,
+                      name: deleteTarget.name,
+                      jobs: new Intl.ListFormat(i18n.language).format(
+                        deleteTarget.names
+                      ),
                     })}
                   </span>
-                  <span>
-                    {affectedDeleteJobs.map((job) => job.name).join(", ")}
-                    {affectedDeleteJobs.some(
-                      (job) => job.diagnoser_uuids.length === 1
-                    )
-                      ? t("diagnose.diagnoser.deleteJobsAutoDisable")
-                      : "."}
-                  </span>
+                  {deleteTarget.disabledNames.length > 0 && (
+                    <span>
+                      {t("diagnose.diagnoser.deleteJobsAutoDisable", {
+                        jobs: new Intl.ListFormat(i18n.language).format(
+                          deleteTarget.disabledNames
+                        ),
+                      })}
+                    </span>
+                  )}
                 </>
               ) : (
                 <span>
@@ -904,10 +922,7 @@ export function DiagnoserPage() {
               onClick={(event) => {
                 event.preventDefault()
                 if (!deleteTarget) return
-                deleteMutation.mutate({
-                  diagnoserUuid: deleteTarget.uuid,
-                  affectedJobs: affectedDeleteJobs,
-                })
+                deleteMutation.mutate(deleteTarget)
               }}
             >
               {deleteMutation.isPending ? (

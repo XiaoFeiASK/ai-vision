@@ -1,5 +1,6 @@
 import { useTranslation } from "react-i18next"
 import { isSpaceAccessDenied, throwOnApiError } from "@/lib/api"
+import { isTraceCapacityError } from "@/agents/traces/tracePreparation"
 import { useEffect, useRef, useState } from "react"
 import { useQuery } from "@tanstack/react-query"
 import { Skeleton } from "@/components/ui/skeleton"
@@ -87,6 +88,9 @@ interface SpanDetailPanelProps {
   contentMode?: "enhanced" | "raw"
   formatMode?: "formatted" | "json"
   spanData?: OTelSpan | null
+  outlineSpan?: OTelSpan | null
+  /** Share reads only within the same authorized outline. */
+  outlineReadKey?: string
   direct?: boolean
   onDirectSpanLoaded?: (span: OTelSpan) => void
   rootSpan?: boolean
@@ -119,6 +123,8 @@ export function SpanDetailPanel({
   formatMode = "formatted",
   contentMode,
   spanData,
+  outlineSpan,
+  outlineReadKey,
   direct = false,
   onDirectSpanLoaded,
   rootSpan = false,
@@ -150,12 +156,19 @@ export function SpanDetailPanel({
     eventCollapse?.spanId === spanId
       ? eventCollapse.collapsed
       : selectedEventIndex === undefined
+  const skipContent =
+    outlineSpan?.contentUnavailableReason === "span_payload_limit"
+  const readScope = [
+    "nativeSpanDetail",
+    spaceId,
+    userUuid,
+    traceId,
+    outlineReadKey,
+  ]
   const { data, isLoading, isFetching, error } = useQuery({
     queryKey: [
-      "nativeSpanDetail",
-      spaceId,
-      userUuid,
-      traceId,
+      ...readScope,
+      "body",
       spanId,
       agentProduct,
       agentUuid,
@@ -165,9 +178,11 @@ export function SpanDetailPanel({
       fromTimestamp,
       toTimestamp,
       direct,
+      outlineSpan?.source_row_revision,
     ],
-    queryFn: () =>
+    queryFn: ({ signal }) =>
       fetchNativeSpanDetail(spaceId, traceId, spanId, {
+        signal,
         agentProduct,
         agentUuid,
         direct,
@@ -178,14 +193,40 @@ export function SpanDetailPanel({
         to: toTimestamp,
         sourceSystem,
       }).then(throwOnApiError),
-    enabled: !spanData && !!spaceId && !!traceId && !!spanId,
+    enabled: !skipContent && !spanData && !!spaceId && !!traceId && !!spanId,
     refetchOnWindowFocus: false,
     retry: direct ? false : undefined,
   })
-  const span = spanData ?? (data?.code === 0 ? data.data : null)
+  // A body can grow between the outline and the direct read. Keep the
+  // original node metadata in that case and ignore any cached body.
+  const limitError =
+    !spanData &&
+    !!error &&
+    (isTraceCapacityError(error) ||
+      ("statusCode" in error && error.statusCode === 413))
+  const body = data?.code === 0 ? data.data : null
+  // Older sources may not return a revision. Never display a different
+  // revision or another node under this outline's selection.
+  const changed =
+    direct &&
+    !skipContent &&
+    !limitError &&
+    body &&
+    (body.trace_id !== traceId ||
+      body.span_id !== spanId ||
+      (outlineSpan?.source_row_revision &&
+        body.source_row_revision &&
+        outlineSpan.source_row_revision !== body.source_row_revision))
+  const span =
+    skipContent || limitError
+      ? outlineSpan
+      : (spanData ?? (changed ? null : body))
+  const contentLimited =
+    limitError || span?.contentUnavailableReason === "span_payload_limit"
   useEffect(() => {
     if (
       direct &&
+      !contentLimited &&
       !isFetching &&
       !error &&
       span?.trace_id === traceId &&
@@ -193,20 +234,26 @@ export function SpanDetailPanel({
     ) {
       onDirectSpanLoaded?.(span)
     }
-  }, [direct, isFetching, error, span, traceId, spanId, onDirectSpanLoaded])
+  }, [
+    direct,
+    contentLimited,
+    isFetching,
+    error,
+    span,
+    traceId,
+    spanId,
+    onDirectSpanLoaded,
+  ])
   const enhanced = contentMode
     ? contentMode === "enhanced"
     : formatMode !== "json"
   const relationCandidates =
-    direct && enhanced && span && traceSpans
+    direct && !contentLimited && enhanced && span && traceSpans
       ? hermesSkillRelationCandidates(span, traceSpans)
       : []
   const { data: relations, error: relationError } = useQuery({
     queryKey: [
-      "nativeSpanDetail",
-      spaceId,
-      userUuid,
-      traceId,
+      ...readScope,
       "skillRelations",
       agentProduct,
       agentUuid,
@@ -282,7 +329,7 @@ export function SpanDetailPanel({
   }, [spanId, selectedEventIndex, eventsCollapsed, data, spanData])
 
   if (accessDenied) return null
-  if (isLoading) {
+  if (isLoading && !skipContent) {
     return (
       <div className="flex flex-col gap-3 p-4">
         <Skeleton className="h-6 w-1/2" />
@@ -297,9 +344,11 @@ export function SpanDetailPanel({
     return (
       <div className="p-6 text-center text-sm text-muted-foreground">
         {t(
-          error && "statusCode" in error && error.statusCode === 413
+          contentLimited
             ? "traceLabels.spanTooLarge"
-            : "traceLabels.spanLoadFailed"
+            : changed
+              ? "traceLabels.spanChanged"
+              : "traceLabels.spanLoadFailed"
         )}
       </div>
     )
@@ -544,12 +593,8 @@ export function SpanDetailPanel({
     </>
   )
 
-  return (
-    <div
-      className="flex h-full flex-col gap-3 overflow-auto p-3"
-      data-testid="native-span-detail"
-      data-span-id={span.span_id}
-    >
+  const header = (
+    <>
       {/* Header */}
       <div>
         <h4
@@ -591,7 +636,7 @@ export function SpanDetailPanel({
         )}
       </div>
 
-      {enhanced && <DshSpanDetails span={span} />}
+      {!contentLimited && enhanced && <DshSpanDetails span={span} />}
 
       {span.costCoverage && (
         <CostSummary
@@ -622,9 +667,10 @@ export function SpanDetailPanel({
       )}
 
       <DetailSection
+        key={contentLimited ? "limited" : "full"}
         title={t("traceLabels.callInfo")}
         collapsible
-        defaultCollapsed
+        defaultCollapsed={!contentLimited}
       >
         <dl className="grid min-w-0 grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-xs">
           <dt className="text-muted-foreground">Span ID</dt>
@@ -670,7 +716,28 @@ export function SpanDetailPanel({
           )}
         </div>
       </DetailSection>
+    </>
+  )
 
+  const panelProps = {
+    className: "flex h-full flex-col gap-3 overflow-auto p-3",
+    "data-testid": "native-span-detail",
+    "data-span-id": span.span_id,
+  }
+  if (contentLimited) {
+    return (
+      <div {...panelProps}>
+        {header}
+        <p role="status" className="text-sm text-muted-foreground">
+          {t("traceLabels.spanTooLarge")}
+        </p>
+      </div>
+    )
+  }
+
+  return (
+    <div {...panelProps}>
+      {header}
       {original && (
         <p
           data-testid="privacy-original-note"

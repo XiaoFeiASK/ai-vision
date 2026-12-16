@@ -2,9 +2,16 @@ from typing import Any
 
 from sqlalchemy import Engine, create_engine, event, text
 from sqlalchemy.engine import make_url
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session, sessionmaker
 
 from agentlens.logging import get_logger
+
+
+def is_lock_conflict(exc: DBAPIError) -> bool:
+    # Lock wait timeout, deadlock, MySQL NOWAIT and OceanBase serialization failure.
+    args = getattr(exc.orig, "args", ())
+    return bool(args) and args[0] in (1205, 1213, 3572, 6235)
 
 
 def _single_line(value: Any) -> str:

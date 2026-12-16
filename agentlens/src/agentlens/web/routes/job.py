@@ -1,9 +1,10 @@
+from collections.abc import Iterator
 from datetime import datetime
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy import text
-from sqlalchemy.exc import IntegrityError, OperationalError
+from sqlalchemy.exc import DBAPIError, IntegrityError
 
 from agentlens.diagnoser.registry import is_copied_rule_spec, is_specialist_builtin
 from agentlens.domain.dataset import Dataset
@@ -12,6 +13,7 @@ from agentlens.domain.errors import Conflict, NotFound, Validation
 from agentlens.domain.job import Job, effective_job_spec
 from agentlens.domain.scope import visible_space_uuids
 from agentlens.domain.task import Task
+from agentlens.infra.ob.engine import is_lock_conflict
 from agentlens.infra.ob.tables.dataset_table import DatasetTable
 from agentlens.infra.ob.tables.diagnoser_table import DiagnoserTable
 from agentlens.infra.ob.tables.job_table import JobTable
@@ -52,6 +54,19 @@ JobsDep = Annotated[JobTable, Depends(get_job_table)]
 TasksDep = Annotated[TaskTable, Depends(get_task_table)]
 DatasetsDep = Annotated[DatasetTable, Depends(get_dataset_table)]
 DiagnosersDep = Annotated[DiagnoserTable, Depends(get_diagnoser_table)]
+
+
+def _job_writer(table: JobsDep) -> Iterator[JobTable]:
+    try:
+        yield table
+    except DBAPIError as exc:
+        table.s.rollback()
+        if is_lock_conflict(exc):
+            raise Conflict("job bindings are being updated; retry saving") from None
+        raise
+
+
+JobWriterDep = Annotated[JobTable, Depends(_job_writer)]
 
 
 def _validate_job_bindings(
@@ -139,7 +154,7 @@ def _out(j: Job) -> JobOut:
 
 @router.post("/job", status_code=201, response_model=JobOut)
 def create_job(
-    payload: JobCreate, table: JobsDep, datasets: DatasetsDep, diagnosers: DiagnosersDep
+    payload: JobCreate, table: JobWriterDep, datasets: DatasetsDep, diagnosers: DiagnosersDep
 ) -> JobOut:
     validate_job_schedule(payload.trigger_type, payload.schedule_cron)
     _validate_job_bindings(
@@ -206,7 +221,7 @@ def list_jobs(
 def update_job(
     uuid: str,
     payload: JobUpdate,
-    table: JobsDep,
+    table: JobWriterDep,
     datasets: DatasetsDep,
     diagnosers: DiagnosersDep,
 ) -> JobOut:
@@ -265,7 +280,7 @@ def _job_update_fields(current: Job, payload: JobUpdate) -> dict:
 def update_job_configuration(
     uuid: str,
     payload: JobConfigurationUpdate,
-    table: JobsDep,
+    table: JobWriterDep,
     datasets: DatasetsDep,
     diagnosers: DiagnosersDep,
 ) -> JobConfigurationOut:
@@ -391,9 +406,9 @@ async def trigger_job(
             execution_snapshot=snapshot,
         )
         tasks.insert(t)
-    except OperationalError as exc:
+    except DBAPIError as exc:
         tasks.s.rollback()
-        if getattr(exc.orig, "args", ()) and exc.orig.args[0] == 6235:
+        if is_lock_conflict(exc):
             raise Conflict("configuration changed while creating task; retry") from None
         raise
     # best-effort notify master; RescueLoop covers if this fails

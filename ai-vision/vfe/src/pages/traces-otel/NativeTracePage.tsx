@@ -66,6 +66,7 @@ import {
   getTraceListUsageSummary,
 } from "@/components/traces-otel/traceUsage"
 import { CompactTraceUsage } from "@/components/traces-otel/CompactTraceUsage"
+import { TraceBadge } from "@/components/traces-otel/shared/TraceBadge"
 import { TRACE_LIST_FIELDS } from "@/components/traces-otel/types"
 import {
   getNativeTraceIOPreview,
@@ -222,7 +223,11 @@ import {
   sessionDetailFromUrl,
   syncTraceViewSearchParams,
 } from "@/agents/traces/sofaTraceTime"
-import type { TraceListFilters, TraceFacets } from "@/agents/types/langfuse"
+import type {
+  TraceListFilters,
+  TraceFacets,
+  TraceQueryTimeRange,
+} from "@/agents/types/langfuse"
 import { TraceListFilters as TraceListFiltersBar } from "@/agents/traces/TraceListFilters"
 import { TraceContentMarker } from "@/components/traces/shared/TraceContentMarker"
 import {
@@ -314,6 +319,7 @@ type NativeTracePageProps = TracePageContext & {
   sourceSystem: NativeTraceSourceSystem
   demoCost?: boolean
   listRefresh?: TraceListRefresh
+  onTraceTimeRangeChange?: (timeRange: TraceQueryTimeRange) => void
 }
 
 export default function NativeTracePage({
@@ -330,6 +336,7 @@ export default function NativeTracePage({
   focusSpanId: focusSpanIdProp = null,
   onTraceSelect,
   onTraceDeselect,
+  onTraceTimeRangeChange,
   sourceSystem,
   demoCost,
 }: NativeTracePageProps) {
@@ -881,6 +888,7 @@ export default function NativeTracePage({
   const {
     data,
     isLoading: traceQueryLoading,
+    isPlaceholderData: tracePagePlaceholder,
     isError: tracesError,
     error: tracesQueryError,
     failureReason: tracesFailureReason,
@@ -1095,10 +1103,21 @@ export default function NativeTracePage({
     traceFetchStatus !== "idle" &&
     !isTracePreparationError(tracesFailureReason)
   const facets: TraceFacets | undefined = tracesResp?.facets ?? undefined
+  const meta = data?.data?.meta
+  const partialItems = view === "trace" ? (meta?.partialItems ?? 0) : 0
+  const incompleteItems = view === "trace" ? (meta?.incompleteItems ?? 0) : 0
+  const unavailableFacets = tracesResp?.meta.unavailableFacets
+  // Another full-window read cannot recover oversized rows or an option
+  // list that exceeded the distinct-value limit.
   const needsEnvironmentFacets =
+    !partialItems &&
+    !unavailableFacets?.includes("env") &&
     tracesResp?.meta.environmentFacetsComplete === false
   const needsUserIdentityFacets =
-    !!tracesResp && tracesResp.meta.userIdentityFacetsComplete !== true
+    !partialItems &&
+    !unavailableFacets?.includes("username") &&
+    !!tracesResp &&
+    tracesResp.meta.userIdentityFacetsComplete !== true
   const environmentFacetScope = JSON.stringify([
     spaceId,
     user?.user_uuid,
@@ -1155,22 +1174,23 @@ export default function NativeTracePage({
     () => response?.data ?? [],
     [response]
   )
-  const meta = data?.data?.meta
-
   // Verified list previews avoid a second canonical IO scan for those rows.
   const previewMap = useMemo(() => {
     const map = new Map<string, NativeListIO>()
     for (const trace of rawTraces) {
+      if (trace.summaryPartial) continue
       const preview = getNativeTraceIOPreview(trace.ioPreview)
       if (preview) map.set(trace.trace_id, traceListIO(trace.trace_id, preview))
     }
     return map
   }, [rawTraces])
 
-  // Legacy and malformed rows still hydrate through the existing IO endpoint.
+  // A partial summary deliberately omits IO. Keep it out of the legacy
+  // hydration batch so it cannot block previews for other rows.
   const traceIds = useMemo(
     () =>
       rawTraces
+        .filter((trace) => !trace.summaryPartial)
         .map((trace) => trace.trace_id)
         .filter((id) => !!id && !previewMap.has(id)),
     [rawTraces, previewMap]
@@ -1389,14 +1409,16 @@ export default function NativeTracePage({
         parseNanoToMs(item?.end_time_unix_nano)
       )
     return {
-      from: selectedTraceTimeRange?.from,
-      to: selectedTraceTimeRange?.to,
+      from: selectedTraceTimeRange?.from ?? fromTimestamp,
+      to: selectedTraceTimeRange?.to ?? toTimestamp,
     }
   }, [
     currentDetail,
+    fromTimestamp,
     selectedTraceId,
     selectedTraceIdProp,
     selectedTraceTimeRange,
+    toTimestamp,
     traces,
   ])
   // A full Trace ID already inspected this window. Retrying it through
@@ -1452,6 +1474,18 @@ export default function NativeTracePage({
     activeMeta.totalItems > 0 &&
     Number.isSafeInteger(activeMeta.totalPages) &&
     activeMeta.totalPages > 0
+  // A refresh can shrink the result set. Only a settled response for the
+  // current selection can move us back to its last confirmed page.
+  if (
+    view === "trace" &&
+    listEnabled &&
+    !tracePagePlaceholder &&
+    tracesResp?.data.length === 0 &&
+    hasPaginationMeta &&
+    page > activeMeta.totalPages
+  ) {
+    setPage(activeMeta.totalPages)
+  }
   const showPagination =
     !thresholdErrors.length &&
     !activeListError &&
@@ -1633,12 +1667,33 @@ export default function NativeTracePage({
       <Card className="overflow-hidden">
         <CardHeader>
           <div className="flex w-full flex-wrap items-center gap-x-2 gap-y-1">
-            <div className="flex-1">
-              {typeof activeMeta?.totalItems === "number" ? (
-                <span className="text-sm text-muted-foreground">
-                  {t("common.total", { count: activeMeta.totalItems })}
+            <div
+              className={cn(
+                "flex flex-1 flex-wrap items-center gap-x-3 gap-y-1 text-sm text-muted-foreground",
+                partialItems > 0 && "min-w-[min(100%,20rem)]"
+              )}
+            >
+              {typeof activeMeta?.totalItems === "number" &&
+                (!incompleteItems || activeMeta.totalItems > 0) && (
+                  <span>
+                    {t(
+                      incompleteItems
+                        ? "traceSearch.incompleteTotal"
+                        : "common.total",
+                      { count: activeMeta.totalItems }
+                    )}
+                  </span>
+                )}
+              {partialItems > 0 && (!incompleteItems || traces.length > 0) && (
+                <span role="status" className="inline-flex items-center gap-1">
+                  <Info className="size-4 shrink-0" aria-hidden="true" />
+                  {incompleteItems
+                    ? t("traceLabels.incompleteMatches", {
+                        count: incompleteItems,
+                      })
+                    : t("traceLabels.partialWindow", { count: partialItems })}
                 </span>
-              ) : null}
+              )}
             </div>
             <div className="order-last flex w-full flex-wrap items-center gap-x-1 gap-y-0.5 sm:order-none sm:w-auto">
               {view === "trace" && (
@@ -1677,6 +1732,16 @@ export default function NativeTracePage({
                 <>
                   <TraceListFiltersBar
                     facetScope={environmentFacetScope}
+                    unavailableFacets={[
+                      ...(unavailableFacets ?? []),
+                      ...(
+                        environmentFacets?.data.meta?.unavailableFacets ?? []
+                      ).filter(
+                        (key) =>
+                          (key === "env" && needsEnvironmentFacets) ||
+                          (key === "username" && needsUserIdentityFacets)
+                      ),
+                    ]}
                     facets={{
                       env: needsEnvironmentFacets
                         ? environmentFacets?.data.data.env
@@ -1993,6 +2058,26 @@ export default function NativeTracePage({
                 {Array.from({ length: 5 }).map((_, i) => (
                   <Skeleton key={i} className="h-10 w-full" />
                 ))}
+              </div>
+            ) : traces.length === 0 &&
+              meta?.totalItems === 0 &&
+              incompleteItems > 0 ? (
+              <div className="flex min-h-72 flex-col items-center justify-center gap-3 px-6 text-center">
+                <Info
+                  className="size-6 text-muted-foreground"
+                  aria-hidden="true"
+                />
+                <div role="status">
+                  <p>{t("traceLabels.noConfirmedMatches")}</p>
+                  <p className="mt-1 text-sm text-muted-foreground">
+                    {t("traceLabels.incompleteMatches", {
+                      count: incompleteItems,
+                    })}
+                  </p>
+                </div>
+                <Button variant="outline" size="sm" onClick={clearAll}>
+                  {t("traceSearch.clearAll")}
+                </Button>
               </div>
             ) : traces.length === 0 ? (
               hasActiveContentSearch ? (
@@ -2353,6 +2438,7 @@ export default function NativeTracePage({
               page={page}
               totalPages={activeMeta?.totalPages ?? 1}
               totalItems={activeMeta?.totalItems ?? 0}
+              totalIncomplete={incompleteItems > 0}
               limit={limit}
               setPage={setPage}
               setLimit={(v) => {
@@ -2460,6 +2546,7 @@ export default function NativeTracePage({
         sourceSystem={sourceSystem}
         fromTimestamp={detailTimeRange.from}
         toTimestamp={detailTimeRange.to}
+        onAdjustTimeRange={onTraceTimeRangeChange}
         onNavigateToTrace={navigateToTrace}
         onClose={() => {
           if (detailNavigation.returnTo) {
@@ -2669,7 +2756,8 @@ function TraceRow({
   const inputSource = desensitized ? null : (io?.inputSource ?? null)
   const outputSource = desensitized ? null : (io?.outputSource ?? null)
   const usage = getTraceListUsageSummary(trace)
-  const emptyUsageText = trace.usage ? "-" : t("traceLabels.unknown")
+  const missingValue = trace.summaryPartial ? t("traceLabels.unknown") : "-"
+  const emptyUsageText = trace.usage ? missingValue : t("traceLabels.unknown")
   const timestampDisplay = formatNanoTimestamp(
     trace.start_time_unix_nano,
     i18n?.resolvedLanguage
@@ -2716,14 +2804,19 @@ function TraceRow({
         {timestampDisplay}
       </td>
       <td
-        className={`max-w-[200px] truncate px-3 align-top text-foreground ${cellPadding}`}
+        className={cn(
+          "truncate px-3 align-top text-foreground",
+          trace.summaryPartial ? "max-w-[280px]" : "max-w-[200px]",
+          cellPadding
+        )}
       >
         <div className="flex items-center gap-1.5">
           <span
             className={cn(
-              "truncate",
+              "min-w-0 truncate",
               isError ? "text-destructive" : "text-foreground"
             )}
+            title={trace.name || traceId}
           >
             {trace.name || traceId?.slice(0, 16) || "-"}
           </span>
@@ -2738,6 +2831,23 @@ function TraceRow({
               labels={markerLabels}
               showDetails
             />
+          )}
+          {trace.summaryPartial && (
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <button
+                  type="button"
+                  className="inline-flex shrink-0 cursor-pointer items-center rounded-sm focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                >
+                  <TraceBadge tone="warning" className="px-1.5">
+                    {t("traceLabels.partialSummary")}
+                  </TraceBadge>
+                </button>
+              </TooltipTrigger>
+              <TooltipContent>
+                {t("traceLabels.partialSummaryHint")}
+              </TooltipContent>
+            </Tooltip>
           )}
         </div>
         {(sortField === "total_tokens" || sortField === "duration_ms") && (
@@ -2767,7 +2877,7 @@ function TraceRow({
               {sessionId}
             </button>
           ) : (
-            "-"
+            missingValue
           )}
         </td>
       )}
@@ -2785,17 +2895,21 @@ function TraceRow({
           >
             {desensitized ? (
               "***"
+            ) : trace.summaryPartial ? (
+              missingValue
             ) : ioLoading && !inputMessages ? (
               <Skeleton className="h-4 w-[140px]" />
             ) : (
               extractMessageContent(inputMessages)
             )}
           </div>
-          <IOSourceLink
-            source={inputSource}
-            field="input"
-            onOpen={(source) => onOpenSource(source.spanId)}
-          />
+          {!trace.summaryPartial ? (
+            <IOSourceLink
+              source={inputSource}
+              field="input"
+              onOpen={(source) => onOpenSource(source.spanId)}
+            />
+          ) : null}
         </div>
       </td>
       <td
@@ -2812,17 +2926,21 @@ function TraceRow({
           >
             {desensitized ? (
               "***"
+            ) : trace.summaryPartial ? (
+              missingValue
             ) : ioLoading && !outputMessages ? (
               <Skeleton className="h-4 w-[140px]" />
             ) : (
               extractMessageContent(outputMessages)
             )}
           </div>
-          <IOSourceLink
-            source={outputSource}
-            field="output"
-            onOpen={(source) => onOpenSource(source.spanId)}
-          />
+          {!trace.summaryPartial ? (
+            <IOSourceLink
+              source={outputSource}
+              field="output"
+              onOpen={(source) => onOpenSource(source.spanId)}
+            />
+          ) : null}
         </div>
       </td>
       <td
@@ -2839,7 +2957,7 @@ function TraceRow({
       <td
         className={`px-3 text-center align-top text-foreground ${cellPadding}`}
       >
-        {trace.span_count ?? "-"}
+        {trace.span_count ?? missingValue}
       </td>
       <td
         className={`px-3 align-top whitespace-nowrap text-foreground ${cellPadding}`}
@@ -2849,7 +2967,7 @@ function TraceRow({
       <td
         className={`max-w-[100px] truncate px-3 align-top text-muted-foreground ${cellPadding}`}
       >
-        {env || "-"}
+        {env || missingValue}
       </td>
       <td className={`max-w-[200px] px-3 align-top ${cellPadding}`}>
         {tags.length > 0 ? (
@@ -2890,7 +3008,7 @@ function TraceRow({
             )}
           </div>
         ) : (
-          "-"
+          missingValue
         )}
       </td>
     </tr>

@@ -139,6 +139,386 @@ async function preparationPage(
   return { state, requests, ioRequests, detailRequests, rows, label, url }
 }
 
+async function partialListPage(page: Page, language: string) {
+  const fixture = await preparationPage(page, language, { navigate: false })
+  const ioBatches: string[][] = []
+  const facetRequests: string[] = []
+  await page.route("**/signoz/traces/facets", (route) => {
+    facetRequests.push(route.request().url())
+    return route.fulfill({ status: 413 })
+  })
+  await page.route("**/signoz/traces/io", (route) => {
+    const ids = route.request().postDataJSON().traceIds
+    ioBatches.push(ids)
+    return route.fulfill({
+      json: {
+        code: 0,
+        data: {
+          data: [{ id: sample.data[2].trace_id, output: "legacy output" }],
+        },
+      },
+    })
+  })
+  await page.route("**/signoz/traces/list", (route) => {
+    const { page: current, keyword } = route.request().postDataJSON()
+    const result = structuredClone(sample)
+    const { trace_id, start_time_unix_nano, end_time_unix_nano, span_count } =
+      result.data[0]
+    result.data[0] = {
+      trace_id,
+      start_time_unix_nano,
+      end_time_unix_nano,
+      span_count,
+      name: "Large workflow with a long name that needs truncation",
+      usage: null,
+      status_code: 2,
+      "attributes.gen_ai.usage.total_tokens": null,
+      "attributes.gen_ai.usage.input_tokens": null,
+      "attributes.gen_ai.usage.output_tokens": null,
+      summaryPartial: true,
+      summaryReason: "source_trace_payload_limit",
+    }
+    // A mixed deployment can still return a legacy row without a preview.
+    delete result.data[2].ioPreview
+    if (keyword) {
+      result.data = keyword === "done" ? [result.data[1]] : []
+    } else if (current === 2) {
+      result.data = [{ ...result.data[1], name: "Second page" }]
+    }
+    const knownCount = keyword ? result.data.length : 20
+    result.facets.env = knownCount ? [{ value: "prod", count: knownCount }] : []
+    result.facets.username = knownCount
+      ? [{ value: "tester", count: knownCount }]
+      : []
+    Object.assign(result.meta, {
+      page: current,
+      windowTotalItems: 21,
+      totalPages: keyword ? 1 : 2,
+      totalItems: keyword ? result.data.length : 21,
+      partialItems: 1,
+      incompleteItems: keyword ? 1 : 0,
+      complete: !keyword,
+      environmentFacetsComplete: false,
+      userIdentityFacetsComplete: false,
+      ioPreviewComplete: false,
+    })
+    return route.fulfill({ json: { code: 0, data: result } })
+  })
+  return { ...fixture, ioBatches, facetRequests }
+}
+
+for (const language of ["en-US", "zh-CN", "ja-JP"]) {
+  test(`partial summaries preserve other previews and open details (${language})`, async ({
+    page,
+  }, testInfo) => {
+    const { url, label, ioBatches, detailRequests } = await partialListPage(
+      page,
+      language
+    )
+    await page.goto(url)
+    const partial = page.getByRole("row").filter({ hasText: "Large workflow" })
+    // Input, output, usage, environment and tags are unknown, never zero.
+    await expect(
+      partial.getByRole("cell", {
+        name: label("traceLabels.unknown"),
+        exact: true,
+      })
+    ).toHaveCount(5)
+    await expect(partial).toContainText(String(sample.data[0].span_count))
+    await expect(page.getByText("legacy output")).toBeVisible()
+    await expect(
+      page.getByRole("row").filter({ hasText: "done" }).first()
+    ).toBeVisible()
+    expect(ioBatches).toEqual([[sample.data[2].trace_id]])
+    expect(detailRequests).toEqual([])
+    await page.screenshot({
+      path: testInfo.outputPath(`partial-summary-${language}.png`),
+      animations: "disabled",
+    })
+    const badge = partial.getByRole("button", {
+      name: label("traceLabels.partialSummary"),
+    })
+    const name = partial.getByText("Large workflow")
+    const notice = page.getByRole("status").filter({
+      hasText: label("traceLabels.partialWindow_one").replace("{{count}}", "1"),
+    })
+    await expect(notice).toBeVisible()
+    for (const width of [1440, 820]) {
+      await page.setViewportSize({ width, height: 1000 })
+      const lines = await notice.evaluate(
+        (element) =>
+          element.getBoundingClientRect().height /
+          parseFloat(getComputedStyle(element).lineHeight)
+      )
+      expect(lines).toBeLessThanOrEqual(2)
+      const [text, tag, cell] = await Promise.all([
+        name.boundingBox(),
+        badge.boundingBox(),
+        partial
+          .getByRole("cell")
+          .filter({ hasText: "Large workflow" })
+          .boundingBox(),
+      ])
+      // Both Error and Partial summary must still leave a readable name.
+      expect(text!.width).toBeGreaterThan(80)
+      expect(tag!.x).toBeGreaterThanOrEqual(text!.x + text!.width)
+      expect(tag!.x + tag!.width).toBeLessThanOrEqual(cell!.x + cell!.width)
+      expect(
+        Math.abs(text!.y + text!.height / 2 - tag!.y - tag!.height / 2)
+      ).toBeLessThan(2)
+    }
+    await page.setViewportSize({ width: 1440, height: 1000 })
+    await badge.hover()
+    await expect(page.getByRole("tooltip")).toContainText(
+      label("traceLabels.partialSummaryHint")
+    )
+    await badge.press("Enter")
+    await expect(page.getByTestId("native-trace-detail")).toBeVisible()
+    expect(detailRequests[0]).toContain(
+      `/trace/${sample.data[0].trace_id}/detail`
+    )
+  })
+}
+
+for (const [language, healthy, selected] of [
+  ["en-US", "username", "env"],
+  ["zh-CN", "env", "username"],
+  ["ja-JP", "tags", "env"],
+] as const) {
+  test(`too many filter values only affects those options (${language})`, async ({
+    page,
+  }, testInfo) => {
+    await page.addInitScript(() => localStorage.setItem("theme", "dark"))
+    const { url, label, rows } = await preparationPage(page, language, {
+      navigate: false,
+      query: { [selected]: "previous" },
+    })
+    const facetLabels = {
+      env: label("traceFilters.environment"),
+      username: label("traceFilters.username"),
+      tags: label("traceFilters.tags"),
+    }
+    const unavailable = (
+      Object.keys(facetLabels) as (keyof typeof facetLabels)[]
+    ).filter((key) => key !== healthy)
+    const requests: { filters: { value: string }[]; tags?: string[] }[] = []
+    let facetReads = 0
+    await page.route("**/signoz/traces/facets", (route) => {
+      facetReads++
+      return route.fulfill({ status: 413 })
+    })
+    await page.route("**/signoz/traces/list", (route) => {
+      requests.push(route.request().postDataJSON())
+      const result = structuredClone(sample)
+      result.facets = { env: [], username: [], tags: [], scene: [] }
+      result.facets[healthy] = [{ value: "usable", count: 501 }]
+      Object.assign(result.meta, {
+        totalItems: 501,
+        windowTotalItems: 501,
+        totalPages: 26,
+        unavailableFacets: [...unavailable, "scene"],
+        environmentFacetsComplete: healthy === "env",
+        userIdentityFacetsComplete: healthy === "username",
+      })
+      return route.fulfill({ json: { code: 0, data: result } })
+    })
+    await page.goto(url)
+    await expect(rows).toHaveCount(20)
+    const button = (name: string) =>
+      page.getByRole("button", { name, exact: true })
+    const more = button(label("traceFilters.more"))
+    await more.click()
+    const notice = page.getByRole("status").filter({
+      hasText: label("traceFilters.tooManyValues"),
+    })
+    for (const key of unavailable) {
+      await expect(notice).toContainText(facetLabels[key])
+      await expect(button(facetLabels[key])).toHaveCount(0)
+    }
+    await expect(notice).not.toContainText(facetLabels[healthy])
+    await expect(button(label("common.retry"))).toHaveCount(0)
+    await page.screenshot({
+      path: testInfo.outputPath(`limited-options-${language}.png`),
+      animations: "disabled",
+    })
+    await button(facetLabels[healthy]).click()
+    await page.getByRole("option", { name: /usable/ }).click()
+    await expect(rows).toHaveCount(20)
+    if (healthy === "tags") await page.keyboard.press("Escape")
+    await expect(button(facetLabels[healthy])).toBeFocused()
+    await page.keyboard.press("Escape")
+    await expect(more).toBeFocused()
+    const clear = (key: keyof typeof facetLabels) =>
+      button(label("traceFilters.clear").replace("{{label}}", facetLabels[key]))
+    await clear(selected).click()
+    await expect(clear(healthy)).toBeVisible()
+    await expect(clear(selected)).toHaveCount(0)
+    await expect(rows).toHaveCount(20)
+    await expect(
+      page
+        .getByText(label("common.total").replace("{{count}}", "501"), {
+          exact: true,
+        })
+        .first()
+    ).toBeVisible()
+    expect(requests.at(-1)?.filters ?? []).toEqual(
+      healthy === "tags" ? [] : [expect.objectContaining({ value: "usable" })]
+    )
+    if (healthy === "tags") expect(requests.at(-1)?.tags).toEqual(["usable"])
+    expect(facetReads).toBe(0)
+  })
+}
+
+test("partial summaries keep available facets and distinguish uncertain matches from zero results", async ({
+  page,
+}, testInfo) => {
+  const { url, label, facetRequests } = await partialListPage(page, "zh-CN")
+  await page.goto(url)
+  await page
+    .getByRole("button", { name: label("traceFilters.more"), exact: true })
+    .click()
+  await page
+    .getByRole("button", { name: label("traceFilters.username"), exact: true })
+    .click()
+  await expect(page.getByText("tester", { exact: true })).toBeVisible()
+  expect(facetRequests).toEqual([])
+  await page.keyboard.press("Escape")
+  await expect(
+    page.getByRole("button", {
+      name: label("traceFilters.username"),
+      exact: true,
+    })
+  ).toBeFocused()
+  await page.keyboard.press("Escape")
+  await page.getByRole("link", { name: label("common.next") }).click()
+  await expect(page.getByText("Second page")).toBeVisible()
+
+  const warning = label("traceLabels.incompleteMatches_other").replace(
+    "{{count}}",
+    "1"
+  )
+  const search = url + "&query_search_type=input&query_search_keyword="
+  await page.goto(search + "done")
+  await expect(page.getByText(warning)).toBeVisible()
+  await expect(
+    page.getByText(
+      label("traceSearch.incompleteTotal").replace("{{count}}", "1")
+    )
+  ).toHaveCount(2)
+  await page.goto(search + "missing")
+  await expect(
+    page.getByText(label("traceLabels.noConfirmedMatches"))
+  ).toBeVisible()
+  await expect(page.getByText(warning)).toBeVisible()
+  await expect(
+    page.getByText(label("common.total").replace("{{count}}", "0"), {
+      exact: true,
+    })
+  ).toHaveCount(0)
+  await page.screenshot({
+    path: testInfo.outputPath("incomplete-filter.png"),
+    animations: "disabled",
+  })
+  await page
+    .getByRole("button", { name: label("traceSearch.clearAll"), exact: true })
+    .last()
+    .click()
+  await expect(page.getByText("Large workflow")).toBeVisible()
+  await expect(page.getByText(warning)).toHaveCount(0)
+})
+
+test("refreshing past the last confirmed page keeps the filters and recovers once", async ({
+  page,
+}, testInfo) => {
+  const { url, label, rows, requests } = await preparationPage(page, "zh-CN", {
+    navigate: false,
+    query: {
+      env: "prod",
+      query_search_type: "input",
+      query_search_keyword: "fixture",
+    },
+  })
+  let totalItems = 47
+  let incompleteItems = 2
+  await page.route("**/signoz/traces/list", (route) => {
+    const params = route.request().postDataJSON()
+    requests.push(params)
+    const { page: current, limit } = params
+    const result = structuredClone(sample)
+    const remaining = Math.max(0, totalItems - (current - 1) * limit)
+    result.data = result.data.slice(0, Math.min(limit, remaining))
+    Object.assign(result.meta, {
+      page: current,
+      limit,
+      totalItems,
+      totalPages: Math.ceil(totalItems / limit),
+      windowTotalItems: totalItems + incompleteItems,
+      incompleteItems,
+      partialItems: incompleteItems,
+      complete: incompleteItems === 0,
+    })
+    return route.fulfill({ json: { code: 0, data: result } })
+  })
+  const pageLink = (n: number) =>
+    page.getByRole("link", {
+      name: label("common.page").replace("{{page}}", String(n)),
+      exact: true,
+    })
+  const refresh = page.getByRole("button", {
+    name: label("common.refresh"),
+    exact: true,
+  })
+  const noMatches = page.getByText(label("traceLabels.noConfirmedMatches"))
+  await page.goto(url)
+  await page
+    .getByRole("combobox", { name: label("dashboard.selectPageSize") })
+    .click()
+  await page
+    .getByRole("option", {
+      name: label("common.perPage").replace("{{count}}", "10"),
+    })
+    .click()
+  await pageLink(5).click()
+  await expect(rows).toHaveCount(7)
+  const fifth = requests.at(-1)
+  expect(fifth).toMatchObject({
+    page: 5,
+    limit: 10,
+    keyword: "fixture",
+    filters: expect.arrayContaining([
+      { field: "environment", op: "=", value: "prod" },
+    ]),
+  })
+  const start = requests.length
+  totalItems = 35
+  await refresh.click()
+  await expect(rows).toHaveCount(5)
+  await expect(pageLink(4)).toHaveAttribute("aria-current", "page")
+  await expect(noMatches).toHaveCount(0)
+  await expect(
+    page.getByText(
+      label("traceSearch.incompleteTotal").replace("{{count}}", "35")
+    )
+  ).toHaveCount(2)
+  await page.screenshot({
+    path: testInfo.outputPath("recovered-last-page.png"),
+    animations: "disabled",
+  })
+
+  totalItems = 0
+  await refresh.click()
+  await expect(noMatches).toBeVisible()
+  incompleteItems = 0
+  await refresh.click()
+  await expect(
+    page.getByText(label("traceSearch.combinedNoResultsTitle"))
+  ).toBeVisible()
+  await expect(noMatches).toHaveCount(0)
+  await page.clock.fastForward(10_000)
+  const fourth = { ...fifth, page: 4 }
+  expect(requests.slice(start)).toEqual([fifth, fourth, fourth, fourth])
+})
+
 const pollSeconds = [2, 2, 4, 6, 8, ...Array<number>(10).fill(10)]
 type RetryClock = Window & { nextPollScheduled?: boolean }
 

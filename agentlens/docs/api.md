@@ -370,9 +370,22 @@ Builtin 的 Definition、Executor、Prompt 和指标声明由系统拥有；此�
 
 按诊断器 UUID 删除诊断器，不需要 `space_uuid`、`agent_uuid` 查询参数。
 
+默认拒绝删除仍被 Job 引用的诊断器。若要同时解绑自定义诊断器，传入查询参数
+`unbind_jobs=true`，并在 JSON 请求体中列出用户确认的 Job UUID 和允许的操作。
+
+```json
+{"confirmed_jobs": {"j-abcdefgh": "unbind", "j-12345678": "disable"}}
+```
+
+`unbind` 只允许移除该诊断器。`disable` 还允许在没有其他诊断器时禁用该 Job。
+AgentLens 在同一事务中复查同 Scope 下的最新绑定。若出现未确认的引用，或需要禁用未确认停用的
+Job，返回 `409`，调用方应刷新引用列表并让用户重新确认。仅传入解绑开关无法解除已有引用。
+已解除的引用无需处理。并发新增的其他诊断器会保留，此时即使确认过停用也保留 Job 当前状态。
+可选参数 `modifier` 记录被修改 Job 的操作人。历史 Task 快照保持原样。
+
 **响应 204**：空
 
-**错误**：`404` 不存在；`409` 仍被同 Scope Job 引用
+**错误**：`404` 不存在，`409` 影响超出确认范围、尝试自动解绑内置诊断器、引用来自托管 Quick Job 或并发锁冲突，`422` 操作值无效。失败时整笔操作回滚。
 
 ### DELETE /api/v1/diagnosers
 
@@ -867,7 +880,7 @@ Dataset 和每个 Diagnoser 都必须与 Job 的 `space_uuid + agent_uuid` 完�
 }
 ```
 
-**错误**：`409` name 已存在；`422` cron 不合法或超过 7 天，或 Dataset/Diagnoser 不存在或不属于
+**错误**：`409` name 已存在或绑定发生锁冲突，`422` cron 不合法或超过 7 天，或 Dataset/Diagnoser 不存在或不属于
 Job scope
 
 ### GET /api/v1/job/{uuid}
@@ -932,7 +945,7 @@ PATCH 会先将请求字段与已有 Job 合并，再校验完整的 `trigger_ty
 
 **响应 200**：更新后的 JobOut
 
-**错误**：`404` Job 不存在；`422` 合并后的 cron 不合法或超过 7 天，或 Dataset/Diagnoser 不存在或
+**错误**：`404` Job 不存在，`409` 并发锁冲突，`422` 合并后的 cron 不合法或超过 7 天，或 Dataset/Diagnoser 不存在或
 不属于 Job scope
 
 ### PATCH /api/v1/job/{uuid}/configuration
@@ -942,7 +955,7 @@ PATCH 会先将请求字段与已有 Job 合并，再校验完整的 `trigger_ty
 `limit`、`time_range`、`time_offset`、`where`。传入 `{}` 时保留 Dataset 的全部字段和修改时间。
 此接口不允许更换绑定、数据源或作用域。
 
-成功返回 `{"job": JobOut, "dataset": DatasetOut}`。若 Job 已绑定其他 Dataset，返回 `409`。
+成功返回 `{"job": JobOut, "dataset": DatasetOut}`。若 Job 已绑定其他 Dataset 或发生并发锁冲突，返回 `409`。
 保存失败时两者均保持原样。已创建的 Task 继续使用其执行快照。部署时先更新 AgentLens 和平台代理，
 再启用新版编辑器。
 
@@ -968,7 +981,7 @@ PATCH 会先将请求字段与已有 Job 合并，再校验完整的 `trigger_ty
 {"task_uuid": "t-a1b2c3d4"}
 ```
 
-**错误**：`404` job 不存在；`422` job 已 disabled
+**错误**：`404` job 不存在，`409` 冻结配置发生锁冲突，可重试，`422` job 已 disabled
 
 > **触发后动线（前端轮询，无新端点）**：拿到 `task_uuid` 后,每 3s 轮询 `GET /api/v1/task/{uuid}` 看 `status`：
 > - `status=succeeded` → 停止轮询并刷新 `/diagnosis-stats`；

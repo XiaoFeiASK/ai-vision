@@ -169,8 +169,30 @@ def test_manual_trigger_changed_by_another_transaction_does_not_insert(
     assert TaskTable(session).find_active_by_job(uuid) is None
 
 
+@pytest.mark.parametrize("configuration", [False, True])
+def test_binding_lock_conflict_is_retryable(client, monkeypatch, configuration):
+    from sqlalchemy.exc import OperationalError
+
+    from agentlens.infra.ob.tables.diagnoser_table import DiagnoserTable
+
+    job = client.post("/api/v1/job", json=_make_job_payload(client)).json()
+    url = f"/api/v1/job/{job['uuid']}"
+    body = {"name": "edited", "diagnoser_uuids": job["diagnoser_uuids"]}
+    if configuration:
+        body.update(dataset_uuid=job["dataset_uuid"], dataset_query={})
+
+    def conflict(*args):
+        raise OperationalError("private-sql", {}, Exception(1205, "private-db-detail"))
+
+    monkeypatch.setattr(DiagnoserTable, "get_by_uuid_for_update", conflict)
+    response = client.patch(url + ("/configuration" if configuration else ""), json=body)
+    assert response.status_code == 409
+    assert "private" not in response.text
+    assert client.get(url).json() == job
+
+
 @pytest.mark.asyncio
-@pytest.mark.parametrize("code", [6235, 1064])
+@pytest.mark.parametrize("code", [1205, 1213, 3572, 6235, 1064])
 async def test_manual_trigger_serialization_conflict_is_safe_and_narrow(monkeypatch, code):
     from types import SimpleNamespace
 
@@ -200,10 +222,10 @@ async def test_manual_trigger_serialization_conflict_is_safe_and_narrow(monkeypa
         s=SimpleNamespace(execute=lock, rollback=lambda: rollbacks.append(True))
     )
     monkeypatch.setattr(job_routes, "_validate_job_bindings", lambda *args: None)
-    with pytest.raises(Conflict if code == 6235 else OperationalError) as caught:
+    with pytest.raises(OperationalError if code == 1064 else Conflict) as caught:
         await job_routes.trigger_job("j", jobs, tasks, None, None, None)
     assert rollbacks == [True]
-    if code == 6235:
+    if code != 1064:
         assert str(caught.value) == "configuration changed while creating task; retry"
         assert "private" not in str(caught.value)
     else:

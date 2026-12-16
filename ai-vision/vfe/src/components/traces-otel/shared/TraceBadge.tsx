@@ -79,3 +79,16 @@ export function ErrorBadge() {
     </TraceBadge>
   )
 }
+
+export function SpanContentLimitBadge() {
+  const { t } = useTranslation()
+  return (
+    <TraceBadge
+      tone="warning"
+      className="shrink-0"
+      title={t("traceLabels.spanTooLarge")}
+    >
+      {t("traceLabels.spanContentLimit")}
+    </TraceBadge>
+  )
+}

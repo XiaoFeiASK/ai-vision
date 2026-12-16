@@ -64,6 +64,7 @@ import { getNativeSpanScene, type NativeSpanSearchMatch } from "./spanSearch"
 import {
   ErrorBadge,
   ModelBadge,
+  SpanContentLimitBadge,
   ToolBadge,
   TraceBadge,
 } from "./shared/TraceBadge"
@@ -953,6 +954,8 @@ export function SpanTree({
                         </TraceBadge>
                       )}
                       {isError && <ErrorBadge />}
+                      {span?.contentUnavailableReason ===
+                        "span_payload_limit" && <SpanContentLimitBadge />}
                       {isFilterContext && (
                         <span className="shrink-0 text-[10px] text-muted-foreground">
                           {t("nativeSpanFilters.context")}

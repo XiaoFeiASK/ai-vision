@@ -47,6 +47,9 @@ import {
   createLatestSearchParams,
   computeTraceDetailTimeWindow,
   computeTraceTimeWindow,
+  isValidTraceTimeRange,
+  resolveTraceDetailTimeWindow,
+  setTraceDetailTimeRange,
   syncTraceListFilterParams,
 } from "@/agents/traces/sofaTraceTime"
 
@@ -127,8 +130,6 @@ function TraceContent() {
   const urlFromTimestamp = searchParams.get("from") || ""
   const urlToTimestamp = searchParams.get("to") || ""
   const urlTimeRange = searchParams.get("range") || ""
-  const urlTraceFromTimestamp = searchParams.get("trace_from") || ""
-  const urlTraceToTimestamp = searchParams.get("trace_to") || ""
   // Span to focus in the initial detail (MCP drawer deep links).
   const urlFocusSpanId = searchParams.get("focus_span") || ""
 
@@ -139,19 +140,28 @@ function TraceContent() {
     const traceId = params.get("traceId") || params.get("traceid")
     const existingFrom = params.get("from")
     const existingTo = params.get("to")
-    const existingRange = params.get("range")
+    const hasPresetRange = params.has("range")
     const existingTraceFrom = params.get("trace_from")
     const existingTraceTo = params.get("trace_to")
 
     const needsListWindow =
-      queryTraceId && !existingRange && (!existingFrom || !existingTo)
+      queryTraceId &&
+      !hasPresetRange &&
+      !isValidTraceTimeRange(existingFrom, existingTo)
     const needsDetailWindow =
-      traceId && (!existingTraceFrom || !existingTraceTo)
+      traceId && !isValidTraceTimeRange(existingTraceFrom, existingTraceTo)
 
     if (needsListWindow || needsDetailWindow) {
       setSearchParams(
         (prev) => {
           const next = createLatestSearchParams(prev)
+          const detailWindow =
+            needsDetailWindow && traceId
+              ? resolveTraceDetailTimeWindow(next, traceId, {
+                  from: fromTimestamp,
+                  to: toTimestamp,
+                })
+              : null
           if (needsListWindow && queryTraceId) {
             const { from, to } = computeTraceTimeWindow(
               queryTraceId,
@@ -162,18 +172,7 @@ function TraceContent() {
             next.set("from", from)
             next.set("to", to)
           }
-          if (needsDetailWindow && traceId) {
-            // Legacy detail links stored their detail window in from/to.
-            const legacyFrom = !existingRange ? existingFrom : null
-            const legacyTo = !existingRange ? existingTo : null
-            const { from, to } = computeTraceTimeWindow(
-              traceId,
-              fromTimestamp,
-              toTimestamp
-            )
-            next.set("trace_from", legacyFrom || from)
-            next.set("trace_to", legacyTo || to)
-          }
+          if (detailWindow) setTraceDetailTimeRange(next, detailWindow)
           return next
         },
         { replace: true }
@@ -245,6 +244,29 @@ function TraceContent() {
       )
     },
     [fromTimestamp, location.key, setSearchParams, toTimestamp]
+  )
+
+  const onTraceTimeRangeChange = useCallback(
+    (timeRange: TraceQueryTimeRange) => {
+      const traceId = selection.id || urlSelectedTraceId
+      if (!traceId) return
+      setSelection((prev) => ({
+        id: prev.id || traceId,
+        timeRange,
+        locationKey: location.key,
+      }))
+      setSearchParams(
+        (prev) => {
+          const next = createLatestSearchParams(prev)
+          if (!next.get("traceId") && !next.get("traceid"))
+            next.set("traceId", traceId)
+          setTraceDetailTimeRange(next, timeRange)
+          return next
+        },
+        { replace: true }
+      )
+    },
+    [location.key, selection.id, setSearchParams, urlSelectedTraceId]
   )
 
   const onTraceDeselect = useCallback(() => {
@@ -384,29 +406,21 @@ function TraceContent() {
     if (!selectedTraceId) return null
     if (selection.locationKey === location.key && selection.timeRange)
       return selection.timeRange
-    if (urlTraceFromTimestamp && urlTraceToTimestamp) {
-      return { from: urlTraceFromTimestamp, to: urlTraceToTimestamp }
-    }
-    // Backward compatibility for detail links created before trace_from/trace_to.
-    if (!urlTimeRange && urlFromTimestamp && urlToTimestamp) {
-      return { from: urlFromTimestamp, to: urlToTimestamp }
-    }
-    const { from, to } = computeTraceTimeWindow(
+    const resolved = resolveTraceDetailTimeWindow(
+      searchParams,
       selectedTraceId,
-      effectiveTimeRange.fromTimestamp,
-      effectiveTimeRange.toTimestamp
+      {
+        from: effectiveTimeRange.fromTimestamp,
+        to: effectiveTimeRange.toTimestamp,
+      }
     )
-    return { from, to }
+    return { from: resolved.from, to: resolved.to }
   }, [
     effectiveTimeRange,
     location.key,
+    searchParams,
     selection,
     selectedTraceId,
-    urlFromTimestamp,
-    urlTimeRange,
-    urlToTimestamp,
-    urlTraceFromTimestamp,
-    urlTraceToTimestamp,
   ])
 
   // --- State: no agent ---
@@ -610,6 +624,7 @@ function TraceContent() {
           <NativeTracePage
             key={`${spaceId}:${agentProduct}:${currentAgent?.uuid ?? ""}:${source}`}
             {...tracePageProps}
+            onTraceTimeRangeChange={onTraceTimeRangeChange}
             sourceSystem="signoz"
             demoCost={isOnboardingDemoAgent(currentAgent)}
             sourceToggle={sourceToggle}

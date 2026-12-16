@@ -19,6 +19,7 @@ import {
   useRef,
   useCallback,
   useId,
+  type FormEvent,
 } from "react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { useTranslation } from "react-i18next"
@@ -27,6 +28,14 @@ import {
   parseTraceContentFilter,
   traceContentQuery,
 } from "@/agents/traces/traceContentFilter"
+import {
+  formatTraceTimeRangeDisplay,
+  getDateTimeLocalInputOptions,
+  isValidTraceTimeRange,
+  normalizeTraceTimeBound,
+  resolveDateTimeLocalInputValue,
+  toDateTimeLocalInputValue,
+} from "@/agents/traces/sofaTraceTime"
 import {
   Search,
   ChevronsDownUp,
@@ -235,6 +244,7 @@ interface NativeTraceDetailProps {
   sourceSystem?: NativeTraceSourceSystem
   fromTimestamp?: string
   toTimestamp?: string
+  onAdjustTimeRange?: (range: { from: string; to: string }) => void
   onClose: () => void
   onRunDiagnosis?: () => void
   onNavigateToSession?: (sessionId: string, focusTraceId?: string) => void
@@ -246,6 +256,29 @@ interface NativeTraceDetailProps {
   labsApi?: boolean
   showHeaderActions?: boolean
   shareBanner?: React.ReactNode
+}
+
+interface AdjustRangeInitialState {
+  from: string | undefined
+  to: string | undefined
+  fromInput: string
+  toInput: string
+  fromOffset: string
+  toOffset: string
+}
+
+function matchingDateTimeLocalOffset(
+  value: string | undefined,
+  input: string
+): string {
+  const targetMs = value ? parseTimestampMs(value) : null
+  if (targetMs === null) return ""
+  return (
+    getDateTimeLocalInputOptions(input).find((option) => {
+      const optionMs = parseTimestampMs(option.value)
+      return optionMs !== null && optionMs === targetMs
+    })?.value ?? ""
+  )
 }
 
 const KNOWN_IO_KEYS = new Set([
@@ -293,6 +326,7 @@ function previewSnapshot(trace: NativeTraceDetailResponse): string | null {
     !trace.spans.length ||
     trace.spans.some(
       (span) =>
+        span.contentUnavailableReason === "span_payload_limit" ||
         typeof span.source_row_revision !== "string" ||
         !span.source_row_revision.trim()
     )
@@ -451,6 +485,7 @@ export function NativeTraceDetail({
   sourceSystem = "signoz",
   fromTimestamp,
   toTimestamp,
+  onAdjustTimeRange,
   onClose,
   onRunDiagnosis,
   onNavigateToSession,
@@ -493,6 +528,33 @@ export function NativeTraceDetail({
   )
   const [contentMode, setContentMode] = useState<TraceContentMode>("enhanced")
   const [callListOpen, setCallListOpen] = useState(!focusSpanId)
+  const [adjustedRange, setAdjustedRange] = useState<{
+    key: string
+    from: string
+    to: string
+  } | null>(null)
+  const [adjustOpenKey, setAdjustOpenKey] = useState<string | null>(null)
+  const [adjustFrom, setAdjustFrom] = useState("")
+  const [adjustTo, setAdjustTo] = useState("")
+  const [adjustInitialRange, setAdjustInitialRange] =
+    useState<AdjustRangeInitialState | null>(null)
+  const [adjustFromTouched, setAdjustFromTouched] = useState(false)
+  const [adjustToTouched, setAdjustToTouched] = useState(false)
+  const [adjustFromOffset, setAdjustFromOffset] = useState("")
+  const [adjustToOffset, setAdjustToOffset] = useState("")
+  const [adjustError, setAdjustError] = useState(false)
+  const normalizedFromTimestamp =
+    normalizeTraceTimeBound(fromTimestamp) ?? undefined
+  const normalizedToTimestamp =
+    normalizeTraceTimeBound(toTimestamp) ?? undefined
+  const boundsKey = `${traceId ?? ""}|${normalizedFromTimestamp ?? ""}|${normalizedToTimestamp ?? ""}`
+  const adjustOpen = adjustOpenKey === boundsKey
+  const effectiveFromTimestamp =
+    adjustedRange?.key === boundsKey
+      ? adjustedRange.from
+      : normalizedFromTimestamp
+  const effectiveToTimestamp =
+    adjustedRange?.key === boundsKey ? adjustedRange.to : normalizedToTimestamp
   const effectiveFormat = contentMode === "enhanced" ? "formatted" : formatMode
   const [copied, setCopied] = useState(false)
   const [globalCollapsed, setGlobalCollapsed] = useState(false)
@@ -575,18 +637,31 @@ export function NativeTraceDetail({
 
   const queryClient = useQueryClient()
   const readId = useId()
-  const traceDetailKey = [
-    "nativeTraceDetail",
-    spaceId,
-    userUuid,
-    traceId,
-    agentProduct,
-    agentUuid,
-    sourceSystem,
-    fromTimestamp,
-    toTimestamp,
-    readId,
-  ]
+  const traceDetailKey = useMemo(
+    () => [
+      "nativeTraceDetail",
+      spaceId,
+      userUuid,
+      traceId,
+      agentProduct,
+      agentUuid,
+      sourceSystem,
+      effectiveFromTimestamp,
+      effectiveToTimestamp,
+      readId,
+    ],
+    [
+      spaceId,
+      userUuid,
+      traceId,
+      agentProduct,
+      agentUuid,
+      sourceSystem,
+      effectiveFromTimestamp,
+      effectiveToTimestamp,
+      readId,
+    ]
+  )
   const downloadScope = JSON.stringify(traceDetailKey)
   const downloadController = useRef<AbortController | null>(null)
   useLayoutEffect(() => {
@@ -619,8 +694,8 @@ export function NativeTraceDetail({
       fetchNativeTraceDetail(spaceId, traceId!, {
         agentProduct,
         agentUuid,
-        from: fromTimestamp,
-        to: toTimestamp,
+        from: effectiveFromTimestamp,
+        to: effectiveToTimestamp,
         sourceSystem,
         mediaView: traceMode !== "raw",
         allowOutline: sourceSystem === "signoz",
@@ -636,6 +711,29 @@ export function NativeTraceDetail({
     !isFetching && !isError && data?.code === 0 ? data.data : null
   const outlineDetail =
     !externalTraceData && firstDetail?.view === "outline" ? firstDetail : null
+  // Node bodies, Skill relations and full previews belong to this outline,
+  // independent of which node or content mode is currently selected.
+  const outlineReadKey = outlineDetail
+    ? JSON.stringify([
+        downloadScope,
+        dataUpdatedAt,
+        outlineDetail.meta?.canReadSensitiveContent,
+      ])
+    : undefined
+  const releaseOutline = useCallback(() => {
+    if (!outlineReadKey) return
+    for (const queryKey of [
+      ["nativeSpanDetail", spaceId, userUuid, traceId, outlineReadKey],
+      [...traceDetailKey, "small-preview", outlineReadKey],
+    ]) {
+      // Let cancellation and observer teardown finish before removing entries.
+      // The scheduler still drains any request already admitted by the server.
+      void queryClient.cancelQueries({ queryKey }).then(() => {
+        queryClient.removeQueries({ queryKey })
+      })
+    }
+  }, [queryClient, spaceId, userUuid, traceId, traceDetailKey, outlineReadKey])
+  useEffect(() => releaseOutline, [releaseOutline])
   const snapshot = useMemo(
     () =>
       outlineDetail?.meta?.fullPreviewAvailable === true
@@ -643,13 +741,14 @@ export function NativeTraceDetail({
         : null,
     [outlineDetail]
   )
-  const detailFrom = fromTimestamp ?? outlineDetail?.meta?.from?.toString()
-  const detailTo = toTimestamp ?? outlineDetail?.meta?.to?.toString()
+  const detailFrom =
+    effectiveFromTimestamp ?? outlineDetail?.meta?.from?.toString()
+  const detailTo = effectiveToTimestamp ?? outlineDetail?.meta?.to?.toString()
   const preview = useQuery({
     queryKey: [
       ...traceDetailKey,
       "small-preview",
-      dataUpdatedAt,
+      outlineReadKey,
       snapshot,
       contentMode,
     ],
@@ -679,6 +778,7 @@ export function NativeTraceDetail({
         return null
       return full
     },
+    gcTime: snapshot ? undefined : 0,
     staleTime: Infinity,
     refetchOnWindowFocus: false,
     retry: false,
@@ -702,14 +802,10 @@ export function NativeTraceDetail({
     ((error && isSpaceAccessDenied(error)) ||
       (snapshot && preview.error && isSpaceAccessDenied(preview.error)))
   const closeDeniedTrace = useCallback(() => {
-    queryClient.removeQueries({
-      queryKey: ["nativeTraceDetail", spaceId, userUuid, traceId],
-    })
-    queryClient.removeQueries({
-      queryKey: ["nativeSpanDetail", spaceId, userUuid, traceId],
-    })
+    queryClient.removeQueries({ queryKey: traceDetailKey })
+    releaseOutline()
     onClose()
-  }, [queryClient, spaceId, userUuid, traceId, onClose])
+  }, [queryClient, traceDetailKey, releaseOutline, onClose])
   useEffect(() => {
     if (permissionLost) closeDeniedTrace()
   }, [permissionLost, closeDeniedTrace])
@@ -725,7 +821,6 @@ export function NativeTraceDetail({
   const sourceUnavailable =
     !externalTraceData &&
     sourceSystem === "signoz" &&
-    !!agentUuid &&
     !!spaceId &&
     !!traceId &&
     (isError
@@ -733,6 +828,81 @@ export function NativeTraceDetail({
         (error instanceof ApiBusinessError && Number(error.code) === 3019)
       : !isLoading &&
         (Number(data?.code) === 3019 || (!!traceDetail && spans.length === 0)))
+  const traceTimeRangeDisplay = useMemo(
+    () =>
+      formatTraceTimeRangeDisplay(
+        effectiveFromTimestamp,
+        effectiveToTimestamp,
+        { locale: i18n.resolvedLanguage || i18n.language }
+      ),
+    [
+      effectiveFromTimestamp,
+      effectiveToTimestamp,
+      i18n.language,
+      i18n.resolvedLanguage,
+    ]
+  )
+  const adjustFromOptions = useMemo(
+    () => getDateTimeLocalInputOptions(adjustFrom),
+    [adjustFrom]
+  )
+  const adjustToOptions = useMemo(
+    () => getDateTimeLocalInputOptions(adjustTo),
+    [adjustTo]
+  )
+  const adjustFromId = `${readId}-adjust-from`
+  const adjustToId = `${readId}-adjust-to`
+  const adjustFromHelpId = `${readId}-adjust-from-offset-help`
+  const adjustToHelpId = `${readId}-adjust-to-offset-help`
+  const openAdjustRange = () => {
+    const fromInput = toDateTimeLocalInputValue(effectiveFromTimestamp)
+    const toInput = toDateTimeLocalInputValue(effectiveToTimestamp)
+    const fromOffset = matchingDateTimeLocalOffset(
+      effectiveFromTimestamp,
+      fromInput
+    )
+    const toOffset = matchingDateTimeLocalOffset(effectiveToTimestamp, toInput)
+    setAdjustInitialRange({
+      from: effectiveFromTimestamp,
+      to: effectiveToTimestamp,
+      fromInput,
+      toInput,
+      fromOffset,
+      toOffset,
+    })
+    setAdjustFrom(fromInput)
+    setAdjustTo(toInput)
+    setAdjustFromTouched(false)
+    setAdjustToTouched(false)
+    setAdjustFromOffset(fromOffset)
+    setAdjustToOffset(toOffset)
+    setAdjustError(false)
+    setAdjustOpenKey(boundsKey)
+  }
+  const handleAdjustSubmit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    const from = adjustFromTouched
+      ? resolveDateTimeLocalInputValue(adjustFrom, {
+          selectedValue: adjustFromOffset,
+        })
+      : adjustInitialRange?.from
+    const to = adjustToTouched
+      ? resolveDateTimeLocalInputValue(adjustTo, {
+          selectedValue: adjustToOffset,
+        })
+      : adjustInitialRange?.to
+    if (!from || !to || !isValidTraceTimeRange(from, to)) {
+      setAdjustError(true)
+      return
+    }
+    setAdjustError(false)
+    setAdjustOpenKey(null)
+    setAdjustedRange({ key: boundsKey, from, to })
+    if (from === effectiveFromTimestamp && to === effectiveToTimestamp) {
+      void refetch()
+    }
+    onAdjustTimeRange?.({ from, to })
+  }
   const listContentFilter = useMemo(
     () => parseTraceContentFilter(searchParams),
     [searchParams]
@@ -757,11 +927,7 @@ export function NativeTraceDetail({
   )
   const selectedSpanId =
     requestedSpanId && spanById.has(requestedSpanId) ? requestedSpanId : null
-  const loadedContentKey = JSON.stringify([
-    downloadScope,
-    dataUpdatedAt,
-    contentMode,
-  ])
+  const loadedContentKey = JSON.stringify([outlineReadKey, contentMode])
   const loadedOutlineContent =
     outline && loadedContent?.key === loadedContentKey ? loadedContent : null
   const onDirectSpanLoaded = useCallback(
@@ -1234,10 +1400,7 @@ export function NativeTraceDetail({
     Boolean(semantics) &&
     (semantics?.input === null || semantics?.input === undefined) &&
     userInputSources.length === 0
-  const selectedSpan = useMemo(
-    () => spans.find((span) => span.span_id === selectedSpanId) ?? null,
-    [spans, selectedSpanId]
-  )
+  const selectedSpan = selectedSpanId ? spanById.get(selectedSpanId) : null
   const selectedSpanDisplayName = selectedSpan
     ? spanNameWithToolFallback(selectedSpan)
     : ""
@@ -1314,8 +1477,8 @@ export function NativeTraceDetail({
             await fetchNativeTraceDetail(spaceId, traceId, {
               agentProduct,
               agentUuid,
-              from: fromTimestamp,
-              to: toTimestamp,
+              from: effectiveFromTimestamp,
+              to: effectiveToTimestamp,
               sourceSystem,
               signal,
             }).then(throwOnApiError)
@@ -1466,6 +1629,8 @@ export function NativeTraceDetail({
                 // Signed/public pages already receive span rows with the trace.
                 // Reuse them instead of calling the protected span-detail API.
                 spanData={outline ? undefined : selectedSpan}
+                outlineSpan={outline ? selectedSpan : undefined}
+                outlineReadKey={outline ? outlineReadKey : undefined}
                 direct={outline}
                 onDirectSpanLoaded={outline ? onDirectSpanLoaded : undefined}
                 rootSpan={selectedSpanId === rootSpan?.span_id}
@@ -1721,16 +1886,206 @@ export function NativeTraceDetail({
           <p className="p-4 text-sm">{t("diagnose.quick.permissionLost")}</p>
         ) : sourceUnavailable ? (
           <div
-            className="flex h-full flex-col items-center justify-center gap-2 p-4 text-center text-sm"
-            role="status"
+            className="flex h-full flex-col items-center justify-center gap-3 p-6 text-center text-sm"
+            data-testid="native-trace-unavailable"
           >
-            <p className="font-mono break-all">{traceId}</p>
-            <p className="text-muted-foreground">
-              {t("diagnose.job.task.originalTraces.unavailable")}
-            </p>
-            <Button variant="outline" size="sm" onClick={onClose}>
-              {t("common.close")}
-            </Button>
+            <div
+              role="status"
+              className="flex max-w-xl flex-col items-center gap-2"
+            >
+              <p className="max-w-full font-mono break-all">{traceId}</p>
+              <p className="text-muted-foreground">
+                {t("traceLabels.traceNotFoundInWindow")}
+              </p>
+              {traceTimeRangeDisplay ? (
+                <div
+                  className="mt-1 flex max-w-full flex-col gap-1 rounded-lg border border-border bg-muted/40 px-4 py-3 text-xs text-muted-foreground"
+                  data-testid="trace-searched-window"
+                  data-from={effectiveFromTimestamp ?? ""}
+                  data-to={effectiveToTimestamp ?? ""}
+                >
+                  <p data-testid="trace-searched-range">
+                    {t("traceLabels.searchedTimeRange", {
+                      start: traceTimeRangeDisplay.start,
+                      end: traceTimeRangeDisplay.end,
+                    })}
+                  </p>
+                  <p data-testid="trace-searched-timezone">
+                    {t("traceLabels.timeZone", {
+                      timeZone: traceTimeRangeDisplay.timeZone,
+                      offset: traceTimeRangeDisplay.offset,
+                    })}
+                  </p>
+                </div>
+              ) : null}
+            </div>
+            {adjustOpen ? (
+              <form
+                className="flex w-full max-w-xl flex-col gap-3 rounded-xl border border-border bg-card p-4 text-left"
+                onSubmit={handleAdjustSubmit}
+                data-testid="trace-adjust-form"
+              >
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div className="flex min-w-0 flex-col gap-1 text-xs text-muted-foreground">
+                    <label htmlFor={adjustFromId}>
+                      {t("timeFilter.startTime")}
+                    </label>
+                    <Input
+                      id={adjustFromId}
+                      type="datetime-local"
+                      step="0.001"
+                      className="rounded-lg bg-background"
+                      value={adjustFrom}
+                      onChange={(event) => {
+                        const value = event.target.value
+                        const untouched =
+                          value === adjustInitialRange?.fromInput
+                        setAdjustFrom(value)
+                        setAdjustFromTouched(!untouched)
+                        setAdjustFromOffset(
+                          untouched
+                            ? (adjustInitialRange?.fromOffset ?? "")
+                            : ""
+                        )
+                        setAdjustError(false)
+                      }}
+                      aria-describedby={
+                        adjustFromOptions.length > 1
+                          ? adjustFromHelpId
+                          : undefined
+                      }
+                      aria-invalid={adjustError || undefined}
+                      data-testid="trace-adjust-from"
+                    />
+                    {adjustFromOptions.length > 1 ? (
+                      <div className="flex flex-col gap-1">
+                        <select
+                          className="h-9 rounded-lg border border-input bg-background px-2 text-sm text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                          value={adjustFromOffset}
+                          onChange={(event) => {
+                            setAdjustFromOffset(event.target.value)
+                            setAdjustFromTouched(true)
+                            setAdjustError(false)
+                          }}
+                          aria-label={`${t("timeFilter.startTime")}: ${t("traceLabels.selectLocalTimeOffset")}`}
+                          aria-describedby={adjustFromHelpId}
+                          aria-invalid={adjustError || undefined}
+                          data-testid="trace-adjust-from-offset"
+                        >
+                          <option value="">
+                            {t("traceLabels.selectLocalTimeOffset")}
+                          </option>
+                          {adjustFromOptions.map((option) => (
+                            <option key={option.value} value={option.value}>
+                              {option.offset}
+                            </option>
+                          ))}
+                        </select>
+                        <p
+                          id={adjustFromHelpId}
+                          className="text-[11px] leading-relaxed"
+                        >
+                          {t("traceLabels.repeatedLocalTime")}
+                        </p>
+                      </div>
+                    ) : null}
+                  </div>
+                  <div className="flex min-w-0 flex-col gap-1 text-xs text-muted-foreground">
+                    <label htmlFor={adjustToId}>
+                      {t("timeFilter.endTime")}
+                    </label>
+                    <Input
+                      id={adjustToId}
+                      type="datetime-local"
+                      step="0.001"
+                      className="rounded-lg bg-background"
+                      value={adjustTo}
+                      onChange={(event) => {
+                        const value = event.target.value
+                        const untouched = value === adjustInitialRange?.toInput
+                        setAdjustTo(value)
+                        setAdjustToTouched(!untouched)
+                        setAdjustToOffset(
+                          untouched ? (adjustInitialRange?.toOffset ?? "") : ""
+                        )
+                        setAdjustError(false)
+                      }}
+                      aria-describedby={
+                        adjustToOptions.length > 1 ? adjustToHelpId : undefined
+                      }
+                      aria-invalid={adjustError || undefined}
+                      data-testid="trace-adjust-to"
+                    />
+                    {adjustToOptions.length > 1 ? (
+                      <div className="flex flex-col gap-1">
+                        <select
+                          className="h-9 rounded-lg border border-input bg-background px-2 text-sm text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                          value={adjustToOffset}
+                          onChange={(event) => {
+                            setAdjustToOffset(event.target.value)
+                            setAdjustToTouched(true)
+                            setAdjustError(false)
+                          }}
+                          aria-label={`${t("timeFilter.endTime")}: ${t("traceLabels.selectLocalTimeOffset")}`}
+                          aria-describedby={adjustToHelpId}
+                          aria-invalid={adjustError || undefined}
+                          data-testid="trace-adjust-to-offset"
+                        >
+                          <option value="">
+                            {t("traceLabels.selectLocalTimeOffset")}
+                          </option>
+                          {adjustToOptions.map((option) => (
+                            <option key={option.value} value={option.value}>
+                              {option.offset}
+                            </option>
+                          ))}
+                        </select>
+                        <p
+                          id={adjustToHelpId}
+                          className="text-[11px] leading-relaxed"
+                        >
+                          {t("traceLabels.repeatedLocalTime")}
+                        </p>
+                      </div>
+                    ) : null}
+                  </div>
+                </div>
+                {adjustError && (
+                  <p className="text-xs text-destructive" role="alert">
+                    {t("traceLabels.invalidTimeRange")}
+                  </p>
+                )}
+                <div className="flex flex-wrap items-center justify-end gap-2">
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => {
+                      setAdjustOpenKey(null)
+                      setAdjustError(false)
+                    }}
+                  >
+                    {t("common.cancel")}
+                  </Button>
+                  <Button type="submit" size="sm">
+                    {t("common.retry")}
+                  </Button>
+                </div>
+              </form>
+            ) : (
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                <Button
+                  size="sm"
+                  onClick={openAdjustRange}
+                  data-testid="trace-adjust-range"
+                >
+                  {t("traceLabels.adjustTimeRange")}
+                </Button>
+                <Button variant="outline" size="sm" onClick={onClose}>
+                  {t("common.close")}
+                </Button>
+              </div>
+            )}
           </div>
         ) : incompleteTrace ? (
           <div
@@ -1981,8 +2336,8 @@ export function NativeTraceDetail({
                     agentProduct={agentProduct}
                     agentUuid={agentUuid}
                     protocol="signoz"
-                    fromTimestamp={fromTimestamp}
-                    toTimestamp={toTimestamp}
+                    fromTimestamp={effectiveFromTimestamp}
+                    toTimestamp={effectiveToTimestamp}
                   />
                 )}
               </div>
