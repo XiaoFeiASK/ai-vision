@@ -504,6 +504,7 @@ class ReadModelTests(SimpleTestCase):
             b'{"prices":[],"semantics":"native-trace-summary-v23-model-operation-usage"}',
             b'{"prices":[],"semantics":"native-trace-summary-v24-mixed-reported-cost"}',
             b'{"prices":[],"semantics":"native-trace-summary-v25-content-visibility"}',
+            b'{"prices":[],"semantics":"native-trace-summary-v26-root-evidence"}',
             b'{"prices":[],"semantics":"native-trace-summary-v26-primary-agent-io"}',
         ):
             with self.subTest(context=context):
@@ -511,6 +512,52 @@ class ReadModelTests(SimpleTestCase):
                 with self.assertRaises(TraceQueryServiceError) as error:
                     query_read_model(self.provider, self.query)
                 self.assertEqual(error.exception.code, 3035)
+
+    def test_projection_carries_root_evidence_and_validates_persisted_rows(self):
+        snapshot = self.snapshot()
+        snapshot["spans"][0]["status"] = {"code": "0"}
+        payload = build_projection(snapshot, space_id="space", prices=[])
+        row = payload["row"]
+        self.assertEqual(row["root_status"], "unset")
+        self.assertEqual(row["root_end_time_unix_nano"], "1790989323100000000")
+        self.assertIs(row["root_error_marked"], False)
+
+        legacy = deepcopy(self.payload)
+        for field in ("root_status", "root_end_time_unix_nano", "root_error_marked"):
+            legacy["data"][0].pop(field)
+        self.client.get.return_value = legacy
+        result = query_read_model(self.provider, self.query)
+        self.assertIsNotNone(result[0])
+        self.assertNotIn("root_status", result[0]["data"][0])
+
+        mutations = (
+            lambda item: item.pop("root_status"),
+            lambda item: item.update(root_status="future"),
+            lambda item: item.update(root_status="unset"),
+            lambda item: item.update(root_end_time_unix_nano=1790989323100000000),
+            lambda item: item.update(root_end_time_unix_nano="not-a-time"),
+            lambda item: item.update(root_end_time_unix_nano="١٢٣"),
+            lambda item: item.update(root_end_time_unix_nano="0" * 21),
+            lambda item: item.update(root_end_time_unix_nano=str(2**64)),
+            lambda item: item.update(root_end_time_unix_nano="1790989322900000000"),
+            lambda item: item.update(root_end_time_unix_nano="1790989323200000000"),
+            lambda item: item.update(root_error_marked="false"),
+        )
+        for mutate in mutations:
+            with self.subTest(mutate=mutate):
+                candidate = deepcopy(self.payload)
+                mutate(candidate["data"][0])
+                self.client.get.return_value = candidate
+                with self.assertRaises(TraceQueryServiceError) as error:
+                    query_read_model(self.provider, self.query)
+                self.assertEqual(error.exception.code, 3035)
+
+        candidate = deepcopy(self.payload)
+        candidate["data"][0].update(status_code=2, root_status="error", root_error_marked=False)
+        self.client.get.return_value = candidate
+        with self.assertRaises(TraceQueryServiceError) as error:
+            query_read_model(self.provider, self.query)
+        self.assertEqual(error.exception.code, 3035)
 
     def test_previously_billable_native_model_decisions_keep_pricing(self):
         for kind, has_usage, expected_cost in (

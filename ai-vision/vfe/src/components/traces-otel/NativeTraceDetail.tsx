@@ -121,7 +121,7 @@ import { SpanTimeline } from "./SpanTimeline"
 import { SpanGraphView } from "./graph"
 import { SpanDetailPanel } from "./SpanDetailPanel"
 import { SpanDetailErrorBoundary } from "./SpanDetailErrorBoundary"
-import { ModelBadge } from "./shared/TraceBadge"
+import { ModelBadge, TraceBadge } from "./shared/TraceBadge"
 import { getModelSpanPresentation } from "@/components/traces/shared/modelSpanPresentation"
 import { TraceUserInput } from "@/components/traces/shared/TraceUserInputSummary"
 import { TraceMediaOutputs } from "@/components/traces/shared/TraceMediaSummary"
@@ -147,6 +147,14 @@ import {
 } from "./traceUsage"
 import { formatDurationMs, parseTags, parseTimestampMs } from "./format"
 import { resolveNativeOutputSourceSpanId } from "./nativeTracePreview"
+import {
+  childToolErrorBadge,
+  rootCompletionBadge,
+  rootCompletionEvidence,
+  summarizeChildToolErrors,
+  type ChildToolErrorSummary,
+  type RootCompletionEvidence,
+} from "./rootCompletion"
 import type {
   NativeTraceContentMatch,
   NativeTraceDetailResponse,
@@ -1326,6 +1334,26 @@ export function NativeTraceDetail({
       ) ?? extractRootSpan(spans),
     [spans, traceDetail?.semantics?.rootObservationId]
   )
+  const canonicalRootSpan = useMemo(
+    () =>
+      canonicalRootId
+        ? (spans.find((span) => span.span_id === canonicalRootId) ?? null)
+        : null,
+    [canonicalRootId, spans]
+  )
+  const rootCompletion = useMemo(
+    () => (isLoading ? null : rootCompletionEvidence(canonicalRootSpan)),
+    [canonicalRootSpan, isLoading]
+  )
+  const childToolErrors = useMemo(
+    () =>
+      summarizeChildToolErrors(traceDetail, canonicalRootId, {
+        outline,
+        loading: isLoading,
+        requestedTraceId: traceId,
+      }),
+    [traceDetail, canonicalRootId, outline, isLoading, traceId]
+  )
   const sessionId = [
     traceDetail?.sessionId,
     rootSpan?.attributes?.["gen_ai.conversation.id"],
@@ -1733,6 +1761,9 @@ export function NativeTraceDetail({
               key={JSON.stringify([spaceId, sourceSystem, traceId])}
               userInputSources={userInputSources}
               rootSpan={rootSpan}
+              rootCompletion={rootCompletion}
+              childToolErrors={childToolErrors}
+              childErrorsLoading={isLoading}
               semantics={traceDetail?.semantics}
               inputNotRecorded={inputNotRecorded}
               outline={outline}
@@ -2875,6 +2906,9 @@ function displayTraceUserId(value: unknown): string {
 function TracePreview({
   userInputSources,
   rootSpan,
+  rootCompletion,
+  childToolErrors,
+  childErrorsLoading,
   spans,
   semantics,
   inputNotRecorded,
@@ -2897,6 +2931,9 @@ function TracePreview({
 }: {
   userInputSources: UserInputSource[]
   rootSpan: OTelSpan | null
+  rootCompletion?: RootCompletionEvidence | null
+  childToolErrors: ChildToolErrorSummary
+  childErrorsLoading?: boolean
   spans: OTelSpan[]
   outline: boolean
   semantics?: NativeTraceDetailResponse["semantics"]
@@ -2951,6 +2988,11 @@ function TracePreview({
   const finishReasons = parseMaybeJsonArray(
     attrs["gen_ai.response.finish_reasons"]
   )
+  const rootBadge = rootCompletion ? rootCompletionBadge(rootCompletion) : null
+  const childErrorBadge = childToolErrorBadge(childToolErrors, {
+    loading: childErrorsLoading,
+    outline,
+  })
 
   let inputData =
     semantics && contentMode !== "raw"
@@ -3147,6 +3189,24 @@ function TracePreview({
       )}
       {/* Badges row */}
       <div className="flex flex-wrap items-center gap-2 text-sm">
+        {rootBadge && (
+          <TraceBadge tone={rootBadge.tone} data-testid="root-completion-badge">
+            {t(rootBadge.key)}
+          </TraceBadge>
+        )}
+        {childErrorBadge && (
+          <TraceBadge
+            tone={childErrorBadge.tone}
+            data-testid="child-tool-errors-badge"
+          >
+            {t(
+              childErrorBadge.key,
+              childErrorBadge.count === undefined
+                ? {}
+                : { count: childErrorBadge.count }
+            )}
+          </TraceBadge>
+        )}
         {sessionId && (
           <Badge
             asChild

@@ -894,13 +894,136 @@ test("mixed session state uses complete root counts rather than the matched turn
         ...sessionRow("mixed"),
         session_status: "unset",
         trace_status_counts: { ok: 1, unset: 2, error: 0 },
+        root_status_counts: { ok: 1, unset: 2, error: 0, unknown: 0 },
+        root_ended_counts: { ended: 3, unfinished: 0 },
+        root_error_marked_count: 0,
       },
     ],
   })
   try {
-    assert.match(h.rows()[0][6], /sessionFilters\.statusSomeUnknown/)
-    assert.match(h.rows()[0][6], /sessionFilters\.statusCounts/)
+    const status = h.rows()[0][6]!
+    assert.match(status, /sessionFilters\.statusSomeUnknown/)
+    assert.match(status, /sessionFilters\.statusCounts/)
+    assert.match(status, /sessionFilters\.rootCompletionCounts/)
+    assert.doesNotMatch(status, /sessionFilters\.statusEndedNoError/)
     assert.equal(h.rows()[0][4], "3sessionFilters.matchedCount")
+  } finally {
+    await h.close()
+  }
+})
+
+test("verified root evidence distinguishes completed UNSET, unfinished, missing and error-marked sessions", async () => {
+  const rootDefaults = {
+    session_status: "unset",
+    trace_status_counts: { ok: 0, unset: 3, error: 0 },
+  }
+  const h = await setup({
+    search: "view=session",
+    sessionRows: [
+      {
+        ...sessionRow("completed"),
+        ...rootDefaults,
+        root_status_counts: { ok: 0, unset: 3, error: 0, unknown: 0 },
+        root_ended_counts: { ended: 3, unfinished: 0 },
+        root_error_marked_count: 0,
+      },
+      {
+        ...sessionRow("unfinished"),
+        ...rootDefaults,
+        root_status_counts: { ok: 0, unset: 3, error: 0, unknown: 0 },
+        root_ended_counts: { ended: 2, unfinished: 1 },
+        root_error_marked_count: 0,
+      },
+      {
+        ...sessionRow("all-missing"),
+        ...rootDefaults,
+        root_status_counts: { ok: 0, unset: 0, error: 0, unknown: 3 },
+        root_ended_counts: { ended: 3, unfinished: 0 },
+        root_error_marked_count: 0,
+      },
+      {
+        ...sessionRow("some-missing"),
+        ...rootDefaults,
+        root_status_counts: { ok: 0, unset: 2, error: 0, unknown: 1 },
+        root_ended_counts: { ended: 3, unfinished: 0 },
+        root_error_marked_count: 0,
+      },
+      {
+        ...sessionRow("error-marked"),
+        ...rootDefaults,
+        root_status_counts: { ok: 0, unset: 3, error: 0, unknown: 0 },
+        root_ended_counts: { ended: 3, unfinished: 0 },
+        root_error_marked_count: 1,
+      },
+    ],
+  })
+  try {
+    const rows = h.rows().map((row) => row[6]!)
+    assert.match(rows[0], /sessionFilters\.statusEndedNoError/)
+    assert.match(rows[0], /sessionFilters\.rootCompletionCounts/)
+    assert.match(rows[1], /sessionFilters\.statusUnfinished/)
+    assert.doesNotMatch(rows[1], /sessionFilters\.statusEndedNoError/)
+    assert.match(rows[2], /sessionFilters\.statusAllMissing/)
+    assert.match(rows[3], /sessionFilters\.statusSomeMissing/)
+    assert.match(rows[4], /sessionFilters\.statusErrorMarked/)
+    assert.doesNotMatch(rows[4], /sessionFilters\.statusEndedNoError/)
+  } finally {
+    await h.close()
+  }
+})
+
+test("legacy and contradictory session root evidence never fabricates completed UNSET", async () => {
+  const rawUnset = {
+    session_status: "unset",
+    trace_status_counts: { ok: 0, unset: 3, error: 0 },
+  }
+  const h = await setup({
+    search: "view=session",
+    sessionRows: [
+      { ...sessionRow("legacy"), ...rawUnset },
+      {
+        ...sessionRow("missing-end-counts"),
+        ...rawUnset,
+        root_status_counts: { ok: 0, unset: 3, error: 0, unknown: 0 },
+      },
+      {
+        ...sessionRow("wrong-status-parity"),
+        ...rawUnset,
+        root_status_counts: { ok: 1, unset: 2, error: 0, unknown: 0 },
+        root_ended_counts: { ended: 3, unfinished: 0 },
+        root_error_marked_count: 0,
+      },
+      {
+        ...sessionRow("wrong-ended-total"),
+        ...rawUnset,
+        root_status_counts: { ok: 0, unset: 3, error: 0, unknown: 0 },
+        root_ended_counts: { ended: 4, unfinished: 0 },
+        root_error_marked_count: 0,
+      },
+      {
+        ...sessionRow("error-marker-underflow"),
+        session_status: "error",
+        trace_status_counts: { ok: 0, unset: 0, error: 3 },
+        root_status_counts: { ok: 0, unset: 0, error: 3, unknown: 0 },
+        root_ended_counts: { ended: 3, unfinished: 0 },
+        root_error_marked_count: 2,
+      },
+    ],
+  })
+  try {
+    const rows = h.rows().map((row) => row[6]!)
+    for (const status of rows.slice(0, 4)) {
+      assert.match(status, /sessionFilters\.statusAllUnknown/)
+      assert.doesNotMatch(
+        status,
+        /sessionFilters\.statusEndedNoError|sessionFilters\.rootCompletionCounts/
+      )
+    }
+    assert.match(rows[4], /sessionFilters\.statusAllError/)
+    assert.doesNotMatch(
+      rows[4],
+      /sessionFilters\.statusEndedNoError|sessionFilters\.rootCompletionCounts/
+    )
   } finally {
     await h.close()
   }

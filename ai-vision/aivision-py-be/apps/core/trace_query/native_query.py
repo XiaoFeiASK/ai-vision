@@ -224,6 +224,36 @@ def _status(observation):
     return 1 if code in {"1", "OK", "STATUS_CODE_OK"} else 0
 
 
+def _root_status(observation):
+    """Classify only an explicit root OTel status; missing/unrecognized is unknown."""
+    status = observation.get("otelStatus")
+    if not isinstance(status, dict) or "code" not in status or status["code"] is None:
+        return "unknown"
+    code = str(status["code"]).upper()
+    if code in {"2", "ERROR", "STATUS_CODE_ERROR"}:
+        return "error"
+    if code in {"1", "OK", "STATUS_CODE_OK"}:
+        return "ok"
+    if code in {"0", "UNSET", "STATUS_CODE_UNSET"}:
+        return "unset"
+    return "unknown"
+
+
+def _root_completion_end(observation):
+    """Return a root-owned end only when its own interval is valid."""
+    start = timestamp_ns(observation.get("startTime"))
+    end = timestamp_ns(observation.get("endTime"))
+    if (
+        start is None
+        or end is None
+        or not 0 <= start < 2**64
+        or not 0 <= end < 2**64
+        or end < start
+    ):
+        return None
+    return end
+
+
 def _content_source(topic, span, direction):
     source = {"topic": topic, "spanId": span["id"], "spanStartNs": str(timestamp_ns(span["startTime"]))}
     if direction:
@@ -275,10 +305,15 @@ class NativeTraceWindow:
             attrs = {"attributes." + k: v for k, v in root["attributes"].items()}
             resource = {"resource.attributes." + k: v for k, v in root["resourceAttributes"].items()}
             last_end = max((timestamp_ns(o["endTime"]) for o in trace["observations"] if o["endTime"]), default=None)
+            root_status = _root_status(root)
+            root_end = _root_completion_end(root)
             row = {**attrs, **resource, "trace_id": trace["id"], "name": trace["name"], "session_id": trace["sessionId"],
                    "start_time_unix_nano": str(timestamp_ns(trace["timestamp"])),
                    "end_time_unix_nano": str(last_end) if last_end is not None else None,
                    "status_code": _status(root), "span_count": len(trace["observations"]),
+                   "root_status": root_status,
+                   "root_end_time_unix_nano": str(root_end) if root_end is not None else None,
+                   "root_error_marked": root_status == "error" or root.get("level") == "ERROR",
                    "duration_ms": trace["latency"] * 1000 if trace["latency"] is not None else None,
                    "environment": trace["environment"], "environmentSource": trace["environmentSource"],
                    "reportedUsage": trace["reportedUsage"], "coverage": trace["coverage"],

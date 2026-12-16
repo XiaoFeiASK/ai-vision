@@ -33,7 +33,8 @@ CONTENT_FIELDS = {'attributes.gen_ai.input.messages', 'attributes.gen_ai.output.
                   'attributes.gen_ai.tool.call.arguments', 'attributes.gen_ai.tool.call.result'}
 SUMMARY_FIELDS = [field for field in FIELDS if field not in CONTENT_FIELDS | {'inputEvidence'}]
 PREPARED_FIELDS = frozenset(SUMMARY_FIELDS) | {
-    'rootObservationId', 'rootSelectionReason', 'missingParentIds', 'resource.attributes.aivision.space.id'}
+    'rootObservationId', 'rootSelectionReason', 'missingParentIds', 'resource.attributes.aivision.space.id',
+    'root_status', 'root_end_time_unix_nano', 'root_error_marked'}
 _WORKER_ID = uuid.uuid4().hex
 
 
