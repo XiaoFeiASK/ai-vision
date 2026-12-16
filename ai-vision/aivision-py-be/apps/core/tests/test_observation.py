@@ -270,6 +270,48 @@ class PublicObservationApiTests(SpaceKeyTestCase):
                     )
 
     @patch("apps.core.views.observation.http_requests.get")
+    def test_public_passthrough_rejects_non_json_success_bodies(self, mock_get):
+        client = APIClient()
+        client.credentials(
+            HTTP_AUTHORIZATION="Basic cGstcmVhZC10ZXN0OnNrLXJlYWQtdGVzdA=="
+        )
+        for body in ("", "busy"):
+            with self.subTest(body=body):
+                upstream = Mock()
+                upstream.status_code = 200
+                upstream.headers = {}
+                upstream.json.side_effect = http_requests.exceptions.JSONDecodeError(
+                    "Expecting value",
+                    body,
+                    0,
+                )
+                mock_get.return_value = upstream
+
+                response = client.get("/api/public/traces")
+
+                self.assertEqual(response.status_code, 502, response.content)
+                self.assertEqual(
+                    response.json(),
+                    {"error": "Upstream service returned an invalid response"},
+                )
+                self.assertNotIn("Retry-After", response)
+
+        payload = {
+            "data": [],
+            "meta": {"page": 1, "pageSize": 50, "totalItems": 0, "totalPages": 0},
+        }
+        upstream = Mock()
+        upstream.status_code = 200
+        upstream.headers = {}
+        upstream.json.return_value = payload
+        mock_get.return_value = upstream
+
+        response = client.get("/api/public/traces")
+
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(response.json(), payload)
+
+    @patch("apps.core.views.observation.http_requests.get")
     def test_public_trace_list_passes_trace_id_as_is(self, mock_get):
         mock_response = Mock()
         mock_response.json.return_value = {"data": [], "meta": {"page": 1}}

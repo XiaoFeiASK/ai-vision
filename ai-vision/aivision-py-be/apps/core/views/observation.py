@@ -164,6 +164,8 @@ def _passthrough_response(resp):
         body = resp.json()
     except ValueError:
         body = {"error": "Upstream service returned an invalid response"}
+        if 200 <= resp.status_code < 300:
+            return Response(body, status=502)
     return Response(
         body,
         status=resp.status_code,
