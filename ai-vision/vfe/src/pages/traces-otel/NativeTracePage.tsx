@@ -598,7 +598,7 @@ export default function NativeTracePage({
       sourceWindow,
       spanId,
       traceFilters,
-      traceSessionTimeRange
+      ...(traceSessionTimeRange ? [traceSessionTimeRange] : [])
     )
   }
 
@@ -2873,7 +2873,7 @@ export default function NativeTracePage({
                   sessionTimeRange,
                   spanId,
                   traceFilters,
-                  sessionTimeRange
+                  ...(sessionTimeRange ? [sessionTimeRange] : [])
                 )
                 detailNavigation.openRelated({
                   kind: "trace",
