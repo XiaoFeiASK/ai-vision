@@ -1,5 +1,7 @@
 import json
+import sqlite3
 from collections import defaultdict
+from contextlib import closing
 from copy import deepcopy
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -676,6 +678,48 @@ def test_query_record_list_filters_models_and_missing_model():
     assert items[0].uuid == "r-missing"
 
 
+def test_model_filters_match_exact_ids_and_include_null_in_the_union():
+    # Run the actual SQL so a predicate that drops NULL before row conversion is visible.
+    store = _make_store()
+    for uuid, model in [
+        ("dotted", "gpt-4.1"),
+        ("similar", "gpt-4x1"),
+        ("named", "model-a"),
+        ("empty", ""),
+        ("legacy", ""),
+        ("quoted", "provider's/model:1.0"),
+    ]:
+        store.write_record(_make(uuid=uuid, model=model))
+    rows = store.reader.query("SELECT * FROM agentlens_trace WHERE name = 'diagnosis_record'")
+    with closing(sqlite3.connect(":memory:")) as db:
+        db.row_factory = sqlite3.Row
+        columns = list(rows[0])
+        db.execute("CREATE TABLE agentlens_trace (" + ", ".join(f"`{c}`" for c in columns) + ")")
+        for row in rows:
+            if row["attributes.uuid"] == "legacy":
+                row["attributes.model"] = None
+            db.execute(
+                "INSERT INTO agentlens_trace VALUES (" + ", ".join("?" for _ in columns) + ")",
+                [row[c] for c in columns],
+            )
+
+        class Reader:
+            def query(self, sql, *, parameters=None):
+                return [dict(row) for row in db.execute(sql, parameters or {})]
+
+        store.reader = Reader()
+        for model, expected in [
+            ("gpt-4.1", {"dotted"}),
+            (["gpt-4.1", "provider's/model:1.0"], {"dotted", "quoted"}),
+            ("missing_model", {"empty", "legacy"}),
+            (["missing_model", "model-a"], {"named", "empty", "legacy"}),
+            (["model-a", "missing_model", "model-a"], {"named", "empty", "legacy"}),
+        ]:
+            items, total = store.query_record_list(job_uuid="j-1", task_uuid="t-1", model=model)
+            assert {item.uuid for item in items} == expected
+            assert total == len(expected)
+
+
 def test_query_record_list_pushes_or_experiment_filter_into_signoz_sql():
     reader = _ListReader([])
     store = DiagnosisRecordStore(
@@ -798,7 +842,7 @@ class _MissingModelReader(_ListReader):
         super().__init__(rows)
         self.calls = 0
 
-    def query(self, sql: str, biz_domain: str = "", db: str = ""):
+    def query(self, sql: str, *, parameters=None):
         self.calls += 1
         self.sql = sql
         if "attributes.model" in sql:
@@ -842,6 +886,19 @@ def test_query_record_list_returns_empty_when_filtered_model_column_is_missing()
     assert items == []
     assert total == 0
     assert reader.calls == 1
+
+
+def test_missing_model_includes_records_from_before_the_model_column():
+    store = _make_store()
+    store.write_record(_make(uuid="legacy"))
+    rows = store.reader.query("SELECT * FROM agentlens_trace WHERE name = 'diagnosis_record'")
+    rows[0].pop("attributes.model", None)
+    store.reader = _MissingModelReader(rows)
+
+    items, total = store.query_record_list(job_uuid="j-1", model=["model-a", "missing_model"])
+
+    assert total == 1
+    assert [(item.uuid, item.model) for item in items] == [("legacy", "")]
 
 
 def test_query_record_list_treats_missing_experiment_column_as_empty_without_filter():

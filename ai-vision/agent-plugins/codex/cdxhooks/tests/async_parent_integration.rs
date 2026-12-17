@@ -1073,11 +1073,8 @@ fn pretool_parent_timing_p95_stays_within_budget() {
     std::thread::sleep(Duration::from_millis(200));
 }
 
-#[test]
-fn delayed_worker_start_does_not_delay_parent_or_strand_the_queue() {
-    let _guard = serialize_hook_performance_test();
+fn post_tool_use_in_fresh_session(session_id: &str, worker_delay_ms: Option<u64>) -> u64 {
     let root = tempfile::tempdir().unwrap();
-    let session_id = "delayed-worker-start";
     let payload = json!({
         "hook_event_name": "PostToolUse",
         "session_id": session_id,
@@ -1090,10 +1087,30 @@ fn delayed_worker_start_does_not_delay_parent_or_strand_the_queue() {
         root.path(),
         &payload,
         "http://127.0.0.1:1",
-        Some(150),
+        worker_delay_ms,
     );
     assert!(output.status.success());
-    let parent_total_ms = parent_total_ms(&root.path().join("logs"), "PostToolUse").unwrap();
+    let logs = root.path().join("logs");
+    let records = parent_phase_records(&logs, "PostToolUse");
+    assert_eq!(records.len(), 1);
+    let phases = &records[0]["elapsed_ms"];
+    eprintln!("Codex {session_id} parent phases (ms)={phases}");
+    assert_eq!(records[0]["outcome"], "queued");
+
+    let queue = session_runtime_dir(root.path(), session_id).join("worker.queue.jsonl");
+    wait_until("PostToolUse queue drain", Duration::from_secs(5), || {
+        phase_event_count(&logs, "worker", "PostToolUse") == 1
+            && std::fs::metadata(&queue).is_ok_and(|metadata| metadata.len() == 0)
+    });
+    phases["total"].as_u64().expect("parent total milliseconds")
+}
+
+#[test]
+fn delayed_worker_start_does_not_delay_parent_or_strand_the_queue() {
+    let _guard = serialize_hook_performance_test();
+    // Warm the executable without sharing a worker, queue or logs with the timed session.
+    post_tool_use_in_fresh_session("delayed-worker-warmup", None);
+    let parent_total_ms = post_tool_use_in_fresh_session("delayed-worker-start", Some(150));
     // The release budget must remain below the worker's injected 150 ms delay.
     let budget_ms = if cfg!(all(windows, debug_assertions)) {
         100
@@ -1106,11 +1123,6 @@ fn delayed_worker_start_does_not_delay_parent_or_strand_the_queue() {
     };
     eprintln!("Codex delayed-worker startup: parent={parent_total_ms} ms, budget < {budget_ms} ms");
 
-    let queue = session_runtime_dir(root.path(), session_id).join("worker.queue.jsonl");
-    wait_until("delayed worker queue drain", Duration::from_secs(5), || {
-        phase_event_count(&root.path().join("logs"), "worker", "PostToolUse") == 1
-            && std::fs::metadata(&queue).is_ok_and(|metadata| metadata.len() == 0)
-    });
     assert!(
         parent_total_ms < budget_ms,
         "delayed worker blocked the parent for {parent_total_ms} ms, budget < {budget_ms} ms"

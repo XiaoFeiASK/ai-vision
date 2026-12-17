@@ -506,6 +506,7 @@ class ReadModelTests(SimpleTestCase):
             b'{"prices":[],"semantics":"native-trace-summary-v25-content-visibility"}',
             b'{"prices":[],"semantics":"native-trace-summary-v26-root-evidence"}',
             b'{"prices":[],"semantics":"native-trace-summary-v26-primary-agent-io"}',
+            b'{"prices":[],"semantics":"native-trace-summary-v27-primary-agent-io"}',
         ):
             with self.subTest(context=context):
                 self.payload["meta"]["projection_context"] = hashlib.sha256(context).hexdigest()
@@ -803,6 +804,22 @@ class ReadModelTests(SimpleTestCase):
         import hashlib
         old_context = hashlib.sha256(
             b'{"prices":[],"semantics":"native-trace-summary-pricing-v10-multimodal-preview-captions"}'
+        ).hexdigest()
+        self.payload["meta"]["projection_context"] = old_context
+        with self.assertRaises(TraceQueryServiceError) as error:
+            query_read_model(self.provider, self.query)
+        self.assertEqual(error.exception.code, 3035)
+        client = Mock()
+        client.get.return_value = {"supported": True, "data": []}
+        project_batch(client, space_id="space", prices=[], limit=7)
+        sent = client.get.call_args.kwargs["params"]
+        self.assertNotEqual(sent["projection_context"], old_context)
+        self.assertEqual(sent["projection_context"], projection_context([]))
+        self.assertEqual(sent["limit"], 7)
+
+    def test_v27_primary_agent_io_summaries_are_rejected_and_reprojected(self):
+        old_context = hashlib.sha256(
+            b'{"prices":[],"semantics":"native-trace-summary-v27-primary-agent-io"}'
         ).hexdigest()
         self.payload["meta"]["projection_context"] = old_context
         with self.assertRaises(TraceQueryServiceError) as error:

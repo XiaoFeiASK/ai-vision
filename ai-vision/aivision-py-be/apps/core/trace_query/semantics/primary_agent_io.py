@@ -365,6 +365,9 @@ def _message_list(value, depth):
             continue
         if not isinstance(item, dict):
             return []
+        if item.get("type") in _TOOL_CALL_PART_TYPES:
+            messages.append({"role": "assistant", "tool_calls": [item]})
+            continue
         converted = _langchain_message(item)
         messages.append(converted if converted is not None else item)
     return messages

@@ -1,11 +1,13 @@
 use std::collections::HashMap;
-use std::process::Command;
+
+#[path = "../../agentic-otel-common/src/hook_build.rs"]
+mod hook_build;
 
 fn main() {
     // Inject version info at compile time via environment variables,
     // equivalent to Go's -ldflags -X main.buildVersion
     let version = std::env::var("HOOK_VERSION").unwrap_or_else(|_| "dev".to_string());
-    let commit = git_commit().unwrap_or_else(|| "unknown".to_string());
+    let commit = hook_build::git_commit().unwrap_or_else(|| "unknown".to_string());
     let build_time = build_time();
 
     println!("cargo:rustc-env=HOOK_VERSION={}", version);
@@ -140,21 +142,6 @@ fn main() {
 
     // Re-run if these change
     println!("cargo:rerun-if-env-changed=HOOK_VERSION");
-    println!("cargo:rerun-if-changed=.git/HEAD");
-    println!("cargo:rerun-if-changed=.git/refs/heads");
-}
-
-fn git_commit() -> Option<String> {
-    let output = Command::new("git")
-        .args(["rev-parse", "--short", "HEAD"])
-        .output()
-        .ok()?;
-    if output.status.success() {
-        let commit = String::from_utf8(output.stdout).ok()?;
-        Some(commit.trim().to_string())
-    } else {
-        None
-    }
 }
 
 fn build_time() -> String {
