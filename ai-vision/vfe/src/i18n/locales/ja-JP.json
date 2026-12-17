@@ -2896,7 +2896,7 @@
     "removeFailed": "{{name}} の削除リクエストに失敗しました。再試行するかキャンセルしてください。",
     "removeOutcomeUnknown": "{{name}} の削除が完了したか確認できませんでした。状態を確認してから再試行するか、キャンセルしてください。",
     "removeTeamSpaceRestricted": "チームスペースでは {{name}} を削除できません。エージェントマーケットから追加された Agent のみ削除できます。",
-    "removeActiveAgain": "{{name}} は再び有効になっています。削除する場合は、もう一度確認してください。",
+    "removeStillInChannel": "{{name}} は現在このチャンネルにあります。削除する場合は、このダイアログを閉じてカードから削除をやり直してください。",
     "removed": "削除しました",
     "pending": "インストール待ち",
     "connected": "接続済み",

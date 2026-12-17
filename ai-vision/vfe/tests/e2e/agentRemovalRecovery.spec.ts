@@ -21,7 +21,7 @@ const unconfirmedRemovalText = text("agentAccess.removeOutcomeUnknown").replace(
 const restrictedRemovalText = text(
   "agentAccess.removeTeamSpaceRestricted"
 ).replace("{{name}}", removalTargetName)
-const activeAgainText = text("agentAccess.removeActiveAgain").replace(
+const currentMembershipText = text("agentAccess.removeStillInChannel").replace(
   "{{name}}",
   removalTargetName
 )
@@ -213,6 +213,8 @@ test("a lost Agent removal response checks status read-only before closing", asy
   expect(state.agentRemovalAttempts).toBe(1)
   expect(state.agentRemoved).toBe(true)
 
+  state.agentRemovalStatusReads = 0
+  state.agentRemovalStatusFailureAfterRead = true
   const statusResponse = page.waitForResponse(
     (response) =>
       new URL(response.url()).pathname.endsWith(
@@ -225,6 +227,7 @@ test("a lost Agent removal response checks status read-only before closing", asy
   await expect(dialog).toBeHidden()
   await expect(card).toHaveCount(0)
   expect(state.agentRemovalAttempts).toBe(1)
+  expect(state.agentRemovalStatusReads).toBe(1)
   expect(state.agentRemoved).toBe(true)
   expect(state.unexpected).toEqual([])
 })
@@ -264,7 +267,7 @@ test("a failed status check after a lost Agent removal response stays unconfirme
   expect(state.agentRemoved).toBe(true)
 })
 
-test("checking a restored Agent is read-only and requires a fresh removal decision", async ({
+test("checking a restored Agent ends read-only and ignores a second click", async ({
   page,
 }) => {
   const state: FixtureState = {
@@ -272,13 +275,17 @@ test("checking a restored Agent is read-only and requires a fresh removal decisi
     unexpected: [],
     agentRemovalLostResponses: 1,
   }
-  const { card, dialog, alert, status, confirm, checkStatus } =
+  const { card, dialog, alert, status, confirm, checkStatus, close } =
     await prepareAgentRemoval(page, state)
 
   await confirm.click()
   await expect(alert).toHaveText(unconfirmedRemovalText)
   state.agentRemoved = false
+  state.agentRemovalStatusReads = 0
+  state.agentRemovalStatusAfterRead = "removed"
 
+  const checkBox = await checkStatus.boundingBox()
+  expect(checkBox).not.toBeNull()
   const statusResponse = page.waitForResponse(
     (response) =>
       new URL(response.url()).pathname.endsWith(
@@ -288,19 +295,49 @@ test("checking a restored Agent is read-only and requires a fresh removal decisi
   await checkStatus.click()
   expect((await statusResponse).status()).toBe(200)
 
-  await expect(status).toHaveText(activeAgainText)
+  await expect(status).toHaveText(currentMembershipText)
   await expect(alert).toHaveCount(0)
   await expect(checkStatus).toHaveCount(0)
-  await expect(confirm).toBeEnabled()
+  await expect(confirm).toHaveCount(0)
+  await expect(close).toBeEnabled()
   await expect(card).toBeVisible()
   expect(state.agentRemovalAttempts).toBe(1)
+  expect(state.agentRemovalStatusReads).toBe(1)
+
+  await page.mouse.click(
+    checkBox!.x + checkBox!.width / 2,
+    checkBox!.y + checkBox!.height / 2
+  )
+  await page.waitForTimeout(200)
+  expect(state.agentRemovalAttempts).toBe(1)
+  expect(state.agentRemovalStatusReads).toBe(1)
+  await expect(card).toBeVisible()
+
+  if (await dialog.isVisible()) {
+    await expect(close).toBeVisible()
+    await close.click()
+  }
+  await expect(dialog).toBeHidden()
+
+  await card
+    .getByRole("button", { name: text("agentAccess.removeAgent") })
+    .click()
+  await page
+    .getByRole("menuitem", { name: text("agentAccess.removeFromChannel") })
+    .click()
+  await expect(dialog).toBeVisible()
 
   const confirmationResponse = page.waitForResponse(
     (response) =>
       response.url().endsWith(removalEndpoint) &&
       response.request().method() === "POST"
   )
-  await confirm.click()
+  await dialog
+    .getByRole("button", {
+      name: text("agentAccess.confirmRemove"),
+      exact: true,
+    })
+    .click()
   expect((await confirmationResponse).status()).toBe(200)
   await expect(dialog).toBeHidden()
   await expect(card).toHaveCount(0)
@@ -351,7 +388,7 @@ test("a gateway 504 on the first Agent removal attempt keeps the outcome unconfi
     agentRemovalFailures: 1,
     agentRemovalFailureStatus: 504,
   }
-  const { card, dialog, alert, status, confirm, checkStatus, retry } =
+  const { card, dialog, alert, status, confirm, checkStatus, retry, close } =
     await prepareAgentRemoval(page, state)
 
   await confirm.click()
@@ -371,16 +408,34 @@ test("a gateway 504 on the first Agent removal attempt keeps the outcome unconfi
   await checkStatus.click()
   expect((await statusResponse).status()).toBe(200)
 
-  await expect(status).toHaveText(activeAgainText)
-  await expect(confirm).toBeEnabled()
+  await expect(status).toHaveText(currentMembershipText)
+  await expect(confirm).toHaveCount(0)
+  await expect(checkStatus).toHaveCount(0)
+  await expect(close).toBeEnabled()
+  await expect(card).toBeVisible()
   expect(state.agentRemovalAttempts).toBe(1)
+
+  await close.click()
+  await expect(dialog).toBeHidden()
+  await card
+    .getByRole("button", { name: text("agentAccess.removeAgent") })
+    .click()
+  await page
+    .getByRole("menuitem", { name: text("agentAccess.removeFromChannel") })
+    .click()
+  await expect(dialog).toBeVisible()
 
   const confirmationResponse = page.waitForResponse(
     (response) =>
       response.url().endsWith(removalEndpoint) &&
       response.request().method() === "POST"
   )
-  await confirm.click()
+  await dialog
+    .getByRole("button", {
+      name: text("agentAccess.confirmRemove"),
+      exact: true,
+    })
+    .click()
   expect((await confirmationResponse).status()).toBe(200)
   await expect(dialog).toBeHidden()
   await expect(card).toHaveCount(0)

@@ -46,6 +46,9 @@ export type FixtureState = {
   agentRemovalFailureStatus?: number
   agentRemovalFailureHtml?: boolean
   agentRemovalStatusFailure?: boolean
+  agentRemovalStatusFailureAfterRead?: boolean
+  agentRemovalStatusAfterRead?: "active" | "removed"
+  agentRemovalStatusReads?: number
   agentRemovalTeamSpaceRestricted?: boolean
   agentRemoved?: boolean
   keyWrites?: number
@@ -352,14 +355,23 @@ export function guideFixture(
       ],
     })
   if (path === `/api/v2/spaces/${guideSpace}/agents`) {
-    if (state.agentRemovalStatusFailure)
+    state.agentRemovalStatusReads = (state.agentRemovalStatusReads ?? 0) + 1
+    const statusRead = state.agentRemovalStatusReads
+    if (
+      state.agentRemovalStatusFailure ||
+      (state.agentRemovalStatusFailureAfterRead && statusRead > 1)
+    )
       return {
         status: 503,
         body: { code: 5001, message: "Fixture Agent status unavailable" },
       }
+    const inventoryRemoved =
+      statusRead > 1 && state.agentRemovalStatusAfterRead
+        ? state.agentRemovalStatusAfterRead === "removed"
+        : state.agentRemoved
     return ok({
       agents:
-        state.noAgent || state.agentRemoved
+        state.noAgent || inventoryRemoved
           ? []
           : [
               {
@@ -392,7 +404,7 @@ export function guideFixture(
                   ]
                 : []),
             ],
-      disabled_agents: state.agentRemoved
+      disabled_agents: inventoryRemoved
         ? [{ uuid: guideAgent, agent_product: "langfuse" }]
         : [],
       agent_types: [

@@ -6,7 +6,10 @@ import { useTranslation } from "react-i18next"
 import type { TFunction } from "i18next"
 import { useMutation, useQueryClient } from "@tanstack/react-query"
 import { useAgent, type AgentType } from "@/contexts/AgentContext"
-import { getSpaceAgents } from "@/agents/lib/observabilityV2Api"
+import {
+  getSpaceAgents,
+  type V2SpaceAgentsResponse,
+} from "@/agents/lib/observabilityV2Api"
 import {
   BadgeCheck,
   Bot,
@@ -154,11 +157,10 @@ function getAgentRemovalErrorKey(
   return "agentAccess.removeOutcomeUnknown"
 }
 
-async function readAgentRemovalStatus(
-  spaceId: string,
+function getAgentRemovalStatus(
+  inventory: V2SpaceAgentsResponse,
   agentUuid: string
-): Promise<AgentRemovalStatus> {
-  const inventory = await getSpaceAgents(spaceId)
+): AgentRemovalStatus {
   if (
     inventory.agents.some(
       (agent) => agent.uuid === agentUuid && agent.status !== 0
@@ -265,7 +267,7 @@ function AgentFleetContent({
   agents: FleetAgent[]
   agentTypes: AgentTypeData[]
   onGoToMarket?: () => void
-  onRefresh: () => Promise<unknown> | void
+  onRefresh: (inventory?: V2SpaceAgentsResponse) => Promise<unknown> | void
   onViewGuide: (agent: ModalAgent, trigger: HTMLButtonElement) => void
 }) {
   const { currentSpace } = useSpace()
@@ -283,7 +285,7 @@ function AgentFleetContent({
   } | null>(null)
   const [removalOutcomeUnconfirmed, setRemovalOutcomeUnconfirmed] =
     useState(false)
-  const [removalReappeared, setRemovalReappeared] = useState(false)
+  const [removalStillInChannel, setRemovalStillInChannel] = useState(false)
 
   const refreshAfterRemoval = useCallback(async () => {
     await Promise.allSettled([
@@ -292,6 +294,14 @@ function AgentFleetContent({
     ])
     await onRefresh()
   }, [onRefresh, queryClient, spaceId])
+
+  const applyRemovalInventory = useCallback(
+    async (inventory: V2SpaceAgentsResponse) => {
+      queryClient.setQueryData(["agents", spaceId], inventory)
+      await onRefresh(inventory)
+    },
+    [onRefresh, queryClient, spaceId]
+  )
 
   const removeMutation = useMutation({
     mutationFn: async (agentUuid: string) => {
@@ -312,7 +322,7 @@ function AgentFleetContent({
     },
     networkMode: "always",
     onError: (error) => {
-      setRemovalReappeared(false)
+      setRemovalStillInChannel(false)
       const errorKey = getAgentRemovalErrorKey(error, removalOutcomeUnconfirmed)
       if (
         errorKey === "agentAccess.removeOutcomeUnknown" &&
@@ -327,29 +337,33 @@ function AgentFleetContent({
     },
     onSuccess: async () => {
       setRemovalOutcomeUnconfirmed(false)
-      setRemovalReappeared(false)
+      setRemovalStillInChannel(false)
       setRemoveTarget(null)
       await refreshAfterRemoval()
     },
   })
   const checkRemovalStatusMutation = useMutation({
-    mutationFn: (agentUuid: string) =>
-      readAgentRemovalStatus(spaceId, agentUuid),
+    mutationFn: async (agentUuid: string) => ({
+      agentUuid,
+      inventory: await getSpaceAgents(spaceId),
+    }),
     networkMode: "always",
-    onSuccess: async (status) => {
+    onSuccess: async ({ agentUuid, inventory }) => {
+      const status = getAgentRemovalStatus(inventory, agentUuid)
       if (status === "active") {
         setRemovalOutcomeUnconfirmed(false)
-        setRemovalReappeared(true)
+        setRemovalStillInChannel(true)
         removeMutation.reset()
-        await refreshAfterRemoval()
+        await applyRemovalInventory(inventory)
         return
       }
       if (status === "removed") {
         setRemovalOutcomeUnconfirmed(false)
-        setRemovalReappeared(false)
+        setRemovalStillInChannel(false)
         removeMutation.reset()
+        const inventoryApplied = applyRemovalInventory(inventory)
         setRemoveTarget(null)
-        await refreshAfterRemoval()
+        await inventoryApplied
         return
       }
       setRemovalOutcomeUnconfirmed(true)
@@ -360,7 +374,7 @@ function AgentFleetContent({
       )
     },
     onError: () => {
-      setRemovalReappeared(false)
+      setRemovalStillInChannel(false)
       setRemovalOutcomeUnconfirmed(true)
       toast.error(
         t("agentAccess.removeOutcomeUnknown", {
@@ -374,6 +388,7 @@ function AgentFleetContent({
   const removalTeamSpaceRestricted =
     removeMutation.isError &&
     isAgentRemovalTeamSpaceRestricted(removeMutation.error)
+  const removalCloseOnly = removalTeamSpaceRestricted || removalStillInChannel
   const agentTypeNameMap = new Map(
     agentTypes.flatMap((agentType) => {
       const label = resolveAgentDisplayName(agentType.agent_product, [
@@ -580,7 +595,7 @@ function AgentFleetContent({
                   canManage
                     ? () => {
                         setRemovalOutcomeUnconfirmed(false)
-                        setRemovalReappeared(false)
+                        setRemovalStillInChannel(false)
                         removeMutation.reset()
                         checkRemovalStatusMutation.reset()
                         setRemoveTarget({
@@ -616,7 +631,7 @@ function AgentFleetContent({
         onOpenChange={(open) => {
           if (!open && !removalPending) {
             setRemovalOutcomeUnconfirmed(false)
-            setRemovalReappeared(false)
+            setRemovalStillInChannel(false)
             removeMutation.reset()
             checkRemovalStatusMutation.reset()
             setRemoveTarget(null)
@@ -643,12 +658,12 @@ function AgentFleetContent({
               </div>
             </AlertDialogDescription>
           </AlertDialogHeader>
-          {removalReappeared && (
+          {removalStillInChannel && (
             <p
               role="status"
               className="rounded-lg border border-border bg-muted/40 px-3 py-2 text-sm"
             >
-              {t("agentAccess.removeActiveAgain", {
+              {t("agentAccess.removeStillInChannel", {
                 name: removeTarget?.name ?? "",
               })}
             </p>
@@ -671,9 +686,9 @@ function AgentFleetContent({
           )}
           <AlertDialogFooter>
             <AlertDialogCancel disabled={removalPending}>
-              {t(removalTeamSpaceRestricted ? "common.close" : "common.cancel")}
+              {t(removalCloseOnly ? "common.close" : "common.cancel")}
             </AlertDialogCancel>
-            {!removalTeamSpaceRestricted && (
+            {!removalCloseOnly && (
               <AlertDialogAction
                 onClick={(event) => {
                   event.preventDefault()
@@ -682,7 +697,7 @@ function AgentFleetContent({
                     checkRemovalStatusMutation.mutate(removeTarget.uuid)
                     return
                   }
-                  setRemovalReappeared(false)
+                  setRemovalStillInChannel(false)
                   removeMutation.mutate(removeTarget.uuid)
                 }}
                 disabled={removalPending}
@@ -1839,7 +1854,8 @@ function SpaceAgentsPage() {
   }
 
   const handleRefresh = useCallback(
-    () => refreshAgents({ silent: true }),
+    (inventory?: V2SpaceAgentsResponse) =>
+      refreshAgents({ silent: true, inventory }),
     [refreshAgents]
   )
 

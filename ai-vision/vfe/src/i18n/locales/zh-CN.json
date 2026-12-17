@@ -2928,7 +2928,7 @@
     "removeFailed": "移除 {{name}} 的请求失败，请重试或取消。",
     "removeOutcomeUnknown": "无法确认 {{name}} 是否已移除。请先检查状态，再决定是否重试或取消。",
     "removeTeamSpaceRestricted": "团队空间不支持移除 {{name}}，仅支持移除从 Agent 市场添加的 Agent。",
-    "removeActiveAgain": "{{name}} 已重新启用。只有仍希望移除时，请再次确认。",
+    "removeStillInChannel": "{{name}} 当前仍在频道中。如需移除，请关闭此弹窗并从卡片重新发起移除。",
     "removed": "已移除",
     "pending": "待安装",
     "connected": "已接入",

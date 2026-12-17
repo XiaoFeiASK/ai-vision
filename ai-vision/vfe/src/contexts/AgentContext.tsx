@@ -13,7 +13,10 @@ import { useTranslation } from "react-i18next"
 
 import { useSpace } from "@/contexts/SpaceContext"
 import { AuthStatusScreen } from "@/components/layout/AuthStatusScreen"
-import { getSpaceAgents } from "@/agents/lib/observabilityV2Api"
+import {
+  getSpaceAgents,
+  type V2SpaceAgentsResponse,
+} from "@/agents/lib/observabilityV2Api"
 import {
   getAgentProductFromDashboardPath,
   getAgentProductFromSearch,
@@ -73,6 +76,7 @@ type AgentContextState = {
 type AgentRefreshOptions = {
   silent?: boolean
   signal?: AbortSignal
+  inventory?: V2SpaceAgentsResponse
 }
 
 const AgentContext = createContext<AgentContextState | undefined>(undefined)
@@ -245,7 +249,8 @@ export function AgentProvider({ children }: { children: ReactNode }) {
       const isSpaceSwitch = loadedSpace !== null && loadedSpace !== spaceId
 
       try {
-        const v2Data = await getSpaceAgents(spaceId, options?.signal)
+        const v2Data =
+          options?.inventory ?? (await getSpaceAgents(spaceId, options?.signal))
         if (!canPublish()) return
         const items: Agent[] = v2Data.agents.map((a) => ({
           id: a.id,
