@@ -12,6 +12,10 @@ const sessionId = "conversation-2026-10-16-multi-turn-checkout-investigation"
 const from = "2026-10-15T23:00:00.000Z"
 const to = "2026-10-16T01:00:00.000Z"
 const listUrl = `/trace?spaceId=space-a&agent=Codex&from=${from}&to=${to}`
+const globalFrom = "2026-12-16T08:00:00.000Z"
+const globalTo = "2026-12-16T20:00:00.000Z"
+const historicalFrom = "2026-10-16T00:00:00.000Z"
+const historicalTo = "2026-10-16T00:00:06.000Z"
 const label = (key: string) => uiText("en-US", key)
 
 async function traceListFixture(page: Page) {
@@ -92,8 +96,151 @@ async function traceListFixture(page: Page) {
   return { ...fixture, traceRequests, sessionRequests, listFields }
 }
 
+async function traceSessionWindowFixture(page: Page) {
+  const fixture = await traceListFixture(page)
+  const sessionDetailRequests: URL[] = []
+  const sessionListReads: Array<{ from?: string; to?: string }> = []
+  const sessionTraceReads: Array<{
+    path: string
+    from?: string
+    to?: string
+  }> = []
+  let sessionWindowAccepted = false
+
+  await page.route("**/spaces/space-a/signoz/**", (route) => {
+    const request = route.request()
+    const url = new URL(request.url())
+    if (url.pathname.endsWith(`/session/${sessionId}/detail`)) {
+      sessionDetailRequests.push(url)
+      if (
+        url.searchParams.get("from") !== historicalFrom ||
+        url.searchParams.get("to") !== historicalTo
+      ) {
+        return route.fulfill({
+          status: 404,
+          json: {
+            code: 3019,
+            message:
+              `Session not found in ${url.searchParams.get("from") ?? "unknown"}` +
+              ` to ${url.searchParams.get("to") ?? "unknown"}`,
+          },
+        })
+      }
+      sessionWindowAccepted = true
+      return route.fallback()
+    }
+    if (url.pathname.endsWith("/sessions/list")) {
+      const body = request.postDataJSON() as { from?: string; to?: string }
+      sessionListReads.push({ from: body.from, to: body.to })
+      return route.fallback()
+    }
+    if (
+      sessionWindowAccepted &&
+      (url.pathname.endsWith("/traces/list") ||
+        url.pathname.endsWith("/traces/io"))
+    ) {
+      const body = request.postDataJSON() as { from?: string; to?: string }
+      sessionTraceReads.push({
+        path: url.pathname,
+        from: body.from,
+        to: body.to,
+      })
+    }
+    return route.fallback()
+  })
+
+  return {
+    ...fixture,
+    sessionDetailRequests,
+    sessionListReads,
+    sessionTraceReads,
+  }
+}
+
 const sessionDrawer = (page: Page) =>
   page.getByRole("dialog", { name: label("traceLabels.sessionDetail") })
+
+for (const entry of ["header", "preview"] as const) {
+  test(`Trace to Session from the ${entry} keeps the trace detail window`, async ({
+    page,
+  }) => {
+    const fixture = await traceSessionWindowFixture(page)
+    const historicalUrl =
+      `/trace?spaceId=space-a&agent=Codex&from=${globalFrom}&to=${globalTo}` +
+      `&traceId=${trace.traceId}&trace_from=${historicalFrom}&trace_to=${historicalTo}`
+    await page.goto(historicalUrl)
+    const traceDrawer = page.getByTestId("native-trace-detail")
+    await expect(
+      traceDrawer.getByRole("heading", {
+        name: "MCP decision workflow",
+        exact: true,
+      })
+    ).toBeVisible()
+    expect(fixture.traceRequests).toHaveLength(1)
+    expect(fixture.traceRequests[0].searchParams.get("from")).toBe(
+      historicalFrom
+    )
+    expect(fixture.traceRequests[0].searchParams.get("to")).toBe(historicalTo)
+
+    const sessionListsBefore = fixture.sessionListReads.length
+    const sessionResponse = page.waitForResponse((response) => {
+      const url = new URL(response.url())
+      return (
+        url.pathname.endsWith(`/session/${sessionId}/detail`) &&
+        url.searchParams.has("from")
+      )
+    })
+    if (entry === "header") {
+      await traceDrawer
+        .getByTestId("native-trace-header")
+        .getByRole("button", {
+          name: label("traceLabels.viewSession"),
+          exact: true,
+        })
+        .click()
+    } else {
+      await traceDrawer
+        .locator('[data-trace-panel="preview"]')
+        .getByRole("button", { name: new RegExp(sessionId) })
+        .click()
+    }
+    await sessionResponse
+    const session = sessionDrawer(page)
+    await expect(session.getByTestId("native-session-turn")).toContainText(
+      "Review checkout"
+    )
+
+    expect(fixture.sessionDetailRequests).toHaveLength(1)
+    expect(fixture.sessionDetailRequests[0].searchParams.get("from")).toBe(
+      historicalFrom
+    )
+    expect(fixture.sessionDetailRequests[0].searchParams.get("to")).toBe(
+      historicalTo
+    )
+    expect(fixture.sessionTraceReads.length).toBeGreaterThan(0)
+    for (const read of fixture.sessionTraceReads) {
+      expect(read.from, read.path).toBe(historicalFrom)
+      expect(read.to, read.path).toBe(historicalTo)
+    }
+    await expect
+      .poll(() => fixture.sessionListReads.length)
+      .toBeGreaterThan(sessionListsBefore)
+    expect(fixture.sessionListReads.at(-1)).toEqual({
+      from: globalFrom,
+      to: globalTo,
+    })
+    await expect(page).toHaveURL((url) => {
+      const params = url.searchParams
+      return (
+        params.get("from") === globalFrom &&
+        params.get("to") === globalTo &&
+        params.get("session_from") === historicalFrom &&
+        params.get("session_to") === historicalTo
+      )
+    })
+    expect(fixture.unexpected).toEqual([])
+  })
+}
 
 test("reopening native Trace detail verifies the source before showing old evidence", async ({
   page,

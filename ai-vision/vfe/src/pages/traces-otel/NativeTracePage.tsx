@@ -2730,12 +2730,17 @@ export default function NativeTracePage({
           }
           detailNavigation.closeCurrent(currentDetail?.navigationKey)
         }}
-        onNavigateToSession={(sessionId, focusTraceId) => {
+        onNavigateToSession={(sessionId, focusTraceId, timeRange) => {
+          const sessionDetailTimeRange =
+            timeRange ??
+            (detailTimeRange.from && detailTimeRange.to
+              ? { from: detailTimeRange.from, to: detailTimeRange.to }
+              : { from: fromTimestamp, to: toTimestamp })
           changeView("session")
           detailNavigation.openRelated({
             kind: "session",
             id: sessionId,
-            timeRange: { from: fromTimestamp, to: toTimestamp },
+            timeRange: sessionDetailTimeRange,
             focusTraceId: focusTraceId ?? null,
           })
         }}

@@ -32,6 +32,7 @@ import {
   parseTraceContentFilter,
   traceContentQuery,
 } from "@/agents/traces/traceContentFilter"
+import type { TraceQueryTimeRange } from "@/agents/types/langfuse"
 import {
   formatTraceTimeRangeDisplay,
   getDateTimeLocalInputOptions,
@@ -260,7 +261,11 @@ interface NativeTraceDetailProps {
   onAdjustTimeRange?: (range: { from: string; to: string }) => void
   onClose: () => void
   onRunDiagnosis?: () => void
-  onNavigateToSession?: (sessionId: string, focusTraceId?: string) => void
+  onNavigateToSession?: (
+    sessionId: string,
+    focusTraceId?: string,
+    timeRange?: TraceQueryTimeRange
+  ) => void
   /** Lets in-detail cards (e.g. the MCP drawer's recent calls) switch the
    * page to another trace and focus a span there. */
   onNavigateToTrace?: import("@/agents/types/trace").NavigateToTraceSpan
@@ -576,6 +581,24 @@ export function NativeTraceDetail({
       : normalizedFromTimestamp
   const effectiveToTimestamp =
     adjustedRange?.key === boundsKey ? adjustedRange.to : normalizedToTimestamp
+  const navigateToSession = useCallback(
+    (sessionId: string, focusTraceId?: string) => {
+      if (!onNavigateToSession) return
+      if (
+        effectiveFromTimestamp &&
+        effectiveToTimestamp &&
+        isValidTraceTimeRange(effectiveFromTimestamp, effectiveToTimestamp)
+      ) {
+        onNavigateToSession(sessionId, focusTraceId, {
+          from: effectiveFromTimestamp,
+          to: effectiveToTimestamp,
+        })
+      } else {
+        onNavigateToSession(sessionId, focusTraceId)
+      }
+    },
+    [effectiveFromTimestamp, effectiveToTimestamp, onNavigateToSession]
+  )
   const effectiveFormat = contentMode === "enhanced" ? "formatted" : formatMode
   const [copied, setCopied] = useState(false)
   const [globalCollapsed, setGlobalCollapsed] = useState(false)
@@ -1833,7 +1856,9 @@ export function NativeTraceDetail({
               traceId={traceId}
               labsEnabled={labsEnabled}
               spaceId={spaceId}
-              onNavigateToSession={onNavigateToSession}
+              onNavigateToSession={
+                onNavigateToSession ? navigateToSession : undefined
+              }
               onSelectSpan={selectVisibleSpan}
               onViewMessage={openProcessMessage}
               onViewOutput={(spanId) => {
@@ -2321,7 +2346,7 @@ export function NativeTraceDetail({
                         type="button"
                         variant="secondary"
                         size="sm"
-                        onClick={() => onNavigateToSession(sessionId, traceId)}
+                        onClick={() => navigateToSession(sessionId, traceId)}
                       >
                         {t("traceLabels.viewSession")}
                       </Button>
