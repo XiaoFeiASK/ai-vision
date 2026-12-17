@@ -286,6 +286,18 @@ function AgentFleetContent({
   const [removalOutcomeUnconfirmed, setRemovalOutcomeUnconfirmed] =
     useState(false)
   const [removalStillInChannel, setRemovalStillInChannel] = useState(false)
+  const removalToastIdRef = useRef<string | null>(null)
+
+  const showAgentRemovalToast = (message: string) => {
+    removalToastIdRef.current ??= `agent-removal-outcome:${spaceId}:${removeTarget?.uuid ?? ""}`
+    toast.error(message, { id: removalToastIdRef.current })
+  }
+
+  const dismissAgentRemovalToast = () => {
+    if (!removalToastIdRef.current) return
+    toast.dismiss(removalToastIdRef.current)
+    removalToastIdRef.current = null
+  }
 
   const refreshAfterRemoval = useCallback(async () => {
     await Promise.allSettled([
@@ -329,13 +341,14 @@ function AgentFleetContent({
         !removalOutcomeUnconfirmed
       )
         setRemovalOutcomeUnconfirmed(true)
-      toast.error(
+      showAgentRemovalToast(
         t(errorKey, {
           name: removeTarget?.name ?? "",
         })
       )
     },
     onSuccess: async () => {
+      dismissAgentRemovalToast()
       setRemovalOutcomeUnconfirmed(false)
       setRemovalStillInChannel(false)
       setRemoveTarget(null)
@@ -351,6 +364,7 @@ function AgentFleetContent({
     onSuccess: async ({ agentUuid, inventory }) => {
       const status = getAgentRemovalStatus(inventory, agentUuid)
       if (status === "active") {
+        dismissAgentRemovalToast()
         setRemovalOutcomeUnconfirmed(false)
         setRemovalStillInChannel(true)
         removeMutation.reset()
@@ -358,6 +372,7 @@ function AgentFleetContent({
         return
       }
       if (status === "removed") {
+        dismissAgentRemovalToast()
         setRemovalOutcomeUnconfirmed(false)
         setRemovalStillInChannel(false)
         removeMutation.reset()
@@ -367,7 +382,7 @@ function AgentFleetContent({
         return
       }
       setRemovalOutcomeUnconfirmed(true)
-      toast.error(
+      showAgentRemovalToast(
         t("agentAccess.removeOutcomeUnknown", {
           name: removeTarget?.name ?? "",
         })
@@ -376,7 +391,7 @@ function AgentFleetContent({
     onError: () => {
       setRemovalStillInChannel(false)
       setRemovalOutcomeUnconfirmed(true)
-      toast.error(
+      showAgentRemovalToast(
         t("agentAccess.removeOutcomeUnknown", {
           name: removeTarget?.name ?? "",
         })

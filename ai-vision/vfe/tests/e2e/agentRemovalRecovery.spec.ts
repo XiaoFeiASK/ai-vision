@@ -203,9 +203,11 @@ test("a lost Agent removal response checks status read-only before closing", asy
   }
   const { card, dialog, alert, confirm, checkStatus, retry, cancel } =
     await prepareAgentRemoval(page, state)
+  const toasts = page.locator("[data-sonner-toast]")
 
   await confirm.click()
   await expect(alert).toHaveText(unconfirmedRemovalText)
+  await expect(toasts).toHaveCount(1)
   await expect(checkStatus).toBeEnabled()
   await expect(retry).toHaveCount(0)
   await expect(cancel).toBeEnabled()
@@ -226,6 +228,7 @@ test("a lost Agent removal response checks status read-only before closing", asy
 
   await expect(dialog).toBeHidden()
   await expect(card).toHaveCount(0)
+  await expect(toasts).toHaveCount(0)
   expect(state.agentRemovalAttempts).toBe(1)
   expect(state.agentRemovalStatusReads).toBe(1)
   expect(state.agentRemoved).toBe(true)
@@ -257,7 +260,8 @@ test("a failed status check after a lost Agent removal response stays unconfirme
   await checkStatus.click()
   expect((await statusResponse).status()).toBe(503)
 
-  await expect(toasts.last()).toContainText(unconfirmedRemovalText)
+  await expect(toasts).toHaveCount(1)
+  await expect(toasts.first()).toContainText(unconfirmedRemovalText)
   await expect(alert).toHaveText(unconfirmedRemovalText)
   await expect(checkStatus).toBeEnabled()
   await expect(cancel).toBeEnabled()
@@ -277,9 +281,11 @@ test("checking a restored Agent ends read-only and ignores a second click", asyn
   }
   const { card, dialog, alert, status, confirm, checkStatus, close } =
     await prepareAgentRemoval(page, state)
+  const toasts = page.locator("[data-sonner-toast]")
 
   await confirm.click()
   await expect(alert).toHaveText(unconfirmedRemovalText)
+  await expect(toasts).toHaveCount(1)
   state.agentRemoved = false
   state.agentRemovalStatusReads = 0
   state.agentRemovalStatusAfterRead = "removed"
@@ -296,6 +302,7 @@ test("checking a restored Agent ends read-only and ignores a second click", asyn
   expect((await statusResponse).status()).toBe(200)
 
   await expect(status).toHaveText(currentMembershipText)
+  await expect(toasts).toHaveCount(0)
   await expect(alert).toHaveCount(0)
   await expect(checkStatus).toHaveCount(0)
   await expect(confirm).toHaveCount(0)
