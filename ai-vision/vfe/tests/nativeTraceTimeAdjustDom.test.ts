@@ -38,6 +38,9 @@ async function setup(
     timeZone?: string
     fromTimestamp?: string
     toTimestamp?: string
+    sessionTimeRange?: TraceRange
+    successRange?: TraceRange
+    successTrace?: Record<string, unknown>
   } = {}
 ) {
   const dom = new JSDOM("<div id='root'></div>", {
@@ -69,6 +72,7 @@ async function setup(
   const requestedQueries = new Set<string>()
   const requests: Array<{ from?: string; to?: string }> = []
   const adjustments: TraceRange[] = []
+  const sessionNavigation: unknown[][] = []
   const h = nativeUiHarness({
     react: { ...react, default: react },
     "react-i18next": {
@@ -85,6 +89,22 @@ async function setup(
         queryFn: (context: { signal?: AbortSignal }) => Promise<unknown>
       }) => {
         if (query.queryKey[0] === "nativeTraceDetail") {
+          if (
+            options.successRange &&
+            options.successTrace &&
+            query.queryKey[7] === options.successRange.from &&
+            query.queryKey[8] === options.successRange.to
+          ) {
+            return {
+              data: { code: 0, message: "success", data: options.successTrace },
+              dataUpdatedAt: 1,
+              isLoading: false,
+              isFetching: false,
+              isError: false,
+              error: null,
+              refetch() {},
+            }
+          }
           if (query.enabled !== false) {
             const key = JSON.stringify(query.queryKey)
             if (!requestedQueries.has(key)) {
@@ -155,8 +175,10 @@ async function setup(
     sourceSystem: "signoz",
     fromTimestamp: options.fromTimestamp ?? "2026-11-01T06:30:00.000Z",
     toTimestamp: options.toTimestamp ?? "2026-11-01T08:30:00.000Z",
+    sessionTimeRange: options.sessionTimeRange,
     onClose() {},
     onAdjustTimeRange: (range: TraceRange) => adjustments.push(range),
+    onNavigateToSession: (...args: unknown[]) => sessionNavigation.push(args),
   } satisfies TraceDetailProps
 
   async function click(testId: string) {
@@ -213,6 +235,7 @@ async function setup(
     detail,
     requests,
     adjustments,
+    sessionNavigation,
     async render() {
       await act(async () =>
         root.render(createElement(NativeTraceDetail, detail))
@@ -269,6 +292,63 @@ test("offset-free legacy bounds display and retry with the provider's UTC meanin
     )
     assert.equal(searched?.dataset.from, expected.from)
     assert.equal(searched?.dataset.to, expected.to)
+  } finally {
+    await ui.close()
+  }
+})
+
+test("View Session uses the drawer's adjusted detail window", async () => {
+  const adjusted = {
+    from: "2026-11-16T08:00:00.000Z",
+    to: "2026-11-16T08:06:00.000Z",
+  }
+  const listWindow = {
+    from: "2026-11-15T23:00:00.000Z",
+    to: "2026-11-16T01:00:00.000Z",
+  }
+  const ui = await setup({
+    timeZone: "UTC",
+    sessionTimeRange: listWindow,
+    successRange: adjusted,
+    successTrace: {
+      traceId: "trace",
+      sessionId: "session-from-adjusted-window",
+      spans: [
+        {
+          trace_id: "trace",
+          span_id: "root",
+          name: "Adjusted trace",
+          start_time_unix_nano: adjusted.from,
+          end_time_unix_nano: adjusted.to,
+          attributes: {
+            "gen_ai.conversation.id": "session-from-adjusted-window",
+          },
+          status: { code: "OK", message: "" },
+        },
+      ],
+    },
+  })
+  try {
+    await ui.render()
+    await ui.click("trace-adjust-range")
+    await ui.changeInput("trace-adjust-from", "2026-11-16T08:00:00")
+    await ui.changeInput("trace-adjust-to", "2026-11-16T08:06:00")
+    await ui.submit()
+
+    const viewSession = [
+      ...ui.dom.window.document.querySelectorAll<HTMLButtonElement>("button"),
+    ].find((button) => button.textContent?.trim() === "View Session")
+    assert.ok(
+      viewSession,
+      "Expected View Session after the adjusted read succeeds"
+    )
+    await act(async () => viewSession.click())
+
+    assert.deepEqual(ui.sessionNavigation.at(-1), [
+      "session-from-adjusted-window",
+      "trace",
+      adjusted,
+    ])
   } finally {
     await ui.close()
   }

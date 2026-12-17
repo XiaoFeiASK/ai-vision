@@ -11,8 +11,8 @@ Enforces RFC 0005 §Security:
 - HTTPS required unless the matching allowlist entry explicitly starts with
   `http://`.
 - Connects directly to the validated IP socket address (preventing DNS
-  rebinding between check and connect) while preserving TLS SNI and the `Host`
-  header.
+  rebinding between check and connect) while preserving the `Host` header.
+  HTTPS requires TLS 1.2 or newer and preserves SNI.
 - Manual bounded redirect following with full re-validation and cross-origin
   credential stripping.
 """
@@ -305,10 +305,18 @@ def _default_socket_factory(
 def _default_ssl_context() -> ssl.SSLContext:
     ca_bundle = os.getenv("REQUESTS_CA_BUNDLE") or os.getenv("CURL_CA_BUNDLE")
     if ca_bundle and os.path.isdir(ca_bundle):
-        return ssl.create_default_context(capath=ca_bundle)
-    if ca_bundle and os.path.isfile(ca_bundle):
-        return ssl.create_default_context(cafile=ca_bundle)
-    return ssl.create_default_context()
+        ctx = ssl.create_default_context(capath=ca_bundle)
+    elif ca_bundle and os.path.isfile(ca_bundle):
+        ctx = ssl.create_default_context(cafile=ca_bundle)
+    else:
+        ctx = ssl.create_default_context()
+    # Preserve stricter platform defaults. CodeQL cannot infer the floor from max().
+    ctx.minimum_version = (
+        ssl.TLSVersion.TLSv1_2
+        if ctx.minimum_version < ssl.TLSVersion.TLSv1_2
+        else ctx.minimum_version
+    )
+    return ctx
 
 
 class _PinnedHTTPConnection(http.client.HTTPConnection):
@@ -620,6 +628,15 @@ class GuardedSourceHttpClient:
         endpoints: Sequence[tuple[int, int, int, tuple[Any, ...], IPAddress]],
         timeout: float,
     ) -> _PinnedHTTPConnection:
+        # A caller may share its context with other clients. Never mutate it here.
+        if (
+            scheme == "https"
+            and self._ssl_context is not None
+            and self._ssl_context.minimum_version < ssl.TLSVersion.TLSv1_2
+        ):
+            raise SourceConnectionError(
+                SOURCE_UNREACHABLE, "Telemetry import requires TLS 1.2 or newer"
+            )
         last_error: Exception | None = None
         for family, socktype, proto, sockaddr, _ip_obj in endpoints:
             sock: socket.socket | None = None

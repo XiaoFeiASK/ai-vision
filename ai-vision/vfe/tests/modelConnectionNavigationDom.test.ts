@@ -14,9 +14,15 @@ const routerRuntime =
   require("react-router-dom") as typeof import("react-router-dom")
 const sourceRoot = fileURLToPath(new URL("../src/", import.meta.url))
 const spaces = [
-  { id: "personal", name: "Personal", type: 1, permissions: [] },
-  { id: "space-a", name: "A", type: 2, permissions: [] },
-  { id: "space-b", name: "B", type: 2, permissions: [] },
+  {
+    id: "personal",
+    name: "Personal",
+    type: 1,
+    permissions: [],
+    is_owner: true,
+  },
+  { id: "space-a", name: "A", type: 2, permissions: [], is_owner: true },
+  { id: "space-b", name: "B", type: 2, permissions: [], is_owner: false },
 ]
 const pass = ({ children }: { children?: ReactNode }) => children
 const tabsContext = React.createContext("")
@@ -67,6 +73,7 @@ async function fixture(
   }
   localStorage.setItem("selectedSpaceId", "space-b")
   const settingsQueries: string[] = []
+  const apiPosts: string[] = []
   const exchangeRateQueries: string[] = []
   const renderedScopes: Array<{ search: string; spaceId: string | null }> = []
   const cache = new Map<string, Record<string, unknown>>()
@@ -246,7 +253,14 @@ async function fixture(
               isLoading: false,
               data: {
                 code: 0,
-                data: { name: "Space", type: 2, role: 1, permissions: [] },
+                data: {
+                  name: "Space",
+                  type: 2,
+                  role: 1,
+                  permissions: [],
+                  can_archive:
+                    queryKey[0] === "settings" && queryKey[1] === "space-a",
+                },
               },
             }
           },
@@ -257,7 +271,12 @@ async function fixture(
       if (name === "@/lib/api")
         return {
           spaceApi: { list: async () => ({ data: { items: spaces } }) },
-          api: {},
+          api: {
+            post: async (url: string) => {
+              apiPosts.push(url)
+              return { code: 0, message: "success" }
+            },
+          },
           logout() {},
         }
       if (name === "@/contexts/UserContext")
@@ -331,6 +350,7 @@ async function fixture(
           "@/components/ui/sidebar",
           "@/components/ui/sheet",
           "@/components/ui/button",
+          "@/components/ui/alert-dialog",
         ].includes(name)
       )
         return load(`${name.slice(2)}.tsx`)
@@ -460,6 +480,7 @@ async function fixture(
     router: router!,
     settingsQueries,
     exchangeRateQueries,
+    apiPosts,
     renderedScopes,
     navigate,
     async close() {
@@ -810,6 +831,78 @@ test("desktop navigation retains the user's collapsed sidebar preference", async
     assert.equal(document.querySelector("[role='dialog']"), null)
   } finally {
     await f.close()
+  }
+})
+
+test("archive confirmation is bound to its Space across Back navigation", async () => {
+  const f = await fixture(
+    ["/settings?spaceId=space-b", "/settings?spaceId=space-a"],
+    1,
+    1440
+  )
+  try {
+    const document = f.dom.window.document
+    const openArchive = () =>
+      [...document.querySelectorAll("button")].find((button) =>
+        (button.textContent ?? "").includes("spaceSettings.page.archiveAction")
+      )
+    const confirmButtons = () =>
+      [...document.querySelectorAll("button")].filter((button) =>
+        (button.textContent ?? "").includes(
+          "spaceSettings.page.archiveConfirmAction"
+        )
+      )
+
+    const archiveButton = openArchive()
+    assert.ok(archiveButton)
+    await act(async () => archiveButton.click())
+    assert.ok(
+      document.querySelector("[role='alertdialog']"),
+      "confirmation dialog should open"
+    )
+    await f.navigate(-1)
+    assert.equal(
+      document.querySelector("[role='alertdialog']"),
+      null,
+      "confirmation must close when Back changes the Space"
+    )
+    assert.deepEqual(f.apiPosts, [])
+
+    await f.navigate(1)
+    const reopened = openArchive()
+    assert.ok(reopened)
+    await act(async () => reopened.click())
+    const confirm = confirmButtons().find(
+      (button) =>
+        !(button.textContent ?? "").includes("spaceSettings.page.archiveAction")
+    )
+    assert.ok(confirm)
+    await act(async () => confirm.click())
+    assert.deepEqual(
+      f.apiPosts.filter((url) => url.endsWith("/archive")),
+      ["/spaces/space-a/archive"]
+    )
+  } finally {
+    await f.close()
+  }
+})
+
+test("settings shows the archive action only to the Space owner", async () => {
+  for (const [spaceId, visible] of [
+    ["space-a", true],
+    ["space-b", false],
+  ] as const) {
+    const f = await fixture([`/settings?spaceId=${spaceId}`])
+    try {
+      const text = f.dom.window.document.body.textContent ?? ""
+      assert.equal(
+        text.includes("spaceSettings.page.archiveAction"),
+        visible,
+        `archive action visibility for ${spaceId}`
+      )
+    } finally {
+      await f.close()
+    }
   }
 })
 

@@ -367,9 +367,10 @@ class TaskTable:
         self.s.commit()
         return r.rowcount > 0
 
-    def delete_by_job_uuid(self, job_uuid: str) -> int:
+    def delete_by_job_uuid(self, job_uuid: str, *, commit: bool = True) -> int:
         r = self.s.execute(delete(TaskModel).where(TaskModel.job_uuid == job_uuid))
-        self.s.commit()
+        if commit:
+            self.s.commit()
         return r.rowcount
 
     def delete_expired_terminal(self, *, cutoff: datetime, batch_size: int) -> tuple[int, int]:

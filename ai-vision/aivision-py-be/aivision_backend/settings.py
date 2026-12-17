@@ -143,6 +143,9 @@ AIVISION_TELEMETRY_IMPORT_WRITE_RATE_LIMIT_RPS = env.float(
 AIVISION_NATIVE_TRACE_DELETE_ENABLED = env.bool(
     "AIVISION_NATIVE_TRACE_DELETE_ENABLED", default=False
 )
+AIVISION_SPACE_ARCHIVE_ENABLED = env.bool(
+    "AIVISION_SPACE_ARCHIVE_ENABLED", default=False
+)
 AIVISION_TRACE_DELETION_EPOCH = env("AIVISION_TRACE_DELETION_EPOCH", default="")
 # Operator allowlist of hostnames, wildcard suffixes (*.example.internal), CIDRs,
 # or explicit plain-HTTP entries (http://...) permitted for outbound historical

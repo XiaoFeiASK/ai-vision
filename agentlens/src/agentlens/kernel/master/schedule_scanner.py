@@ -16,6 +16,7 @@ from agentlens.infra.ob.tables.model_connection_table import ModelConnectionTabl
 from agentlens.infra.ob.tables.task_table import TaskTable
 from agentlens.logging import get_logger
 from agentlens.service.execution_snapshot import snapshot_from_tables
+from agentlens.service.space_admission import space_write_allowed
 from agentlens.utils.uuid_gen import new_task_uuid
 
 
@@ -114,6 +115,9 @@ class ScheduleScanner:
             or (expected_cron is not None and job.schedule_cron != expected_cron)
             or (expected_modified is not None and job.gmt_modified != expected_modified)
         ):
+            self.jobs.s.rollback()
+            return False
+        if not space_write_allowed(self.jobs.s, job.space_uuid):
             self.jobs.s.rollback()
             return False
         snapshot = snapshot_from_tables(

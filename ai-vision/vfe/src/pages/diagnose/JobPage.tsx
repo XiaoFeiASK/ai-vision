@@ -791,6 +791,7 @@ function JobTableRow({
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["diagnose-jobs"] })
+      queryClient.invalidateQueries({ queryKey: ["settings"] })
       toast.info(
         job.status === "enabled"
           ? t("diagnose.job.disabledToast")
@@ -810,6 +811,7 @@ function JobTableRow({
       queryClient.invalidateQueries({
         queryKey: ["diagnose-tasks", spaceId, job.uuid],
       })
+      queryClient.invalidateQueries({ queryKey: ["settings"] })
     },
     onError: (e: Error) => toast.error(e.message),
   })

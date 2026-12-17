@@ -140,3 +140,17 @@ func TestVerifyToken_EmptyAndMalformed(t *testing.T) {
 		t.Fatal("expected malformed token to be rejected")
 	}
 }
+
+func TestVerifyTokenPreservesGatewayForwardedClaim(t *testing.T) {
+	token := signToken(t, "secret", tokenPayload{
+		SpaceID: "space-a", Exp: time.Now().Add(time.Minute).Unix(),
+		GatewayForwarded: true,
+	})
+	claims, err := VerifyToken("secret", token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !claims.GatewayForwarded {
+		t.Fatal("gateway-forwarded claim was dropped")
+	}
+}

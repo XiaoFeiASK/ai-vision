@@ -92,6 +92,9 @@ func Login(ctx context.Context, p LoginParams) (*LoginResult, error) {
 		if name == "" {
 			name = cfg.Active()
 		}
+		if name == "" {
+			name = config.DefaultName
+		}
 		prof, _ = cfg.Get(name)
 		if prof.Endpoint != ep {
 			prof = config.Profile{Endpoint: ep}
@@ -125,35 +128,45 @@ func Login(ctx context.Context, p LoginParams) (*LoginResult, error) {
 	return res, nil
 }
 
-// Logout removes a profile plus the sourceable env.sh and the managed shell rc
-// block, returning the profile name and rc path touched.
-func Logout(profile string) (name, shellRC string, err error) {
-	name = profile
+// LogoutResult reports the removed profile and any shell export changes.
+type LogoutResult struct {
+	Name             string
+	ShellRC          string
+	EnvFileRefreshed bool
+	EnvFileRemoved   bool
+}
+
+// Logout removes a profile and refreshes or removes an existing sourceable
+// env.sh and managed shell rc block when the active profile changed.
+func Logout(profile string) (result LogoutResult, err error) {
+	result.Name = profile
 	err = config.Locked(context.Background(), func(cfg *config.File) error {
-		if name == "" {
-			name = cfg.Active()
+		if result.Name == "" {
+			result.Name = cfg.Active()
+			if result.Name == "" {
+				return fmt.Errorf("no active profile to remove; pass --profile NAME or run: aiv auth login")
+			}
 		}
-		p, _ := cfg.Get(name)
+		p, ok := cfg.Get(result.Name)
+		if !ok {
+			return fmt.Errorf("profile %q not found", result.Name)
+		}
 		if p.Account != nil {
 			return fmt.Errorf("account sessions must be revoked before removing this profile")
 		}
-		active := name == cfg.Active()
-		cfg.Delete(name)
+		active := result.Name == cfg.Active()
+		if !cfg.Delete(result.Name) {
+			return fmt.Errorf("profile %q not found", result.Name)
+		}
 		if err := cfg.Save(); err != nil {
 			return err
 		}
 		if active && runtime.GOOS != "windows" {
-			if p, ok := cfg.Get(""); ok {
-				return config.WriteEnvFile(cfg.Active(), p)
-			}
-			config.RemoveEnvFile()
-			var err error
-			shellRC, err = config.RemoveShellBlock()
-			return err
+			result.EnvFileRefreshed, result.EnvFileRemoved, result.ShellRC, err = config.SyncEnvFile(cfg)
 		}
-		return nil
+		return err
 	})
-	return name, shellRC, err
+	return result, err
 }
 
 // apiEnvelope is the backend's uniform response wrapper.

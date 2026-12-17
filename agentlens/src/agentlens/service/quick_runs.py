@@ -48,6 +48,7 @@ from agentlens.service.execution_snapshot import (
     snapshot_definitions,
     validate_retest_sandbox_policy,
 )
+from agentlens.service.space_admission import lock_space_write
 from agentlens.service.trace_deletion import NativeTraceDeletion, comparison_sources, frozen_sources
 
 MANAGED_BY = "aivision.quick_diagnosis"
@@ -503,12 +504,19 @@ def run_quick(session, traces, payload, deletion: NativeTraceDeletion | None = N
         return _run_quick(session, traces, payload)
 
 
+def _lock_quick_run_space(session, plan):
+    space_uuid = plan.get("space_uuid")
+    if isinstance(space_uuid, str) and space_uuid:
+        lock_space_write(session, space_uuid)
+
+
 def _run_quick(session, traces, payload):
     plan = payload["plan"]
     if digest(plan) != payload["plan_digest"]:
         raise Conflict("QUICK_PLAN_CHANGED")
     if plan.get("schema_version") != 2:
         validate_plan_current(session, traces, plan)
+        _lock_quick_run_space(session, plan)
     identity = {
         k: payload[k]
         for k in (
@@ -537,11 +545,14 @@ def _run_quick(session, traces, payload):
             raise NotFound("QUICK_RESOURCE_EXPIRED")
         if (getattr(task, "execution_snapshot", None) or {}).get("source_data_deleted"):
             raise Conflict("source_data_deleted")
+        if plan.get("schema_version") == 2:
+            _lock_quick_run_space(session, plan)
         require_current_trace_writers(session)
         session.commit()
         return {k: payload[k] for k in ("dataset_uuid", "job_uuid", "task_uuid")}
     if plan.get("schema_version") == 2:
         validate_plan_current(session, traces, plan)
+        _lock_quick_run_space(session, plan)
     if (
         datasets.get_by_uuid(payload["dataset_uuid"]) is not None
         or TaskTable(session).get_by_uuid(payload["task_uuid"]) is not None

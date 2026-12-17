@@ -17,7 +17,7 @@ def test_source_revision_graph_matches_standard_alembic():
     native = NativeScriptDirectory(str(migrations))
     expected = [(item.revision, item.down_revision) for item in standard.walk_revisions()]
     assert [(item.revision, item.down_revision) for item in native.walk_revisions()] == expected
-    assert native.get_heads() == ["013"]
+    assert native.get_heads() == ["014"]
 
 
 def test_duplicate_revision_source_and_native_are_rejected(tmp_path):
@@ -39,4 +39,4 @@ def test_config_factory_preserves_native_revision_loader():
     config.set_main_option("script_location", str(migrations))
     directory = NativeScriptDirectory.from_config(config)
     assert isinstance(directory, NativeScriptDirectory)
-    assert directory.get_heads() == ["013"]
+    assert directory.get_heads() == ["014"]

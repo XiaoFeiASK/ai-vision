@@ -970,29 +970,41 @@ def test_delete_job_deletes_tasks_before_job():
 
     calls = []
 
+    class Session:
+        def commit(self):
+            calls.append(("commit", None))
+
+        def rollback(self):
+            calls.append(("rollback", None))
+
     class Jobs:
-        def get_by_uuid(self, uuid):
-            calls.append(("get_job", uuid))
+        s = Session()
+
+        def get_by_uuid_for_update(self, uuid):
+            calls.append(("lock_job", uuid))
             return SimpleNamespace(space_uuid="s", agent_uuid="custom-runtime", spec={})
 
-        def delete_by_uuid(self, uuid):
+        def delete_by_uuid(self, uuid, *, commit=True):
             calls.append(("delete_job", uuid))
+            assert commit is False
             return True
 
     class Tasks:
         def find_active_by_job(self, uuid):
             return None
 
-        def delete_by_job_uuid(self, uuid):
+        def delete_by_job_uuid(self, uuid, *, commit=True):
             calls.append(("delete_tasks", uuid))
+            assert commit is False
             return 2
 
     delete_job("j-12345678", Jobs(), Tasks())
 
     assert calls == [
-        ("get_job", "j-12345678"),
+        ("lock_job", "j-12345678"),
         ("delete_tasks", "j-12345678"),
         ("delete_job", "j-12345678"),
+        ("commit", None),
     ]
 
 

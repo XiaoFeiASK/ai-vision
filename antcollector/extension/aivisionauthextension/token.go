@@ -35,6 +35,7 @@ type tokenPayload struct {
 	AgentID           string `json:"aid"`
 	AgentProduct      string `json:"ap"`
 	EvidencePublisher bool   `json:"ep,omitempty"`
+	GatewayForwarded  bool   `json:"fwd,omitempty"`
 	IssuedAt          int64  `json:"iat"`
 	Exp               int64  `json:"exp"`
 }
@@ -107,5 +108,6 @@ func VerifyToken(secret, token string) (*ingestidentity.Claims, error) {
 		AgentID:           payload.AgentID,
 		AgentProduct:      payload.AgentProduct,
 		EvidencePublisher: payload.EvidencePublisher,
+		GatewayForwarded:  payload.GatewayForwarded,
 	}, nil
 }

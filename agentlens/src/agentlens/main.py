@@ -27,6 +27,7 @@ from agentlens.web.routes.model_connection import router as model_connection_rou
 from agentlens.web.routes.quick_runs import diagnosis_runs_router
 from agentlens.web.routes.quick_runs import router as quick_runs_router
 from agentlens.web.routes.sandbox import router as sandbox_router
+from agentlens.web.routes.space_admission import router as space_admission_router
 from agentlens.web.routes.specialist import router as specialist_router
 from agentlens.web.routes.task import router as task_router
 from agentlens.web.routes.trace import router as trace_router
@@ -107,6 +108,7 @@ def build_app() -> FastAPI:
         trace_router,
         quick_runs_router,
         diagnosis_runs_router,
+        space_admission_router,
     ):
         app.include_router(r)
     return app

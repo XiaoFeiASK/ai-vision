@@ -93,6 +93,8 @@ def session(engine):
         s.rollback()
         # 每个测试清表（顺序：先依赖方再被依赖方）
         s.execute(text("DELETE FROM agentlens_task"))
+        s.execute(text("DELETE FROM agentlens_space_admission"))
+        s.execute(text("DELETE FROM agentlens_space_admission_cancel"))
         s.execute(text("DELETE FROM agentlens_heartbeat"))
         s.execute(text("DELETE FROM agentlens_job"))
         s.execute(text("DELETE FROM agentlens_model_connection"))

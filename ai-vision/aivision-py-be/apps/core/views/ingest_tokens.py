@@ -8,7 +8,7 @@ from rest_framework.permissions import AllowAny
 from rest_framework.views import APIView
 
 from apps.core.authentication import AgentIngestAuthentication
-from apps.core.models import Agent, AgentInstallation, SpaceKey
+from apps.core.models import Agent, AgentInstallation, Space, SpaceKey
 from apps.core.permissions.constants import AGENT_INGEST_TOKEN_MINT
 from apps.core.permissions.space import require_space_permission
 from apps.core.services.agent_installation import (
@@ -252,3 +252,40 @@ class SpaceKeyAgentInstallationView(APIView):
         return success_response(
             {"agent_uuid": agent.uuid, "space_id": space.uuid, "status": agent.status}
         )
+
+
+class SpaceIngestGateView(APIView):
+    """Service-only gate: may a verified ingest token still write?
+
+    The gateway verifies the token offline and then asks this endpoint only
+    whether the Space and Agent behind it are still active. Archived Spaces
+    reject new uploads even while an already-issued Agent token is unexpired.
+    """
+
+    authentication_classes = []
+    permission_classes = [AllowAny]
+
+    def post(self, request):
+        expected = getattr(settings, "AIVISION_INGEST_SECRET", "") or ""
+        supplied = request.headers.get("x-aivision-ingest-key", "")
+        if not expected or not secrets.compare_digest(
+            supplied.encode(), expected.encode()
+        ):
+            return error_response(
+                "INGEST_SERVICE_UNAUTHORIZED", 4001, status=401
+            )
+        if not isinstance(request.data, dict):
+            return error_response("INVALID_INGEST_SCOPE", 4220, status=422)
+        space_uuid = request.data.get("space_uuid")
+        agent_uuid = request.data.get("agent_uuid")
+        if not all(
+            isinstance(value, str) and value for value in (space_uuid, agent_uuid)
+        ):
+            return error_response("INVALID_INGEST_SCOPE", 4220, status=422)
+        space = Space.objects.filter(
+            uuid=space_uuid, status=1, gmt_deleted__isnull=True
+        ).first()
+        allowed = bool(space) and active_ingest_agents(space).filter(
+            uuid=agent_uuid
+        ).exists()
+        return success_response({"allowed": bool(allowed)})

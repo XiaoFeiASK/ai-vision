@@ -2494,6 +2494,14 @@
       }
     },
     "page": {
+      "archiveTitle": "スペースをアーカイブ",
+      "archiveDescription": "すべてのメンバーからこのスペースを非表示にし、新しい取り込みを停止します。既存データは保持されます。",
+      "archiveAction": "スペースをアーカイブ",
+      "archiveConfirmTitle": "このスペースをアーカイブしますか？",
+      "archiveConfirmDescription": "{{name}} はすべてのメンバーのスペース切替から即座に消え、キーと取り込みは停止します。メンバーは保持された履歴にアクセスできなくなります。このバージョンではアーカイブしたスペースを復元できません。",
+      "archiveConfirmAction": "アーカイブ",
+      "archived": "スペースをアーカイブしました",
+      "archiveFailed": "スペースをアーカイブできませんでした",
       "title": "スペース設定",
       "basic": "基本情報",
       "members": "メンバー管理",
@@ -2528,7 +2536,22 @@
       "initialStatus": "初期状態",
       "ready": "準備完了",
       "failed": "失敗",
-      "initializing": "初期化中"
+      "initializing": "初期化中",
+      "archiveErrors": {
+        "SPACE_PENDING_INVITATIONS": "このスペースをアーカイブする前に、保留中の招待を無効にしてください。",
+        "SPACE_ACTIVE_DIAGNOSIS_SCHEDULES": "アーカイブする前に、このスペースで有効なスケジュール診断ジョブを無効にしてください。",
+        "SPACE_ARCHIVE_LIVE_DATASOURCE": "別の有効なスペースがこのスペースの Langfuse READ キーを Agent タイプのデータソースとして使用しています。先にその依存関係を更新または削除してください。",
+        "SPACE_DIAGNOSIS_SCHEDULE_CHECK_FAILED": "診断スケジュールを確認できませんでした。AgentLens が利用可能になってから再試行してください。",
+        "SPACE_ARCHIVE_DISABLED": "このデプロイではスペースのアーカイブは無効です。",
+        "SPACE_OUTSTANDING_DIAGNOSES": "このスペースをアーカイブする前に、待機中または実行中の診断を完了させるかキャンセルしてください。",
+        "SPACE_WRITE_IN_PROGRESS": "このスペースの診断リクエストがまだ処理中です。少し待ってから再試行してください。",
+        "SPACE_ARCHIVE_ATTEMPT_EXPIRED": "このアーカイブ試行は完了前に期限切れになりました。もう一度アーカイブしてください。"
+      },
+      "archiveAgentWork": "{{name}}: 有効なスケジュールジョブ {{schedules}} 件、待機中 {{queued}} 件、実行中 {{running}} 件の診断があります。",
+      "archiveStatusUnavailable": "診断スケジュールを確認できませんでした。AgentLens が利用可能になってから再試行してください。",
+      "archiveWorkInProgress": "診断リクエストがまだ処理中です。結果を待ってから再試行してください。",
+      "archiveRecheck": "再確認",
+      "archiveUnresolvedAttempt": "前回のアーカイブ試行の解放がまだ完了していません。AgentLens が利用可能になってから再試行または再確認してください。"
     },
     "keys": {
       "title": "API キー",
@@ -4516,7 +4539,8 @@
     "loadingAgents": "Agent データを読み込み中…",
     "loadingSpaces": "スペースを読み込み中…",
     "agentsFailed": "Agent データの読み込みに失敗しました",
-    "spacesFailed": "スペース一覧の読み込みに失敗しました"
+    "spacesFailed": "スペース一覧の読み込みに失敗しました",
+    "spaceUnavailable": "このスペースは利用できなくなりました。スペース切替から別のスペースを選択してください。"
   },
   "rawTracePicker": {
     "collapseJson": "JSON ノードを折りたたむ",
@@ -6075,12 +6099,12 @@
     },
     "cost": {
       "amountTrigger": {
-        "cost": "費用 {{currency}}\u00a0{{amount}}",
-        "subtotal": "小計 {{currency}}\u00a0{{amount}}",
-        "referenceSubtotal": "推計小計 {{currency}}\u00a0{{amount}}",
-        "subscriptionEstimate": "契約費用の推計 {{currency}}\u00a0{{amount}}",
-        "partialSubscriptionEstimate": "契約費用の一部推計 {{currency}}\u00a0{{amount}}",
-        "simulated": "サンプル費用 {{currency}}\u00a0{{amount}}"
+        "cost": "費用 {{currency}} {{amount}}",
+        "subtotal": "小計 {{currency}} {{amount}}",
+        "referenceSubtotal": "推計小計 {{currency}} {{amount}}",
+        "subscriptionEstimate": "契約費用の推計 {{currency}} {{amount}}",
+        "partialSubscriptionEstimate": "契約費用の一部推計 {{currency}} {{amount}}",
+        "simulated": "サンプル費用 {{currency}} {{amount}}"
       },
       "demoAmount": "シミュレーション費用：{{currency}} {{amount}}",
       "demoNote": "金額はサンプルデータによるもので、請求は発生しません。",

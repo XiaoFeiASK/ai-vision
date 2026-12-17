@@ -15,6 +15,7 @@ class Space(models.Model):
     STATUS_CHOICES = [
         (0, "Disabled"),
         (1, "Normal"),
+        (2, "Archived"),
     ]
     SCOPE_CHOICES = [
         (1, "Private"),
@@ -54,6 +55,23 @@ class Space(models.Model):
 
     def __str__(self):
         return self.name
+
+
+class SpaceArchiveAttempt(models.Model):
+    """Durable record of an archive seal that still needs reconciliation."""
+
+    space = models.ForeignKey(
+        Space, on_delete=models.CASCADE, related_name="archive_attempts",
+        db_constraint=False,
+    )
+    operation_id = models.CharField(max_length=64, unique=True)
+    status = models.CharField(max_length=16, default="active")
+    lease_until = models.DateTimeField(null=True, blank=True)
+    gmt_create = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "aivision_space_archive_attempt"
+        ordering = ["gmt_create"]
 
 
 class SpaceMember(models.Model):

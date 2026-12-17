@@ -2,6 +2,7 @@
 
 import logging
 
+from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 from rest_framework.response import Response
@@ -11,6 +12,7 @@ from apps.core.models import (
     ApiKey,
     ObservationSubjectBinding,
     Space,
+    SpaceInvitation,
     SpaceMember,
     SpaceObservationProject,
     SpaceOperationLog,
@@ -33,7 +35,22 @@ from apps.core.services.credential_service import (
     create_space_gateway_project,
     mask_public_key,
 )
-from apps.core.services.operation_log_service import log_op
+from apps.core.services.operation_log_service import log_op, log_operation
+from apps.core.services.space_archive import (
+    SpaceArchiveBlocked,
+    archive_space,
+    claim_archive_attempt,
+    diagnosis_archive_work,
+    discard_archive_attempt,
+    ensure_no_enabled_diagnosis_schedules,
+    has_unresolved_archive_attempts,
+    mark_archive_attempt_failed,
+    reconcile_archive_attempts,
+    reconcile_archive_attempts_locked,
+    register_archive_attempt,
+    release_archive_attempt,
+    seal_diagnosis_archive_work,
+)
 from apps.core.services.space_observation_provisioning import PROVISION_FAILURE_MESSAGE
 
 from .common import error_response, get_active_observation_endpoint, success_response
@@ -285,12 +302,12 @@ def _active_admin_count(space):
     ).count()
 
 
-def _error(error_key, *, status):
+def _error(error_key, *, status, data=None):
     return error_response(
         error_key,
         4000,
         status=status,
-        data={"error_key": error_key},
+        data={"error_key": error_key, **(data or {})},
     )
 
 
@@ -310,6 +327,40 @@ class SpaceSettingsView(APIView):
         api_key = ApiKey.objects.filter(
             space=ctx.space, gmt_deleted__isnull=True
         ).first()
+        reconcile_archive_attempts(ctx.space)
+        unresolved_attempt = has_unresolved_archive_attempts(ctx.space)
+        can_archive = bool(
+            settings.AIVISION_SPACE_ARCHIVE_ENABLED
+            and ctx.space.type == 2
+            and ctx.space.owner_id == request.user.pk
+        )
+        archive_status = None
+        if can_archive:
+            try:
+                work = diagnosis_archive_work(ctx.space)
+                archive_status = {
+                    "ready": not (
+                        unresolved_attempt
+                        or work["write_in_progress"]
+                        or work["active_schedules"]
+                        or work["queued"]
+                        or work["running"]
+                    ),
+                    "check_failed": False,
+                    "unresolved_attempt": unresolved_attempt,
+                    **work,
+                }
+            except SpaceArchiveBlocked:
+                archive_status = {
+                    "ready": False,
+                    "check_failed": True,
+                    "write_in_progress": False,
+                    "unresolved_attempt": unresolved_attempt,
+                    "active_schedules": 0,
+                    "queued": 0,
+                    "running": 0,
+                    "agents": [],
+                }
         data = {
             "space_id": ctx.space.uuid,
             "name": ctx.space.name,
@@ -318,6 +369,8 @@ class SpaceSettingsView(APIView):
             "billing_owner": ctx.space.billing_owner,
             "role": ctx.membership.role,
             "permissions": sorted(ctx.permissions),
+            "can_archive": can_archive,
+            "archive_status": archive_status,
         }
         if ctx.space.type != 2:
             data["api_key"] = (
@@ -388,3 +441,84 @@ class SpaceOwnerTransferView(APIView):
             "detail": f"Owner: {request.user.uuid} -> {target.user.uuid}",
         }
         return success_response({"owner_uuid": target.user.uuid})
+
+
+class SpaceArchiveView(APIView):
+    """Archive a business Space. Only its owner may archive it."""
+
+    def post(self, request, space_id):
+        ctx = require_space_permission(
+            user=request.user, space_id=space_id, permission=SPACE_READ
+        )
+        if ctx.space.type != 2:
+            return _error("SPACE_TYPE_NOT_ARCHIVABLE", status=422)
+        if ctx.space.owner_id != request.user.pk:
+            return _error("SPACE_OWNER_REQUIRED", status=403)
+        if not settings.AIVISION_SPACE_ARCHIVE_ENABLED:
+            return _error("SPACE_ARCHIVE_DISABLED", status=409)
+        if SpaceInvitation.objects.filter(
+            space=ctx.space, status=SpaceInvitation.STATUS_PENDING
+        ).exists():
+            return _error("SPACE_PENDING_INVITATIONS", status=409)
+        try:
+            ensure_no_enabled_diagnosis_schedules(ctx.space)
+        except SpaceArchiveBlocked as exc:
+            return _error(exc.error_key, status=exc.status, data=exc.details)
+        operation_id = register_archive_attempt(ctx.space)
+        seal_attempted = False
+        sealed = False
+        try:
+            with transaction.atomic():
+                ctx = lock_space_permission(
+                    user=request.user, space_id=space_id, permission=SPACE_READ
+                )
+                if ctx.space.type != 2:
+                    raise SpaceArchiveBlocked(
+                        "SPACE_TYPE_NOT_ARCHIVABLE", status=422
+                    )
+                if ctx.space.owner_id != request.user.pk:
+                    raise SpaceArchiveBlocked("SPACE_OWNER_REQUIRED", status=403)
+                if not settings.AIVISION_SPACE_ARCHIVE_ENABLED:
+                    raise SpaceArchiveBlocked("SPACE_ARCHIVE_DISABLED", status=409)
+                if SpaceInvitation.objects.filter(
+                    space=ctx.space, status=SpaceInvitation.STATUS_PENDING
+                ).exists():
+                    raise SpaceArchiveBlocked("SPACE_PENDING_INVITATIONS")
+                if not claim_archive_attempt(ctx.space, operation_id):
+                    raise SpaceArchiveBlocked(
+                        "SPACE_ARCHIVE_ATTEMPT_EXPIRED", status=409
+                    )
+                reconcile_archive_attempts_locked(ctx.space, exclude=operation_id)
+                seal_attempted = True
+                seal_diagnosis_archive_work(ctx.space, operation_id)
+                sealed = True
+                archive_space(ctx.space)
+                ctx.space.archive_attempts.all().delete()
+        except SpaceArchiveBlocked as exc:
+            if seal_attempted:
+                if sealed or exc.error_key != "SPACE_WRITE_IN_PROGRESS":
+                    mark_archive_attempt_failed(operation_id)
+                    release_archive_attempt(ctx.space, operation_id)
+                else:
+                    discard_archive_attempt(operation_id)
+            else:
+                discard_archive_attempt(operation_id)
+            return _error(exc.error_key, status=exc.status, data=exc.details)
+        except Exception:
+            if seal_attempted:
+                mark_archive_attempt_failed(operation_id)
+                release_archive_attempt(ctx.space, operation_id)
+            else:
+                discard_archive_attempt(operation_id)
+            raise
+        # The decorator resolves only active Spaces, and this Space is now
+        # archived, so record the audit entry directly.
+        log_operation(
+            space=ctx.space,
+            operator=request.user,
+            category=SpaceOperationLog.CATEGORY_SPACE_INFO_CHANGE,
+            action="archive_space",
+            target_display=ctx.space.name,
+            detail="归档空间",
+        )
+        return success_response({"space_id": ctx.space.uuid, "status": ctx.space.status})

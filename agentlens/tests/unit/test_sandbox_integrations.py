@@ -994,8 +994,12 @@ def test_readiness_probe_and_disable_do_not_expose_credentials(sandbox_sf, monke
 
 def test_canonical_schema_tracks_sandbox_tables_before_current_head():
     ddl = (Path(__file__).resolve().parents[2] / "obschema/ddl.sql").read_text()
-    assert "VALUES ('013')" in ddl
-    assert ddl.index("CREATE TABLE `agentlens_sandbox_lease`") < ddl.index("VALUES ('013')")
+    assert "VALUES ('014')" in ddl
+    assert ddl.index("CREATE TABLE `agentlens_sandbox_lease`") < ddl.index("VALUES ('014')")
+    assert ddl.index("CREATE TABLE `agentlens_space_admission`") < ddl.index("VALUES ('014')")
+    assert ddl.index("CREATE TABLE `agentlens_space_admission_cancel`") < ddl.index(
+        "VALUES ('014')"
+    )
     for column in (
         "execution_snapshot",
         "judge_request_ledger",

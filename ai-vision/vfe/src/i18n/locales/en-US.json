@@ -2515,6 +2515,14 @@
       }
     },
     "page": {
+      "archiveTitle": "Archive space",
+      "archiveDescription": "Hide this space from every member and stop new ingestion. Existing data is kept.",
+      "archiveAction": "Archive space",
+      "archiveConfirmTitle": "Archive this space?",
+      "archiveConfirmDescription": "{{name}} will leave every member's space switcher immediately, and its keys and ingestion will stop. Members will lose access to its retained history. This version cannot restore an archived Space.",
+      "archiveConfirmAction": "Archive",
+      "archived": "Space archived",
+      "archiveFailed": "Could not archive the space",
       "title": "Space settings",
       "basic": "Basic information",
       "members": "Member management",
@@ -2549,7 +2557,22 @@
       "initialStatus": "Initial status",
       "ready": "Ready",
       "failed": "Failed",
-      "initializing": "Initializing"
+      "initializing": "Initializing",
+      "archiveErrors": {
+        "SPACE_PENDING_INVITATIONS": "Revoke pending invitations before archiving this Space.",
+        "SPACE_ACTIVE_DIAGNOSIS_SCHEDULES": "Disable the enabled scheduled diagnosis jobs in this Space before archiving.",
+        "SPACE_ARCHIVE_LIVE_DATASOURCE": "Another active Space uses this Space's Langfuse READ key as an Agent type data source. Update or remove that dependency before archiving.",
+        "SPACE_DIAGNOSIS_SCHEDULE_CHECK_FAILED": "Could not check diagnosis schedules. Retry when AgentLens is available.",
+        "SPACE_ARCHIVE_DISABLED": "Archiving is disabled in this deployment.",
+        "SPACE_OUTSTANDING_DIAGNOSES": "Let the queued or running diagnoses finish, or cancel them, before archiving this Space.",
+        "SPACE_WRITE_IN_PROGRESS": "A diagnosis request for this Space is still in progress. Wait briefly and try again.",
+        "SPACE_ARCHIVE_ATTEMPT_EXPIRED": "This archive attempt expired before it could finish. Retry the archive."
+      },
+      "archiveAgentWork": "{{name}}: {{schedules}} active scheduled job(s), {{queued}} queued and {{running}} running diagnosis(es).",
+      "archiveStatusUnavailable": "Could not check diagnosis schedules. Retry when AgentLens is available.",
+      "archiveWorkInProgress": "A diagnosis request is still in progress. Wait for its outcome and try again.",
+      "archiveRecheck": "Recheck",
+      "archiveUnresolvedAttempt": "A previous archive attempt is still being released. Retry or recheck after AgentLens is reachable."
     },
     "keys": {
       "title": "API Keys",
@@ -4516,7 +4539,8 @@
     "loadingAgents": "Loading agent data…",
     "loadingSpaces": "Loading spaces…",
     "agentsFailed": "Failed to load agent data",
-    "spacesFailed": "Failed to load spaces"
+    "spacesFailed": "Failed to load spaces",
+    "spaceUnavailable": "This Space is no longer available. Select another Space from the switcher."
   },
   "rawTracePicker": {
     "collapseJson": "Collapse JSON node",
@@ -6075,12 +6099,12 @@
     },
     "cost": {
       "amountTrigger": {
-        "cost": "Cost {{currency}}\u00a0{{amount}}",
-        "subtotal": "Subtotal {{currency}}\u00a0{{amount}}",
-        "referenceSubtotal": "Estimated subtotal {{currency}}\u00a0{{amount}}",
-        "subscriptionEstimate": "Subscription estimate {{currency}}\u00a0{{amount}}",
-        "partialSubscriptionEstimate": "Partial subscription estimate {{currency}}\u00a0{{amount}}",
-        "simulated": "Sample cost {{currency}}\u00a0{{amount}}"
+        "cost": "Cost {{currency}} {{amount}}",
+        "subtotal": "Subtotal {{currency}} {{amount}}",
+        "referenceSubtotal": "Estimated subtotal {{currency}} {{amount}}",
+        "subscriptionEstimate": "Subscription estimate {{currency}} {{amount}}",
+        "partialSubscriptionEstimate": "Partial subscription estimate {{currency}} {{amount}}",
+        "simulated": "Sample cost {{currency}} {{amount}}"
       },
       "demoAmount": "Simulated cost: {{currency}} {{amount}}",
       "demoNote": "Amounts come from the example data and do not incur charges.",

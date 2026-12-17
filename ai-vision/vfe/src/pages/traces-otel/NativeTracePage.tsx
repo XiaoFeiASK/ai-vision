@@ -341,6 +341,7 @@ export default function NativeTracePage({
   initialSearchTraceId = "",
   selectedTraceId: selectedTraceIdProp = null,
   selectedTraceTimeRange = null,
+  selectedTraceSessionTimeRange = null,
   focusSpanId: focusSpanIdProp = null,
   onTraceSelect,
   onTraceDeselect,
@@ -376,7 +377,14 @@ export default function NativeTracePage({
   const [limit, setLimit] = useState(20)
   const detailNavigation = useDetailNavigation(
     initialSession ??
-      (selectedTraceIdProp ? { kind: "trace", id: selectedTraceIdProp } : null)
+      (selectedTraceIdProp
+        ? {
+            kind: "trace",
+            id: selectedTraceIdProp,
+            timeRange: selectedTraceTimeRange,
+            sessionTimeRange: selectedTraceSessionTimeRange,
+          }
+        : null)
   )
   const currentDetail = detailNavigation.current
   const { openFromList: openDetailFromList, clear: clearDetail } =
@@ -571,10 +579,16 @@ export default function NativeTracePage({
   ) => {
     setFocusSpanId(spanId ?? null)
     const traceFilters = changeView("trace")
+    const traceSessionTimeRange =
+      sourceWindow ??
+      (currentDetail?.kind === "trace" && currentDetail.id === traceId
+        ? currentDetail.sessionTimeRange
+        : null)
     detailNavigation.openRelated({
       kind: "trace",
       id: traceId,
       timeRange: sourceWindow,
+      sessionTimeRange: traceSessionTimeRange,
       focusSpanId: spanId ?? null,
     })
     const startMs = createdAt ? Date.parse(createdAt) : Number.NaN
@@ -584,7 +598,8 @@ export default function NativeTracePage({
       undefined,
       sourceWindow,
       spanId,
-      traceFilters
+      traceFilters,
+      ...(traceSessionTimeRange ? [traceSessionTimeRange] : [])
     )
   }
 
@@ -1446,6 +1461,7 @@ export default function NativeTracePage({
       kind: "trace",
       id: trace.trace_id,
       timeRange,
+      sessionTimeRange: bounds,
       focusSpanId: focusSpanId ?? null,
     })
     setOpenedContentMatches({
@@ -1458,7 +1474,9 @@ export default function NativeTracePage({
       timeRange,
       undefined,
       undefined,
-      focusSpanId ?? undefined
+      focusSpanId ?? undefined,
+      undefined,
+      bounds
     )
   }
 
@@ -1583,7 +1601,7 @@ export default function NativeTracePage({
   const matchedKeyword = hasActiveContentSearch
     ? traceSearch.keyword
     : undefined
-  const { captureSessionMatches } = detailNavigation
+  const { adjustTraceTimeRange, captureSessionMatches } = detailNavigation
   // A direct link has no clicked row. Capture evidence if the list loads the
   // same window, so subsequent rolling results cannot replace its highlights.
   useEffect(() => {
@@ -2722,7 +2740,22 @@ export default function NativeTracePage({
         sourceSystem={sourceSystem}
         fromTimestamp={detailTimeRange.from}
         toTimestamp={detailTimeRange.to}
-        onAdjustTimeRange={onTraceTimeRangeChange}
+        navigationKey={
+          currentDetail?.kind === "trace"
+            ? currentDetail.navigationKey
+            : undefined
+        }
+        sessionTimeRange={
+          currentDetail?.kind === "trace"
+            ? currentDetail.sessionTimeRange
+            : undefined
+        }
+        onAdjustTimeRange={(timeRange) => {
+          if (currentDetail?.kind === "trace") {
+            adjustTraceTimeRange(currentDetail.navigationKey, timeRange)
+          }
+          onTraceTimeRangeChange?.(timeRange)
+        }}
         onNavigateToTrace={navigateToTrace}
         onClose={() => {
           if (detailNavigation.returnTo) {
@@ -2730,12 +2763,17 @@ export default function NativeTracePage({
           }
           detailNavigation.closeCurrent(currentDetail?.navigationKey)
         }}
-        onNavigateToSession={(sessionId, focusTraceId) => {
+        onNavigateToSession={(sessionId, focusTraceId, timeRange) => {
+          const sessionDetailTimeRange =
+            timeRange ??
+            (detailTimeRange.from && detailTimeRange.to
+              ? { from: detailTimeRange.from, to: detailTimeRange.to }
+              : { from: fromTimestamp, to: toTimestamp })
           changeView("session")
           detailNavigation.openRelated({
             kind: "session",
             id: sessionId,
-            timeRange: { from: fromTimestamp, to: toTimestamp },
+            timeRange: sessionDetailTimeRange,
             focusTraceId: focusTraceId ?? null,
           })
         }}
@@ -2835,12 +2873,14 @@ export default function NativeTracePage({
                   endMs,
                   sessionTimeRange,
                   spanId,
-                  traceFilters
+                  traceFilters,
+                  ...(sessionTimeRange ? [sessionTimeRange] : [])
                 )
                 detailNavigation.openRelated({
                   kind: "trace",
                   id: traceId,
                   timeRange: sessionTimeRange,
+                  sessionTimeRange,
                   focusSpanId: spanId ?? null,
                 })
               }}

@@ -456,9 +456,17 @@ def _restore_rotated_credential(
                 # restore started. Its revocation attempt may have succeeded,
                 # so keep the replacement instead of restoring the old key.
                 return False
-            current = SpaceObservationCredential.objects.select_for_update().get(
-                pk=credential_id
+            current = (
+                SpaceObservationCredential.objects.select_for_update()
+                .select_related("space_observation_project__space")
+                .get(pk=credential_id)
             )
+            space = current.space_observation_project.space
+            if space.status != 1 or space.gmt_deleted is not None:
+                # The Space was archived (or disabled) after this rotation
+                # committed. Keep the archived state and leave the old key's
+                # cleanup record tracked instead of restoring access.
+                return False
             if (
                 current.public_key != new_public_key
                 or (current.upstream_api_key_id or "") != new_api_key_id

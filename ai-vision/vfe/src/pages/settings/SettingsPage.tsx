@@ -2,7 +2,7 @@ import { writeClipboardText } from "@/lib/clipboard"
 import { useState } from "react"
 import { useTranslation } from "react-i18next"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
-import { Navigate, useSearchParams } from "react-router-dom"
+import { Navigate, useNavigate, useSearchParams } from "react-router-dom"
 import { Check, Copy, KeyRound, Pencil, X } from "lucide-react"
 import { toast } from "sonner"
 
@@ -42,12 +42,33 @@ import {
 
 // ── Types ──
 
+interface ArchiveAgentWork {
+  agent_uuid: string
+  agent_name: string
+  active_schedules: number
+  queued: number
+  running: number
+}
+
+interface ArchiveStatus {
+  ready: boolean
+  check_failed: boolean
+  write_in_progress: boolean
+  unresolved_attempt: boolean
+  active_schedules: number
+  queued: number
+  running: number
+  agents: ArchiveAgentWork[]
+}
+
 interface SpaceSettings {
   id: string
   name: string
   type: number
   description: string | null
   billing_owner: string | null
+  can_archive?: boolean
+  archive_status?: ArchiveStatus | null
   langfuse?: {
     project_id?: string
     project_name?: string
@@ -112,6 +133,185 @@ export default function SettingsPage() {
   }
 
   return <SpaceSettingsPage />
+}
+
+function ArchiveSpaceCard({
+  spaceId,
+  name,
+  archiveStatus,
+}: {
+  spaceId: string
+  name: string
+  archiveStatus?: ArchiveStatus | null
+}) {
+  const { t } = useTranslation()
+  const navigate = useNavigate()
+  const queryClient = useQueryClient()
+  const { refreshSpaces } = useSpace()
+  const [archiving, setArchiving] = useState(false)
+  const [confirmOpen, setConfirmOpen] = useState(false)
+  const refreshArchiveStatus = () =>
+    queryClient.invalidateQueries({ queryKey: ["settings", spaceId] })
+
+  const executeArchive = async () => {
+    setArchiving(true)
+    try {
+      const res = await api.post<{ code: number; message?: string }>(
+        `/spaces/${spaceId}/archive`,
+        {}
+      )
+      if (res.code === 0) {
+        toast.success(t("spaceSettings.page.archived"))
+        await refreshSpaces()
+        navigate("/dashboard", { replace: true })
+      } else {
+        toast.error(res.message || t("spaceSettings.page.archiveFailed"))
+      }
+    } catch (err) {
+      const msg = extractServerMessage(err)
+      const blocker = msg?.trim()
+      const blockerKnown =
+        blocker &&
+        [
+          "SPACE_PENDING_INVITATIONS",
+          "SPACE_ACTIVE_DIAGNOSIS_SCHEDULES",
+          "SPACE_OUTSTANDING_DIAGNOSES",
+          "SPACE_WRITE_IN_PROGRESS",
+          "SPACE_ARCHIVE_ATTEMPT_EXPIRED",
+          "SPACE_ARCHIVE_LIVE_DATASOURCE",
+          "SPACE_DIAGNOSIS_SCHEDULE_CHECK_FAILED",
+          "SPACE_ARCHIVE_DISABLED",
+        ].includes(blocker)
+      toast.error(
+        blockerKnown
+          ? t(`spaceSettings.page.archiveErrors.${blocker}`)
+          : msg || t("spaceSettings.page.networkError")
+      )
+      if (blockerKnown && blocker !== "SPACE_ARCHIVE_DISABLED") {
+        setConfirmOpen(false)
+        void refreshArchiveStatus()
+      }
+    } finally {
+      setArchiving(false)
+    }
+  }
+
+  return (
+    <Card>
+      <CardContent className="flex flex-wrap items-center justify-between gap-4 px-5 py-4">
+        <div className="min-w-0">
+          <h3 className="text-base font-medium text-foreground">
+            {t("spaceSettings.page.archiveTitle")}
+          </h3>
+          <p className="mt-1 text-sm text-muted-foreground">
+            {t("spaceSettings.page.archiveDescription")}
+          </p>
+          {archiveStatus?.check_failed && (
+            <p className="mt-2 text-sm text-destructive">
+              {t("spaceSettings.page.archiveStatusUnavailable")}
+            </p>
+          )}
+          {archiveStatus?.write_in_progress && (
+            <p className="mt-2 text-sm text-destructive">
+              {t("spaceSettings.page.archiveWorkInProgress")}
+            </p>
+          )}
+          {archiveStatus?.unresolved_attempt && (
+            <p className="mt-2 text-sm text-destructive">
+              {t("spaceSettings.page.archiveUnresolvedAttempt")}
+            </p>
+          )}
+          {archiveStatus?.agents?.map((agent) => (
+            <p key={agent.agent_uuid} className="mt-2 text-sm text-destructive">
+              {t("spaceSettings.page.archiveAgentWork", {
+                name: agent.agent_name,
+                schedules: agent.active_schedules,
+                queued: agent.queued,
+                running: agent.running,
+              })}
+            </p>
+          ))}
+        </div>
+        <div className="flex shrink-0 items-center gap-2">
+          {archiveStatus &&
+            (!archiveStatus.ready || archiveStatus.check_failed) && (
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => void refreshArchiveStatus()}
+              >
+                {t("spaceSettings.page.archiveRecheck")}
+              </Button>
+            )}
+          <Button
+            variant="outline"
+            className="text-destructive"
+            onClick={() => setConfirmOpen(true)}
+            disabled={
+              archiving ||
+              archiveStatus?.check_failed ||
+              archiveStatus?.write_in_progress ||
+              archiveStatus?.unresolved_attempt ||
+              (archiveStatus?.agents?.length ?? 0) > 0
+            }
+          >
+            {t("spaceSettings.page.archiveAction")}
+          </Button>
+        </div>
+      </CardContent>
+      <ArchiveConfirmDialog
+        open={confirmOpen}
+        onOpenChange={setConfirmOpen}
+        name={name}
+        archiving={archiving}
+        onConfirm={executeArchive}
+      />
+    </Card>
+  )
+}
+
+function ArchiveConfirmDialog({
+  open,
+  onOpenChange,
+  name,
+  archiving,
+  onConfirm,
+}: {
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  name: string
+  archiving: boolean
+  onConfirm: () => Promise<void>
+}) {
+  const { t } = useTranslation()
+  return (
+    <AlertDialog open={open} onOpenChange={onOpenChange}>
+      <AlertDialogContent>
+        <AlertDialogHeader>
+          <AlertDialogTitle>
+            {t("spaceSettings.page.archiveConfirmTitle")}
+          </AlertDialogTitle>
+          <AlertDialogDescription>
+            {t("spaceSettings.page.archiveConfirmDescription", { name })}
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel disabled={archiving}>
+            {t("common.cancel")}
+          </AlertDialogCancel>
+          <AlertDialogAction
+            disabled={archiving}
+            onClick={(event) => {
+              event.preventDefault()
+              void onConfirm()
+            }}
+          >
+            {t("spaceSettings.page.archiveConfirmAction")}
+          </AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+  )
 }
 
 function SpaceSettingsPage() {
@@ -539,7 +739,7 @@ function SpaceSettingsPage() {
 
       {/* Layer 3: API Keys — 统一列表 */}
       <UnifiedKeysSection
-        key={spaceId}
+        key={`keys-${spaceId}`}
         writeKey={settings?.write_key}
         readKey={settings?.read_key}
         canCreateKey={canCreateKey}
@@ -549,6 +749,15 @@ function SpaceSettingsPage() {
         onCopy={(text, key) => copyText(text, key)}
         copyState={copyState}
       />
+
+      {settings?.can_archive && (
+        <ArchiveSpaceCard
+          key={`archive-${spaceId}`}
+          spaceId={spaceId}
+          name={settings?.name || ""}
+          archiveStatus={settings?.archive_status}
+        />
+      )}
     </div>
   )
 

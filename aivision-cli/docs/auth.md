@@ -79,7 +79,7 @@ aiv agent status codex
 
 账号请求不发送 SpaceKey Bearer，查询请求不发送账号 Cookie，密码不落盘。SigNoz 的内部 Key 留在后端，不需要用户填写。
 
-`auth status` 请求服务端校验会话；SpaceKey-only profile 则在线校验 Key。`auth logout` 先撤销账号会话，再清理对应本地 profile（包括其查询上下文）；网络失败会保留配置以便重试。退出账号不撤销已安装 Agent 凭据，也不撤销服务端 SpaceKey。
+`auth status` 请求服务端校验会话；SpaceKey-only profile 则在线校验 Key。`auth logout` 先撤销账号会话，再清理对应本地 profile（包括其查询上下文）；网络失败会保留配置以便重试。删除当前 active profile 时，CLI 会自动选择仍存在的 profile；没有剩余 profile 时清空选择并提示重新登录。退出账号不撤销已安装 Agent 凭据，也不撤销服务端 SpaceKey。
 
 ```bash
 aiv key list              # 只显示 ID、名称、脱敏前缀和启用状态

@@ -95,6 +95,10 @@ config:
     SIGNOZ_TRACE_DELETION_KEY: ""
     AIVISION_TRACE_DELETION_EPOCH: ""
     AIVISION_NATIVE_TRACE_DELETE_ENABLED: "false"
+    # Expose new Archive actions only after gateways that enforce archived-Space
+    # admission (AIVISION_BACKEND_ENDPOINT) are running. Disabling this flag
+    # later hides new actions but does not remove the cutoff for archived Spaces.
+    AIVISION_SPACE_ARCHIVE_ENABLED: "false"
     # Native query acceleration is standard. These are emergency controls only.
     AIVISION_QUERY_MODE: auto
     SIGNOZ_AIVISION_PROJECTION_MAINTENANCE_ENABLED: "true"
@@ -344,6 +348,11 @@ components:
       # Shared gateway<->signoz secret; must match signoz-ob's value.
       SIGNOZ_INGEST_INTERNAL_KEY: ${SIGNOZ_INGEST_INTERNAL_KEY}
       # AIVISION_INGEST_SECRET (token verification) is inherited from envFile above.
+      # Optional ingest gate: the gateway asks the backend whether a verified
+      # Space/Agent may still write, so archiving stops unexpired tokens too.
+      AIVISION_BACKEND_ENDPOINT: http://${BE_CONTAINER}:${BE_PORT}
+      # Enables the fail-closed admission check for archived Spaces.
+      AIVISION_SPACE_ARCHIVE_ENABLED: ${AIVISION_SPACE_ARCHIVE_ENABLED}
       # No OCEANBASE_DSN / SIGNOZ_ORG_ID: the gateway no longer writes to OB directly,
       # and org flows via the token (spaceauth stamps aivision.org.id).
     health:
@@ -439,6 +448,7 @@ components:
       SIGNOZ_TRACE_DELETION_KEY: ${SIGNOZ_TRACE_DELETION_KEY}
       AIVISION_TRACE_DELETION_EPOCH: ${AIVISION_TRACE_DELETION_EPOCH}
       AIVISION_NATIVE_TRACE_DELETE_ENABLED: ${AIVISION_NATIVE_TRACE_DELETE_ENABLED}
+      AIVISION_SPACE_ARCHIVE_ENABLED: ${AIVISION_SPACE_ARCHIVE_ENABLED}
       AIVISION_QUERY_MODE: ${AIVISION_QUERY_MODE}
       BE_PORT: ${BE_PORT}
       DB_ENGINE: aivision_backend.db_backends.mysql_connector_oceanbase

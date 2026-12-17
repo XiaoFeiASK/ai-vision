@@ -8,8 +8,10 @@ package spaceauthprocessor
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 
 	"go.opentelemetry.io/collector/pdata/plog"
@@ -204,5 +206,154 @@ func TestProcessTraces_NoClaimsPassthrough(t *testing.T) {
 	}
 	if value, ok := attrs.Get("space.id"); !ok || value.Str() != "x" {
 		t.Fatal("compatibility space label was dropped")
+	}
+}
+
+func TestSpaceGateRejectsArchivedSpaceAcrossSignals(t *testing.T) {
+	var allowed atomic.Bool
+	allowed.Store(true)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/api/internal/ingest/space-state" ||
+			r.Header.Get("X-Aivision-Ingest-Key") != "gate-secret" {
+			t.Errorf("invalid space gate request: method=%s path=%s", r.Method, r.URL.Path)
+		}
+		var input map[string]string
+		if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+			t.Errorf("decode space gate input: %v", err)
+		}
+		if input["space_uuid"] != "space-a" || input["agent_uuid"] != "agent-a" {
+			t.Errorf("space gate input must come from authenticated claims: %+v", input)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(fmt.Sprintf(`{"code":0,"data":{"allowed":%t}}`, allowed.Load())))
+	}))
+	defer server.Close()
+	t.Setenv("AIVISION_SPACE_ARCHIVE_ENABLED", "true")
+	t.Setenv("AIVISION_BACKEND_ENDPOINT", server.URL)
+	t.Setenv("AIVISION_INGEST_SECRET", "gate-secret")
+	p := newSpaceAuthProcessor(&Config{RequireClaims: true})
+	ctx := ingestidentity.WithClaims(context.Background(), &ingestidentity.Claims{SpaceID: "space-a", AgentID: "agent-a"})
+
+	if _, err := p.processTraces(ctx, ptrace.NewTraces()); err != nil {
+		t.Fatalf("active space traces rejected: %v", err)
+	}
+	if _, err := p.processLogs(ctx, plog.NewLogs()); err != nil {
+		t.Fatalf("active space logs rejected: %v", err)
+	}
+	if _, err := p.processMetrics(ctx, pmetric.NewMetrics()); err != nil {
+		t.Fatalf("active space metrics rejected: %v", err)
+	}
+
+	allowed.Store(false)
+	if _, err := p.processTraces(ctx, ptrace.NewTraces()); status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("archived space trace error=%v, want PermissionDenied", err)
+	}
+	if _, err := p.processLogs(ctx, plog.NewLogs()); status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("archived space log error=%v, want PermissionDenied", err)
+	}
+	if _, err := p.processMetrics(ctx, pmetric.NewMetrics()); status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("archived space metric error=%v, want PermissionDenied", err)
+	}
+}
+
+func TestSpaceGateIsDisabledWhenArchiveIsNotEnabled(t *testing.T) {
+	t.Setenv("AIVISION_SPACE_ARCHIVE_ENABLED", "")
+	t.Setenv("AIVISION_BACKEND_ENDPOINT", "")
+	t.Setenv("AIVISION_INGEST_SECRET", "")
+	if p := newSpaceAuthProcessor(&Config{RequireClaims: true}); p.spaceGate != nil {
+		t.Fatal("space gate must stay off when Archive is not enabled")
+	}
+}
+
+func TestSpaceGateRejectsWhenArchiveIsEnabledButNotConfigured(t *testing.T) {
+	t.Setenv("AIVISION_SPACE_ARCHIVE_ENABLED", "true")
+	t.Setenv("AIVISION_BACKEND_ENDPOINT", "")
+	t.Setenv("AIVISION_INGEST_SECRET", "")
+	p := newSpaceAuthProcessor(&Config{RequireClaims: true})
+	ctx := ingestidentity.WithClaims(context.Background(), &ingestidentity.Claims{SpaceID: "space-a", AgentID: "agent-a"})
+	if _, err := p.processTraces(ctx, ptrace.NewTraces()); status.Code(err) != codes.Unavailable {
+		t.Fatalf("unconfigured space gate error=%v, want Unavailable", err)
+	}
+}
+
+func TestSpaceGateFailureIsRetryable(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "unavailable", http.StatusServiceUnavailable)
+	}))
+	defer server.Close()
+	t.Setenv("AIVISION_SPACE_ARCHIVE_ENABLED", "true")
+	t.Setenv("AIVISION_BACKEND_ENDPOINT", server.URL)
+	t.Setenv("AIVISION_INGEST_SECRET", "gate-secret")
+	p := newSpaceAuthProcessor(&Config{RequireClaims: true})
+	ctx := ingestidentity.WithClaims(context.Background(), &ingestidentity.Claims{SpaceID: "space-a", AgentID: "agent-a"})
+	if _, err := p.processTraces(ctx, ptrace.NewTraces()); status.Code(err) != codes.Unavailable {
+		t.Fatalf("gate failure error=%v, want Unavailable", err)
+	}
+}
+
+func TestSpaceGateEnforcesExistingArchiveWhenNewActionsAreDisabled(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"code":0,"data":{"allowed":false}}`))
+	}))
+	defer server.Close()
+	t.Setenv("AIVISION_SPACE_ARCHIVE_ENABLED", "")
+	t.Setenv("AIVISION_BACKEND_ENDPOINT", server.URL)
+	t.Setenv("AIVISION_INGEST_SECRET", "gate-secret")
+	p := newSpaceAuthProcessor(&Config{RequireClaims: true})
+	if p.spaceGate == nil {
+		t.Fatal("configured gate must stay active after Archive actions are disabled")
+	}
+	ctx := ingestidentity.WithClaims(context.Background(), &ingestidentity.Claims{SpaceID: "space-a", AgentID: "agent-a"})
+	if _, err := p.processTraces(ctx, ptrace.NewTraces()); status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("already archived Space error=%v, want PermissionDenied", err)
+	}
+}
+
+func TestSpaceGateRequiresCompleteAdmissionResponse(t *testing.T) {
+	for _, body := range []string{
+		`{"code":0}`,
+		`{"code":0,"data":{}}`,
+		`{"code":0,"data":{"allowed":null}}`,
+		`{"code":1,"data":{"allowed":true}}`,
+		`{"code":0,"data":{"allowed":true}} trailing`,
+		`[]`,
+	} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(body))
+		}))
+		t.Setenv("AIVISION_SPACE_ARCHIVE_ENABLED", "true")
+		t.Setenv("AIVISION_BACKEND_ENDPOINT", server.URL)
+		t.Setenv("AIVISION_INGEST_SECRET", "gate-secret")
+		p := newSpaceAuthProcessor(&Config{RequireClaims: true})
+		ctx := ingestidentity.WithClaims(context.Background(), &ingestidentity.Claims{SpaceID: "space-a", AgentID: "agent-a"})
+		if _, err := p.processTraces(ctx, ptrace.NewTraces()); status.Code(err) != codes.Unavailable {
+			t.Fatalf("body %q error=%v, want Unavailable", body, err)
+		}
+		server.Close()
+	}
+}
+
+func TestSpaceGateSkipsAdmissionForBackendForwardedTokens(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"code":0,"data":{"allowed":false}}`))
+	}))
+	defer server.Close()
+	t.Setenv("AIVISION_SPACE_ARCHIVE_ENABLED", "true")
+	t.Setenv("AIVISION_BACKEND_ENDPOINT", server.URL)
+	t.Setenv("AIVISION_INGEST_SECRET", "gate-secret")
+	p := newSpaceAuthProcessor(&Config{RequireClaims: true})
+	ctx := ingestidentity.WithClaims(context.Background(), &ingestidentity.Claims{
+		SpaceID: "space-a", AgentID: "agent-a", GatewayForwarded: true,
+	})
+	if _, err := p.processTraces(ctx, ptrace.NewTraces()); err != nil {
+		t.Fatalf("backend-forwarded token rejected: %v", err)
+	}
+	if calls.Load() != 0 {
+		t.Fatalf("backend-forwarded token made %d admission calls, want 0", calls.Load())
 	}
 }

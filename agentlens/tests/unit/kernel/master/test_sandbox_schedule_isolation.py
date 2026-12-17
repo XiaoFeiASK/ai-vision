@@ -13,6 +13,7 @@ from agentlens.infra.ob.models import (
     DiagnoserModel,
     JobModel,
     SandboxBindingModel,
+    SpaceAdmissionModel,
     TaskModel,
 )
 from agentlens.infra.ob.tables.job_table import JobTable
@@ -24,9 +25,17 @@ from agentlens.kernel.master.schedule_scanner import ScheduleScanner
 def schedule_session():
     engine = create_engine("sqlite://")
     metadata = MetaData()
-    for model in (DatasetModel, DiagnoserModel, JobModel, SandboxBindingModel, TaskModel):
+    for model in (
+        DatasetModel,
+        DiagnoserModel,
+        JobModel,
+        SandboxBindingModel,
+        SpaceAdmissionModel,
+        TaskModel,
+    ):
         table = model.__table__.to_metadata(metadata)
-        table.c.id.type = Integer()
+        if "id" in table.c:
+            table.c.id.type = Integer()
     metadata.create_all(engine)
     with sessionmaker(engine, expire_on_commit=False)() as session:
         yield session

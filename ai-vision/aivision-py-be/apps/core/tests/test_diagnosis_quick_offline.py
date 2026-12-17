@@ -1,6 +1,7 @@
 """No DB initialization: targeted service authorization and gateway failure tests."""
 
 import unittest
+from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -52,6 +53,11 @@ class QuickOfflineTests(unittest.TestCase):
                     return_value=Response({"data": {"space_uuid": owner}}),
                 ),
                 patch.object(proxy, "_audit_log"),
+                patch.object(
+                    proxy,
+                    "transaction",
+                    SimpleNamespace(atomic=nullcontext),
+                ),
                 patch.object(
                     proxy, "_forward_patch", return_value=Response(status=200)
                 ) as write,

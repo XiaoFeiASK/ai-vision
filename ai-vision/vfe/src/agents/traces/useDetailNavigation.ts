@@ -15,6 +15,7 @@ export type DetailNavigationTarget =
       kind: "trace"
       id: string
       timeRange?: DetailTimeRange | null
+      sessionTimeRange?: DetailTimeRange | null
       focusSpanId?: string | null
       navigationKey: number
     }
@@ -118,6 +119,21 @@ export function useDetailNavigation(
     []
   )
 
+  const adjustTraceTimeRange = useCallback(
+    (navigationKey: number, timeRange: DetailTimeRange) => {
+      setState((previous) => {
+        const target = previous.current
+        if (target?.kind !== "trace" || target.navigationKey !== navigationKey)
+          return previous
+        return {
+          ...previous,
+          current: { ...target, timeRange, sessionTimeRange: null },
+        }
+      })
+    },
+    []
+  )
+
   const closeCurrent = useCallback((navigationKey?: number) => {
     setState((previous) => {
       if (
@@ -137,6 +153,7 @@ export function useDetailNavigation(
   return {
     current: state.current,
     returnTo: state.returnTo,
+    adjustTraceTimeRange,
     captureSessionMatches,
     openFromList,
     openRelated,

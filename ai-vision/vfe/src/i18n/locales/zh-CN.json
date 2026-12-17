@@ -2507,6 +2507,14 @@
       }
     },
     "page": {
+      "archiveTitle": "归档空间",
+      "archiveDescription": "对所有成员隐藏此空间并停止新的写入。已有数据会保留。",
+      "archiveAction": "归档空间",
+      "archiveConfirmTitle": "归档此空间？",
+      "archiveConfirmDescription": "{{name}} 会立即从所有成员的空间切换器中移除，其 Key 与写入会停止。成员将无法再访问保留的历史数据。当前版本不支持恢复已归档的空间。",
+      "archiveConfirmAction": "归档",
+      "archived": "空间已归档",
+      "archiveFailed": "无法归档该空间",
       "title": "空间设置",
       "basic": "基础信息",
       "members": "成员管理",
@@ -2541,7 +2549,22 @@
       "initialStatus": "初始状态",
       "ready": "就绪",
       "failed": "失败",
-      "initializing": "初始化中"
+      "initializing": "初始化中",
+      "archiveErrors": {
+        "SPACE_PENDING_INVITATIONS": "请先撤销待接受的邀请，再归档该空间。",
+        "SPACE_ACTIVE_DIAGNOSIS_SCHEDULES": "请先停用该空间中已启用的定时诊断任务，再归档。",
+        "SPACE_ARCHIVE_LIVE_DATASOURCE": "另一个活跃空间正在把该空间的 Langfuse READ Key 用作 Agent 类型数据源。请先更新或移除该依赖，再归档。",
+        "SPACE_DIAGNOSIS_SCHEDULE_CHECK_FAILED": "无法检查诊断调度。请在 AgentLens 可用后重试。",
+        "SPACE_ARCHIVE_DISABLED": "当前部署未启用空间归档。",
+        "SPACE_OUTSTANDING_DIAGNOSES": "请先等待排队或运行中的诊断完成，或将其取消，再归档该空间。",
+        "SPACE_WRITE_IN_PROGRESS": "该空间仍有诊断请求正在处理，请稍后重试。",
+        "SPACE_ARCHIVE_ATTEMPT_EXPIRED": "本次归档尝试在完成前已过期，请重新发起归档。"
+      },
+      "archiveAgentWork": "{{name}}：{{schedules}} 个启用的定时任务，{{queued}} 个排队中和 {{running}} 个运行中的诊断。",
+      "archiveStatusUnavailable": "无法检查诊断调度。请在 AgentLens 可用后重试。",
+      "archiveWorkInProgress": "仍有诊断请求正在处理。请等待结果后重试。",
+      "archiveRecheck": "重新检查",
+      "archiveUnresolvedAttempt": "上一次归档尝试仍在释放中。请在 AgentLens 可用后重试或重新检查。"
     },
     "keys": {
       "title": "API 密钥",
@@ -4503,7 +4526,8 @@
     "loadingAgents": "正在加载 Agent 数据…",
     "loadingSpaces": "正在加载空间…",
     "agentsFailed": "加载 Agent 数据失败",
-    "spacesFailed": "加载空间列表失败"
+    "spacesFailed": "加载空间列表失败",
+    "spaceUnavailable": "该空间已不可用，请在空间切换器中选择其他空间。"
   },
   "rawTracePicker": {
     "collapseJson": "收起 JSON 节点",
@@ -6062,12 +6086,12 @@
     },
     "cost": {
       "amountTrigger": {
-        "cost": "费用 {{currency}}\u00a0{{amount}}",
-        "subtotal": "小计 {{currency}}\u00a0{{amount}}",
-        "referenceSubtotal": "参考小计 {{currency}}\u00a0{{amount}}",
-        "subscriptionEstimate": "订阅估算 {{currency}}\u00a0{{amount}}",
-        "partialSubscriptionEstimate": "订阅部分估算 {{currency}}\u00a0{{amount}}",
-        "simulated": "示例费用 {{currency}}\u00a0{{amount}}"
+        "cost": "费用 {{currency}} {{amount}}",
+        "subtotal": "小计 {{currency}} {{amount}}",
+        "referenceSubtotal": "参考小计 {{currency}} {{amount}}",
+        "subscriptionEstimate": "订阅估算 {{currency}} {{amount}}",
+        "partialSubscriptionEstimate": "订阅部分估算 {{currency}} {{amount}}",
+        "simulated": "示例费用 {{currency}} {{amount}}"
       },
       "demoAmount": "模拟费用：{{currency}} {{amount}}",
       "demoNote": "金额来自示例数据，不会产生账单。",

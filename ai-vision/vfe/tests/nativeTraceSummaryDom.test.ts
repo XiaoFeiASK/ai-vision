@@ -784,19 +784,31 @@ test("native trace header navigates with the resolved session and current trace"
   }>("components/traces-otel/NativeTraceDetail.tsx")
   const navigateCalls: unknown[][] = []
   const navigate = (...args: unknown[]) => navigateCalls.push(args)
+  const detailWindow = {
+    from: "2026-11-16T08:00:00.000Z",
+    to: "2026-11-16T08:06:00.000Z",
+  }
 
-  for (const { sessionId, rootSessionId, onNavigateToSession, expected } of [
+  for (const {
+    sessionId,
+    rootSessionId,
+    onNavigateToSession,
+    expected,
+    timeRange,
+  } of [
     {
       sessionId: "canonical-session",
       rootSessionId: "span-session",
       onNavigateToSession: navigate,
       expected: "canonical-session",
+      timeRange: detailWindow,
     },
     {
       sessionId: " ",
       rootSessionId: "span-session",
       onNavigateToSession: navigate,
       expected: "span-session",
+      timeRange: null,
     },
     { rootSessionId: " ", onNavigateToSession: navigate },
     { sessionId: "read-only-session" },
@@ -807,6 +819,8 @@ test("native trace header navigates with the resolved session and current trace"
       onClose() {},
       onNavigateToSession,
       showHeaderActions: Boolean(onNavigateToSession),
+      fromTimestamp: timeRange?.from,
+      toTimestamp: timeRange?.to,
       traceData: {
         traceId: "trace",
         sessionId,
@@ -838,12 +852,20 @@ test("native trace header navigates with the resolved session and current trace"
       )
       const onClick = action.props.onClick as () => void
       onClick()
+      const preview = uiElements(detail, "TracePreview")[0]
+      const openSession = preview.props.onNavigateToSession as (
+        sessionId: string,
+        focusTraceId?: string
+      ) => void
+      openSession(expected, "trace")
     } else {
       assert.equal(action, undefined)
     }
   }
   assert.deepEqual(navigateCalls, [
-    ["canonical-session", "trace"],
+    ["canonical-session", "trace", detailWindow],
+    ["canonical-session", "trace", detailWindow],
+    ["span-session", "trace"],
     ["span-session", "trace"],
   ])
 })

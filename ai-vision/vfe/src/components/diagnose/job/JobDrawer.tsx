@@ -464,6 +464,7 @@ export function JobDrawer({
       toast.success(t("diagnose.job.drawer.created"))
       queryClient.invalidateQueries({ queryKey: ["diagnose-jobs"] })
       queryClient.invalidateQueries({ queryKey: ["diagnose-datasets"] })
+      queryClient.invalidateQueries({ queryKey: ["settings"] })
       onOpenChange(false)
     },
     onError: (e: Error) => toast.error(e.message),
@@ -495,6 +496,7 @@ export function JobDrawer({
         (current) => replaceListItem(current, dataset)
       )
       void queryClient.invalidateQueries({ queryKey: ["diagnose-jobs"] })
+      void queryClient.invalidateQueries({ queryKey: ["settings"] })
       void queryClient.invalidateQueries({ queryKey: ["diagnose-datasets"] })
       onOpenChange(false)
     },

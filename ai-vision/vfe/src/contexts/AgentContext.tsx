@@ -188,7 +188,7 @@ function findDefaultAgent(
 
 export function AgentProvider({ children }: { children: ReactNode }) {
   const { t } = useTranslation()
-  const { currentSpace } = useSpace()
+  const { currentSpace, refreshSpaces } = useSpace()
   const location = useLocation()
   const [searchParams, setSearchParams] = useSearchParams()
   const [agents, setAgents] = useState<Agent[]>([])
@@ -402,7 +402,13 @@ export function AgentProvider({ children }: { children: ReactNode }) {
           setAgentTypes([])
           setCurrentAgent(null)
           setLoadedSpaceId(spaceId)
-          setError("appState.agentsFailed")
+          const errorCode = (err as { code?: number | string } | null)?.code
+          if (String(errorCode) === "3001") {
+            setError("appState.spaceUnavailable")
+            void refreshSpaces()
+          } else {
+            setError("appState.agentsFailed")
+          }
         }
         console.error("Failed to fetch agents:", err)
       } finally {
@@ -412,7 +418,7 @@ export function AgentProvider({ children }: { children: ReactNode }) {
         }
       }
     },
-    [spaceId]
+    [spaceId, refreshSpaces]
   )
 
   useEffect(() => {

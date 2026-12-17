@@ -415,6 +415,7 @@ function TraceDiagnosisPanelContent({
         setRecordPage(0)
         onAccepted(response)
         void queryClient.invalidateQueries({ queryKey: ["diagnose-jobs"] })
+        void queryClient.invalidateQueries({ queryKey: ["settings"] })
         void queryClient.invalidateQueries({
           queryKey: ["quick-task", identity],
         })

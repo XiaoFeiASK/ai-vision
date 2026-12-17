@@ -85,6 +85,7 @@ export function TaskDetailDialog({
       queryClient.invalidateQueries({
         queryKey: ["diagnose-task", spaceId, taskUuid, user?.user_uuid],
       })
+      queryClient.invalidateQueries({ queryKey: ["settings"] })
     },
     onError: (e: Error) => toast.error(e.message),
   })

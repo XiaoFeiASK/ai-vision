@@ -163,6 +163,24 @@ resubmit it after that interval. A batch with mixed or unverified ownership
 returns `409 trace_not_deletable` without deleting any of its members. A
 successful response includes an `X-Request-ID` that operators can use to
 locate the durable command. A new read excludes the deleted content.
+
+## Archive a Space
+
+A Space owner can archive a business Space with
+`POST /api/v1/spaces/{space_id}/archive`. Archiving keeps stored data, hides
+the Space from every member's switcher, and revokes its SpaceKeys, Agent
+installation credentials and observation credentials. Upstream Langfuse keys
+created for the Space are deleted after the archive transaction commits, with
+the durable cleanup queue as fallback. Restore and permanent deletion are not
+part of this flow.
+
+Set `AIVISION_SPACE_ARCHIVE_ENABLED` on Django to expose new archive actions;
+without it the endpoint refuses the action and the settings response reports
+`can_archive: false`. Deploy gateways that enforce archived-Space admission
+before enabling this setting. A gateway with `AIVISION_BACKEND_ENDPOINT`
+configured keeps enforcing archived Spaces even if the setting is disabled
+later, so disabling new actions does not reopen already-archived Spaces.
+
 Numerical dashboard summaries refresh on their ordinary schedule.
 
 ### Recover an interrupted deletion

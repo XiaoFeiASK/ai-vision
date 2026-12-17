@@ -150,7 +150,8 @@ class JobTable:
             self.s.commit()
         return r.rowcount > 0
 
-    def delete_by_uuid(self, uuid: str) -> bool:
+    def delete_by_uuid(self, uuid: str, *, commit: bool = True) -> bool:
         r = self.s.execute(delete(JobModel).where(JobModel.uuid == uuid))
-        self.s.commit()
+        if commit:
+            self.s.commit()
         return r.rowcount > 0

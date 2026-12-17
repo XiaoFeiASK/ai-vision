@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import os
 import socket
+import ssl
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
+from unittest.mock import Mock, patch
 
 from django.test import SimpleTestCase, override_settings
 
@@ -17,6 +20,7 @@ from apps.core.telemetry_import.contracts import (
 from apps.core.telemetry_import.outbound_guard import (
     GuardedSourceHttpClient,
     ResponseSizeLimitError,
+    _default_ssl_context,
 )
 
 
@@ -36,6 +40,50 @@ def _stop_test_server(server: ThreadingHTTPServer, thread: threading.Thread) -> 
 
 
 class GuardedSourceHttpClientTests(SimpleTestCase):
+    def test_tls_minimum_is_enforced_for_each_ca_source(self) -> None:
+        directory = os.path.dirname(__file__)
+        for bundle, fallback, expected in (
+            ("", "", {}),
+            (__file__, directory, {"cafile": __file__}),
+            ("", directory, {"capath": directory}),
+        ):
+            with (
+                self.subTest(expected=expected),
+                patch.dict(
+                    os.environ, REQUESTS_CA_BUNDLE=bundle, CURL_CA_BUNDLE=fallback
+                ),
+                patch("ssl.create_default_context") as create,
+            ):
+                # Exercise the policy independently of the local OpenSSL defaults.
+                ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+                ctx.minimum_version = ssl.TLSVersion.MINIMUM_SUPPORTED
+                create.return_value = ctx
+                result = _default_ssl_context()
+                create.assert_called_once_with(**expected)
+                self.assertGreaterEqual(result.minimum_version, ssl.TLSVersion.TLSv1_2)
+                self.assertTrue(result.check_hostname)
+                self.assertEqual(result.verify_mode, ssl.CERT_REQUIRED)
+
+    def test_preserves_stricter_system_tls_minimum(self) -> None:
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        ctx.minimum_version = ssl.TLSVersion.TLSv1_3
+        with patch("ssl.create_default_context", return_value=ctx):
+            self.assertEqual(
+                _default_ssl_context().minimum_version, ssl.TLSVersion.TLSv1_3
+            )
+
+    def test_rejects_weak_caller_context_before_https_connect(self) -> None:
+        ctx = Mock(spec=ssl.SSLContext, minimum_version=ssl.TLSVersion.MINIMUM_SUPPORTED)
+        connect = Mock()
+        client = GuardedSourceHttpClient(
+            allowed_hosts=["127.0.0.1"], ssl_context=ctx, socket_factory=connect
+        )
+        with self.assertRaises(SourceConnectionError) as error:
+            client.request("GET", "https://127.0.0.1/")
+        self.assertEqual(error.exception.code, SOURCE_UNREACHABLE)
+        connect.assert_not_called()
+        self.assertEqual(ctx.minimum_version, ssl.TLSVersion.MINIMUM_SUPPORTED)
+
     def test_enforces_allowed_http_methods_get_only(self) -> None:
         client = GuardedSourceHttpClient(
             allowed_http_methods=frozenset({"GET"}),

@@ -1094,7 +1094,10 @@ fn post_tool_use_in_fresh_session(session_id: &str, worker_delay_ms: Option<u64>
     let records = parent_phase_records(&logs, "PostToolUse");
     assert_eq!(records.len(), 1);
     let phases = &records[0]["elapsed_ms"];
-    eprintln!("Codex {session_id} parent phases (ms)={phases}");
+    eprintln!(
+        "Codex PostToolUse parent phases (ms)={phases}, worker delay={} ms",
+        worker_delay_ms.unwrap_or_default()
+    );
     assert_eq!(records[0]["outcome"], "queued");
 
     let queue = session_runtime_dir(root.path(), session_id).join("worker.queue.jsonl");

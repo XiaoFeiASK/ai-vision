@@ -56,6 +56,12 @@ type Claims struct {
 	AgentID           string
 	AgentProduct      string
 	EvidencePublisher bool
+	// GatewayForwarded marks a token that the AI Vision backend minted to
+	// forward telemetry through the gateway. The backend already checked the
+	// Space and Agent before forwarding; the gateway skips the admission
+	// callback so backend to gateway forwarding cannot deadlock on the
+	// backend request pool.
+	GatewayForwarded bool
 }
 
 type claimsCtxKey struct{}

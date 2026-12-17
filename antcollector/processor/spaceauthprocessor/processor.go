@@ -21,12 +21,13 @@ import (
 // supplied space/user attribute, so the oceanbase exporter can trust the
 // partition it writes to regardless of what the agent claimed.
 type spaceauthProcessor struct {
-	cfg  *Config
-	gate *traceDeletionGate
+	cfg       *Config
+	gate      *traceDeletionGate
+	spaceGate *spaceGate
 }
 
 func newSpaceAuthProcessor(cfg *Config) *spaceauthProcessor {
-	return &spaceauthProcessor{cfg: cfg, gate: newTraceDeletionGate(cfg)}
+	return &spaceauthProcessor{cfg: cfg, gate: newTraceDeletionGate(cfg), spaceGate: newSpaceGate()}
 }
 
 // claims resolves the authenticated identity for the current request, or nil.
@@ -37,6 +38,9 @@ func (p *spaceauthProcessor) claims(ctx context.Context) *ingestidentity.Claims 
 func (p *spaceauthProcessor) processTraces(ctx context.Context, td ptrace.Traces) (ptrace.Traces, error) {
 	claims := p.claims(ctx)
 	if err := p.gate.check(ctx, claims); err != nil {
+		return td, err
+	}
+	if err := p.spaceGate.check(ctx, claims); err != nil {
 		return td, err
 	}
 	if err := p.applyAll(ctx, td.ResourceSpans().Len(), func(i int) pcommon.Map {
@@ -59,7 +63,11 @@ func (p *spaceauthProcessor) processTraces(ctx context.Context, td ptrace.Traces
 }
 
 func (p *spaceauthProcessor) processLogs(ctx context.Context, ld plog.Logs) (plog.Logs, error) {
-	if err := p.gate.check(ctx, p.claims(ctx)); err != nil {
+	claims := p.claims(ctx)
+	if err := p.gate.check(ctx, claims); err != nil {
+		return ld, err
+	}
+	if err := p.spaceGate.check(ctx, claims); err != nil {
 		return ld, err
 	}
 	if err := p.applyAll(ctx, ld.ResourceLogs().Len(), func(i int) pcommon.Map {
@@ -83,6 +91,9 @@ func (p *spaceauthProcessor) processMetrics(ctx context.Context, md pmetric.Metr
 	// Metrics carry no per-point space attribute in the OTLP profiles this
 	// gateway ingests; the authoritative space lives on the resource, which
 	// applyAll strips and stamps below.
+	if err := p.spaceGate.check(ctx, p.claims(ctx)); err != nil {
+		return md, err
+	}
 	if err := p.applyAll(ctx, md.ResourceMetrics().Len(), func(i int) pcommon.Map {
 		return md.ResourceMetrics().At(i).Resource().Attributes()
 	}); err != nil {

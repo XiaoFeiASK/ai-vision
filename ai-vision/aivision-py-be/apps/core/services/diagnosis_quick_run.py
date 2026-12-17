@@ -93,7 +93,7 @@ def remote(method, path, **kwargs):
 
 
 def authorize(user, space_id, agent_uuid, *, lock=False, permission=DIAGNOSIS_EXECUTE):
-    return authorize_diagnosis_agent(
+    result = authorize_diagnosis_agent(
         user,
         space_id,
         agent_uuid,
@@ -105,6 +105,10 @@ def authorize(user, space_id, agent_uuid, *, lock=False, permission=DIAGNOSIS_EX
         agent_model=Agent,
         subject_reader=require_agent_subject,
     )
+    from apps.core.services.space_archive import reconcile_archive_attempts
+
+    reconcile_archive_attempts(result[0].space)
+    return result
 
 
 def dataset_for(ctx, agent):

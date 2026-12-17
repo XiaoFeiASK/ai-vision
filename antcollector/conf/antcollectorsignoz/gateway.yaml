@@ -53,6 +53,11 @@ processors:
   # removes every client-supplied space attribute so a client cannot steer its
   # own storage/query partition. Placed before batch (per-resource, cheap) and
   # after memory_limiter.
+  # When the deployment enables AIVISION_SPACE_ARCHIVE_ENABLED with
+  # AIVISION_BACKEND_ENDPOINT, the same processor also asks the AI Vision
+  # backend whether the verified Space and Agent may still ingest, so an
+  # archived Space stops accepting uploads while an already-issued token is
+  # unexpired. Admission that cannot be established returns a retryable error.
   spaceauth:
     require_claims: true
     trace_deletion_gate_endpoint: ${env:SIGNOZ_INGEST_ENDPOINT}/v1/trace-deletions/gate

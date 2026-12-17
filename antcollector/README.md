@@ -65,6 +65,7 @@ go test -mod=vendor ./...
 | `AIVISION_INGEST_SECRET` | 与 AI Vision 后端一致的采集令牌签名密钥 |
 | `SIGNOZ_INGEST_ENDPOINT` | SigNoz ingest 地址，例如 `http://signoz-ob:8080` |
 | `SIGNOZ_INGEST_INTERNAL_KEY` | 与 SigNoz 一致的内部转发密钥 |
+| `AIVISION_BACKEND_ENDPOINT` | 设置后 `spaceauth` 会查询 Space/Agent 是否仍允许写入：归档的空间即使令牌未过期也拒收，无法确认准入状态时返回可重试错误。兼容的网关需先于后端开放 Archive 部署；之后即使关闭 `AIVISION_SPACE_ARCHIVE_ENABLED`，已有归档空间的拦截仍然生效 |
 
 整套服务部署见 [Docker 部署](https://aivision.mintlify.site/zh-CN/deployment/docker)。
 

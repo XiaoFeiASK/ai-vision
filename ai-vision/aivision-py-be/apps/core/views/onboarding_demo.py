@@ -66,6 +66,7 @@ def _import_sample(agent, upstream, payload):
         key_id="onboarding-demo",
         agent_uuid=agent.uuid,
         agent_product=agent.agent_product,
+        forwarded_by_backend=True,
     )
     response = forward_otlp_traces(
         upstream, normalized, token, content_type="application/x-protobuf"
@@ -140,7 +141,6 @@ def _prepare_demo(user, space_id, agent_id, sample, digest, upstream):
         **receipt,
         "diagnoser_uuid": diagnoser_uuid,
     }
-
 
 class OnboardingDemoView(APIView):
     @log_op(

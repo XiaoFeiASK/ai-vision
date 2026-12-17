@@ -34,6 +34,7 @@ export interface TracePageContext {
   initialSearchTraceId?: string
   selectedTraceId?: string | null
   selectedTraceTimeRange?: TraceQueryTimeRange | null
+  selectedTraceSessionTimeRange?: TraceQueryTimeRange | null
   /** Span to focus when the initial trace detail opens (e.g. an MCP drawer
    * deep link pointing at one tool call). */
   focusSpanId?: string | null
@@ -43,7 +44,8 @@ export interface TracePageContext {
     endMs?: number | null,
     sourceWindow?: TraceQueryTimeRange | null,
     focusSpanId?: string,
-    listFilters?: TraceListFilters
+    listFilters?: TraceListFilters,
+    traceSessionTimeRange?: TraceQueryTimeRange | null
   ) => void
   onTraceDeselect?: () => void
 }

@@ -446,6 +446,8 @@ func run(ctx context.Context) (result error) {
 	}
 	collectorEnv := map[string]string{
 		"AIVISION_INGEST_SECRET": state.IngestSecret, "GOMEMLIMIT": "576MiB",
+		"AIVISION_BACKEND_ENDPOINT": "http://127.0.0.1:8001",
+		"AIVISION_SPACE_ARCHIVE_ENABLED": "false",
 		"SIGNOZ_INGEST_ENDPOINT": "http://127.0.0.1:8080", "SIGNOZ_INGEST_INTERNAL_KEY": state.SignozKey,
 		"AIVISION_TRACE_DELETION_EPOCH": os.Getenv("AIVISION_TRACE_DELETION_EPOCH"),
 	}
@@ -469,6 +471,7 @@ func run(ctx context.Context) (result error) {
 		"DB_ENGINE": "aivision_backend.db_backends.mysql_connector_oceanbase",
 		"DB_HOST":   socket, "DB_NAME": "aivision", "DB_USER": "root", "DB_PASSWORD": "", "DB_PORT": "2881",
 		"BE_PORT": "8001", "AGENTLENS_BASE_URL": "http://127.0.0.1:8081", "AGENTLENS_TOKEN": state.AgentLensToken,
+		"AIVISION_SPACE_ARCHIVE_ENABLED": "false",
 		"ALLOWED_HOSTS":        "localhost,127.0.0.1," + publicURL.Hostname(),
 		"CSRF_TRUSTED_ORIGINS": public, "CORS_ALLOWED_ORIGINS": public,
 		"AIVISION_PUBLIC_BASE_URL": public, "SITE_URL": public,

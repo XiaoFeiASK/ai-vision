@@ -17,6 +17,7 @@ from .sandbox_installation import SandboxInstallationSession
 # space
 from .space import (
     Space,
+    SpaceArchiveAttempt,
     SpaceMember,
     ApiKey,
 )

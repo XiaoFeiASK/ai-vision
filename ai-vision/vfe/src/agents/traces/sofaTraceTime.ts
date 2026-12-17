@@ -206,6 +206,30 @@ export function setTraceDetailTimeRange(
   return params
 }
 
+export function traceSessionTimeRangeFromUrl(
+  params: URLSearchParams
+): Required<TraceQueryTimeRange> | null {
+  const from = normalizeTraceTimeBound(params.get("trace_session_from"))
+  const to = normalizeTraceTimeBound(params.get("trace_session_to"))
+  return isValidTraceTimeRange(from, to) ? { from: from!, to: to! } : null
+}
+
+export function setTraceSessionTimeRange(
+  params: URLSearchParams,
+  range: TraceQueryTimeRange | null | undefined
+) {
+  const from = range?.from
+  const to = range?.to
+  if (from && to && isValidTraceTimeRange(from, to)) {
+    params.set("trace_session_from", from)
+    params.set("trace_session_to", to)
+  } else {
+    params.delete("trace_session_from")
+    params.delete("trace_session_to")
+  }
+  return params
+}
+
 export function buildTraceDetailHref(
   base: URLSearchParams,
   traceId: string,

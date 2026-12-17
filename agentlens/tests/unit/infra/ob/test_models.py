@@ -19,6 +19,8 @@ def test_create_all_produces_expected_tables():
         "agentlens_sandbox_connection",
         "agentlens_sandbox_binding",
         "agentlens_sandbox_lease",
+        "agentlens_space_admission",
+        "agentlens_space_admission_cancel",
         "agentlens_trace_deletion_scope",
         "agentlens_trace_deletion_activity",
     }

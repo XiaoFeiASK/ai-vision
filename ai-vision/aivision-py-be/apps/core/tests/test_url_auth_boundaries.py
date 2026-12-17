@@ -57,6 +57,10 @@ class URLAuthenticationBoundaryTests(SimpleTestCase):
                 # This service route validates AGENTLENS_TOKEN in the view.
                 self.assertEqual(auth_classes, ())
                 continue
+            if route == "api/internal/ingest/space-state":
+                # This service route validates AIVISION_INGEST_SECRET in the view.
+                self.assertEqual(auth_classes, ())
+                continue
             if route == "api/public/otel/v1/traces":
                 # This protobuf endpoint validates AgentUUID:SpaceKey before
                 # parsing/forwarding the payload, without DRF body parsers.
