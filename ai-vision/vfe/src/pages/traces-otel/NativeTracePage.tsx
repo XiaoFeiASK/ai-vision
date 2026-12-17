@@ -580,9 +580,8 @@ export default function NativeTracePage({
     setFocusSpanId(spanId ?? null)
     const traceFilters = changeView("trace")
     const traceSessionTimeRange =
-      currentDetail?.kind === "trace"
-        ? currentDetail.sessionTimeRange
-        : sourceWindow
+      sourceWindow ??
+      (currentDetail?.kind === "trace" ? currentDetail.sessionTimeRange : null)
     detailNavigation.openRelated({
       kind: "trace",
       id: traceId,

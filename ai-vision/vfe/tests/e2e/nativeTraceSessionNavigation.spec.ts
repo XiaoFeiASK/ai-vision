@@ -19,6 +19,13 @@ const historicalTo = "2026-10-16T00:00:06.000Z"
 const secondTurnTraceId = "labs-trace-second-turn"
 const ordinaryTraceFrom = "2026-10-15T23:50:00.000Z"
 const ordinaryTraceTo = "2026-10-16T00:10:06.000Z"
+const skillSessionAId = "skill-session-a"
+const skillSessionBId = "skill-session-b"
+const skillTraceAId = "skill-session-trace-a"
+const skillTraceBId = "skill-session-trace-b"
+const skillSessionAFrom = "2026-10-15T23:50:00.000Z"
+const skillSessionATo = "2026-10-16T00:10:00.000Z"
+const skillName = "deployment-helper"
 const label = (key: string) => uiText("en-US", key)
 
 async function traceListFixture(page: Page) {
@@ -273,6 +280,203 @@ async function ordinaryTraceSessionFixture(page: Page) {
     sessionIoReads,
     sessionUsageReads,
   }
+}
+
+async function skillHistorySessionFixture(page: Page) {
+  const fixture = await traceListFixture(page)
+  const traceForSession = (
+    traceId: string,
+    title: string,
+    sessionId: string,
+    offsetMs: number,
+    withSkill: boolean
+  ) => ({
+    ...trace,
+    traceId,
+    spans: trace.spans.map((span) => ({
+      ...span,
+      trace_id: traceId,
+      start_time_unix_nano: new Date(
+        Date.parse(span.start_time_unix_nano) + offsetMs
+      ).toISOString(),
+      end_time_unix_nano: new Date(
+        Date.parse(span.end_time_unix_nano) + offsetMs
+      ).toISOString(),
+      ...(span.span_id === "root"
+        ? {
+            name: title,
+            attributes: {
+              ...span.attributes,
+              "gen_ai.conversation.id": sessionId,
+            },
+          }
+        : {}),
+      ...(withSkill && span.span_id === "plain"
+        ? {
+            attributes: {
+              ...span.attributes,
+              "agentic.skill.name": skillName,
+            },
+          }
+        : {}),
+    })),
+  })
+  const traceA = traceForSession(
+    skillTraceAId,
+    "Skill Trace A",
+    skillSessionAId,
+    0,
+    true
+  )
+  const traceB = traceForSession(
+    skillTraceBId,
+    "Skill Trace B",
+    skillSessionBId,
+    30 * 60 * 1000,
+    false
+  )
+  const traceRows = [
+    {
+      ...traceA.spans[0],
+      trace_id: skillTraceAId,
+      id: skillTraceAId,
+      session_id: skillSessionAId,
+    },
+    {
+      ...traceB.spans[0],
+      trace_id: skillTraceBId,
+      id: skillTraceBId,
+      session_id: skillSessionBId,
+    },
+  ]
+  const sessionBDetailRequests: URL[] = []
+  const traceBDetailRequests: URL[] = []
+
+  await page.route("**/spaces/space-a/signoz/**", (route) => {
+    const request = route.request()
+    const url = new URL(request.url())
+    const ok = (data: unknown) => route.fulfill({ json: { code: 0, data } })
+    const covers = (
+      row: (typeof traceRows)[number],
+      requestFrom: string | null,
+      requestTo: string | null
+    ) =>
+      !!requestFrom &&
+      !!requestTo &&
+      Date.parse(row.start_time_unix_nano) >= Date.parse(requestFrom) &&
+      Date.parse(row.end_time_unix_nano) <= Date.parse(requestTo)
+
+    if (url.pathname.endsWith(`/session/${skillSessionAId}/detail`)) {
+      if (
+        url.searchParams.get("from") !== skillSessionAFrom ||
+        url.searchParams.get("to") !== skillSessionATo
+      ) {
+        return route.fulfill({
+          status: 404,
+          json: { code: 3019, message: "Session not found" },
+        })
+      }
+      return ok({
+        sessionId: skillSessionAId,
+        traceCount: 1,
+        traceIds: [skillTraceAId],
+      })
+    }
+    if (url.pathname.endsWith(`/session/${skillSessionBId}/detail`)) {
+      sessionBDetailRequests.push(url)
+      if (
+        url.searchParams.get("from") !== from ||
+        url.searchParams.get("to") !== to
+      ) {
+        return route.fulfill({
+          status: 404,
+          json: { code: 3019, message: "Session not found" },
+        })
+      }
+      return ok({
+        sessionId: skillSessionBId,
+        traceCount: 1,
+        traceIds: [skillTraceBId],
+      })
+    }
+    if (url.pathname.endsWith("/traces/list")) {
+      const body = request.postDataJSON() as {
+        purpose?: string
+        from?: string
+        to?: string
+        filters?: { field: string; op: string; value: unknown }[]
+      }
+      if (body.purpose !== "session_members") return route.fallback()
+      const traceIds = body.filters?.find(
+        (filter) => filter.field === "trace_id" && filter.op === "in"
+      )?.value as string[] | undefined
+      const rows = traceRows.filter(
+        (row) =>
+          traceIds?.includes(row.trace_id) &&
+          covers(row, body.from ?? null, body.to ?? null)
+      )
+      return ok({
+        data: rows,
+        meta: {
+          page: 1,
+          limit: 200,
+          totalItems: rows.length,
+          totalPages: 1,
+        },
+      })
+    }
+    if (url.pathname.endsWith(`/trace/${skillTraceAId}/detail`))
+      return ok(traceA)
+    if (url.pathname.endsWith(`/trace/${skillTraceBId}/detail`)) {
+      traceBDetailRequests.push(url)
+      return ok(traceB)
+    }
+    return route.fallback()
+  })
+  await page.route("**/labs/skill/observations?*", (route) => {
+    const query = new URL(route.request().url()).searchParams
+    if (query.get("history_versions") !== "true") {
+      return route.fulfill({
+        json: {
+          code: 0,
+          data: {
+            overview: {
+              skillCount: 1,
+              calls: 2,
+              errorRate: 0,
+              p50Ms: 100,
+              p95Ms: 100,
+              scanned: 2,
+            },
+            skills: [],
+          },
+        },
+      })
+    }
+    return route.fulfill({
+      json: {
+        code: 0,
+        data: {
+          calls: [
+            {
+              version: "1.4.0",
+              traceId: skillTraceAId,
+              spanId: "plain",
+              timestamp: "2026-10-16T00:00:02.500Z",
+            },
+            {
+              version: "1.3.0",
+              traceId: skillTraceBId,
+              spanId: "plain",
+              timestamp: "2026-10-16T00:30:02.500Z",
+            },
+          ],
+          totalPages: 1,
+        },
+      },
+    })
+  })
+  return { ...fixture, sessionBDetailRequests, traceBDetailRequests }
 }
 
 const sessionDrawer = (page: Page) =>
@@ -748,6 +952,72 @@ test("closing and reopening a recovered Trace drops its prior adjustment", async
     expect(read.from).toBe(from)
     expect(read.to).toBe(to)
   }
+  expect(fixture.unexpected).toEqual([])
+})
+
+test("Skill history navigation to another Trace keeps its Session window", async ({
+  page,
+}) => {
+  const fixture = await skillHistorySessionFixture(page)
+  const sessionAUrl =
+    `/trace?spaceId=space-a&agent=Codex&from=${from}&to=${to}` +
+    `&view=session&sessionId=${skillSessionAId}` +
+    `&session_from=${skillSessionAFrom}&session_to=${skillSessionATo}`
+  await page.goto(sessionAUrl)
+  const sessionA = sessionDrawer(page)
+  await expect(sessionA.getByTestId("native-session-turn")).toContainText(
+    "Skill Trace A"
+  )
+  await sessionA
+    .getByTestId("native-session-turn")
+    .getByRole("button", { name: "Skill Trace A", exact: true })
+    .click()
+
+  const traceDrawer = page.getByTestId("native-trace-detail")
+  await expect(
+    traceDrawer.getByRole("heading", { name: "Skill Trace A", exact: true })
+  ).toBeVisible()
+  await traceDrawer
+    .locator('[data-testid="native-chain-span"][data-span-id="plain"]')
+    .click()
+  const historyVersion = traceDrawer
+    .getByTestId("native-span-detail")
+    .getByRole("button", { name: /^1\.3\.0 · / })
+  await expect(historyVersion).toBeVisible()
+
+  const traceBResponse = page.waitForResponse((response) => {
+    const url = new URL(response.url())
+    return url.pathname.endsWith(`/trace/${skillTraceBId}/detail`)
+  })
+  await historyVersion.click()
+  const traceBRequest = new URL((await traceBResponse).url())
+  expect(traceBRequest.searchParams.get("from")).toBe(from)
+  expect(traceBRequest.searchParams.get("to")).toBe(to)
+  await expect(
+    traceDrawer.getByRole("heading", { name: "Skill Trace B", exact: true })
+  ).toBeVisible()
+
+  const sessionBResponse = page.waitForResponse((response) => {
+    const url = new URL(response.url())
+    return url.pathname.endsWith(`/session/${skillSessionBId}/detail`)
+  })
+  await traceDrawer
+    .getByTestId("native-trace-header")
+    .getByRole("button", {
+      name: label("traceLabels.viewSession"),
+      exact: true,
+    })
+    .click()
+  await sessionBResponse
+  expect(fixture.sessionBDetailRequests).toHaveLength(1)
+  expect(fixture.sessionBDetailRequests[0].searchParams.get("from")).toBe(from)
+  expect(fixture.sessionBDetailRequests[0].searchParams.get("to")).toBe(to)
+
+  const sessionB = sessionDrawer(page)
+  await expect(sessionB.getByTestId("native-session-turn")).toContainText(
+    "Skill Trace B"
+  )
+  expect(fixture.traceBDetailRequests).toHaveLength(1)
   expect(fixture.unexpected).toEqual([])
 })
 
