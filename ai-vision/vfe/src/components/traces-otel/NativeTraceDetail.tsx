@@ -259,6 +259,7 @@ interface NativeTraceDetailProps {
   sourceSystem?: NativeTraceSourceSystem
   fromTimestamp?: string
   toTimestamp?: string
+  sessionTimeRange?: TraceQueryTimeRange | null
   onAdjustTimeRange?: (range: { from: string; to: string }) => void
   onClose: () => void
   onRunDiagnosis?: () => void
@@ -508,6 +509,7 @@ export function NativeTraceDetail({
   sourceSystem = "signoz",
   fromTimestamp,
   toTimestamp,
+  sessionTimeRange,
   onAdjustTimeRange,
   onClose,
   onRunDiagnosis,
@@ -574,6 +576,10 @@ export function NativeTraceDetail({
     normalizeTraceTimeBound(fromTimestamp) ?? undefined
   const normalizedToTimestamp =
     normalizeTraceTimeBound(toTimestamp) ?? undefined
+  const normalizedSessionFromTimestamp =
+    normalizeTraceTimeBound(sessionTimeRange?.from) ?? undefined
+  const normalizedSessionToTimestamp =
+    normalizeTraceTimeBound(sessionTimeRange?.to) ?? undefined
   const boundsKey = `${traceId ?? ""}|${normalizedFromTimestamp ?? ""}|${normalizedToTimestamp ?? ""}`
   const adjustOpen = adjustOpenKey === boundsKey
   const effectiveFromTimestamp =
@@ -585,20 +591,45 @@ export function NativeTraceDetail({
   const navigateToSession = useCallback(
     (sessionId: string, focusTraceId?: string) => {
       if (!onNavigateToSession) return
-      if (
+      const adjusted =
+        adjustedRange?.key === boundsKey &&
+        isValidTraceTimeRange(adjustedRange.from, adjustedRange.to)
+          ? { from: adjustedRange.from, to: adjustedRange.to }
+          : undefined
+      const listWindow =
+        normalizedSessionFromTimestamp &&
+        normalizedSessionToTimestamp &&
+        isValidTraceTimeRange(
+          normalizedSessionFromTimestamp,
+          normalizedSessionToTimestamp
+        )
+          ? {
+              from: normalizedSessionFromTimestamp,
+              to: normalizedSessionToTimestamp,
+            }
+          : undefined
+      const detailWindow =
         effectiveFromTimestamp &&
         effectiveToTimestamp &&
         isValidTraceTimeRange(effectiveFromTimestamp, effectiveToTimestamp)
-      ) {
-        onNavigateToSession(sessionId, focusTraceId, {
-          from: effectiveFromTimestamp,
-          to: effectiveToTimestamp,
-        })
+          ? { from: effectiveFromTimestamp, to: effectiveToTimestamp }
+          : undefined
+      const timeRange = adjusted ?? listWindow ?? detailWindow
+      if (timeRange) {
+        onNavigateToSession(sessionId, focusTraceId, timeRange)
       } else {
         onNavigateToSession(sessionId, focusTraceId)
       }
     },
-    [effectiveFromTimestamp, effectiveToTimestamp, onNavigateToSession]
+    [
+      adjustedRange,
+      boundsKey,
+      effectiveFromTimestamp,
+      effectiveToTimestamp,
+      normalizedSessionFromTimestamp,
+      normalizedSessionToTimestamp,
+      onNavigateToSession,
+    ]
   )
   const effectiveFormat = contentMode === "enhanced" ? "formatted" : formatMode
   const [copied, setCopied] = useState(false)

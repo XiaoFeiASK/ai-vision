@@ -1446,6 +1446,7 @@ export default function NativeTracePage({
       kind: "trace",
       id: trace.trace_id,
       timeRange,
+      sessionTimeRange: bounds,
       focusSpanId: focusSpanId ?? null,
     })
     setOpenedContentMatches({
@@ -1583,7 +1584,7 @@ export default function NativeTracePage({
   const matchedKeyword = hasActiveContentSearch
     ? traceSearch.keyword
     : undefined
-  const { captureSessionMatches } = detailNavigation
+  const { adjustTraceTimeRange, captureSessionMatches } = detailNavigation
   // A direct link has no clicked row. Capture evidence if the list loads the
   // same window, so subsequent rolling results cannot replace its highlights.
   useEffect(() => {
@@ -2722,7 +2723,17 @@ export default function NativeTracePage({
         sourceSystem={sourceSystem}
         fromTimestamp={detailTimeRange.from}
         toTimestamp={detailTimeRange.to}
-        onAdjustTimeRange={onTraceTimeRangeChange}
+        sessionTimeRange={
+          currentDetail?.kind === "trace"
+            ? currentDetail.sessionTimeRange
+            : undefined
+        }
+        onAdjustTimeRange={(timeRange) => {
+          if (currentDetail?.kind === "trace") {
+            adjustTraceTimeRange(currentDetail.navigationKey, timeRange)
+          }
+          onTraceTimeRangeChange?.(timeRange)
+        }}
         onNavigateToTrace={navigateToTrace}
         onClose={() => {
           if (detailNavigation.returnTo) {

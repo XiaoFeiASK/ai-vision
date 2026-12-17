@@ -38,6 +38,7 @@ async function setup(
     timeZone?: string
     fromTimestamp?: string
     toTimestamp?: string
+    sessionTimeRange?: TraceRange
     successRange?: TraceRange
     successTrace?: Record<string, unknown>
   } = {}
@@ -174,6 +175,7 @@ async function setup(
     sourceSystem: "signoz",
     fromTimestamp: options.fromTimestamp ?? "2026-11-01T06:30:00.000Z",
     toTimestamp: options.toTimestamp ?? "2026-11-01T08:30:00.000Z",
+    sessionTimeRange: options.sessionTimeRange,
     onClose() {},
     onAdjustTimeRange: (range: TraceRange) => adjustments.push(range),
     onNavigateToSession: (...args: unknown[]) => sessionNavigation.push(args),
@@ -300,8 +302,13 @@ test("View Session uses the drawer's adjusted detail window", async () => {
     from: "2026-11-16T08:00:00.000Z",
     to: "2026-11-16T08:06:00.000Z",
   }
+  const listWindow = {
+    from: "2026-11-15T23:00:00.000Z",
+    to: "2026-11-16T01:00:00.000Z",
+  }
   const ui = await setup({
     timeZone: "UTC",
+    sessionTimeRange: listWindow,
     successRange: adjusted,
     successTrace: {
       traceId: "trace",
