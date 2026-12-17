@@ -111,7 +111,22 @@ function isAccessTab(value: string | null): value is AccessTab {
   return value === "fleet" || value === "market"
 }
 
-function getAgentRemovalErrorKey(error: unknown) {
+function isGatewayTimeoutError(error: unknown) {
+  return (
+    (error instanceof ApiBusinessError && error.statusCode === 504) ||
+    (typeof error === "object" &&
+      error !== null &&
+      "statusCode" in error &&
+      error.statusCode === 504)
+  )
+}
+
+function getAgentRemovalErrorKey(
+  error: unknown,
+  previouslyUnconfirmed = false
+) {
+  if (previouslyUnconfirmed || isGatewayTimeoutError(error))
+    return "agentAccess.removeOutcomeUnknown"
   if (error instanceof ApiBusinessError) return "agentAccess.removeFailed"
   if (
     typeof error === "object" &&
@@ -232,6 +247,8 @@ function AgentFleetContent({
     product: string
     isBuiltin: boolean
   } | null>(null)
+  const [removalOutcomeUnconfirmed, setRemovalOutcomeUnconfirmed] =
+    useState(false)
 
   const removeMutation = useMutation({
     mutationFn: async (agentUuid: string) => {
@@ -252,13 +269,20 @@ function AgentFleetContent({
     },
     networkMode: "always",
     onError: (error) => {
+      const errorKey = getAgentRemovalErrorKey(error, removalOutcomeUnconfirmed)
+      if (
+        errorKey === "agentAccess.removeOutcomeUnknown" &&
+        !removalOutcomeUnconfirmed
+      )
+        setRemovalOutcomeUnconfirmed(true)
       toast.error(
-        t(getAgentRemovalErrorKey(error), {
+        t(errorKey, {
           name: removeTarget?.name ?? "",
         })
       )
     },
     onSuccess: async () => {
+      setRemovalOutcomeUnconfirmed(false)
       setRemoveTarget(null)
       await Promise.allSettled([
         queryClient.invalidateQueries({ queryKey: ["agents", spaceId] }),
@@ -472,6 +496,7 @@ function AgentFleetContent({
                 onRemove={
                   canManage
                     ? () => {
+                        setRemovalOutcomeUnconfirmed(false)
                         removeMutation.reset()
                         setRemoveTarget({
                           uuid: agent.uuid,
@@ -505,6 +530,7 @@ function AgentFleetContent({
         open={!!removeTarget}
         onOpenChange={(open) => {
           if (!open && !removeMutation.isPending) {
+            setRemovalOutcomeUnconfirmed(false)
             removeMutation.reset()
             setRemoveTarget(null)
           }
@@ -535,9 +561,15 @@ function AgentFleetContent({
               role="alert"
               className="rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2 text-sm text-destructive"
             >
-              {t(getAgentRemovalErrorKey(removeMutation.error), {
-                name: removeTarget?.name ?? "",
-              })}
+              {t(
+                getAgentRemovalErrorKey(
+                  removeMutation.error,
+                  removalOutcomeUnconfirmed
+                ),
+                {
+                  name: removeTarget?.name ?? "",
+                }
+              )}
             </p>
           )}
           <AlertDialogFooter>

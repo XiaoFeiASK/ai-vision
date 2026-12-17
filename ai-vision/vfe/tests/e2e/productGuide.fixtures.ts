@@ -43,6 +43,7 @@ export type FixtureState = {
   agentRemovalAttempts?: number
   agentRemovalFailures?: number
   agentRemovalLostResponses?: number
+  agentRemovalFailureStatus?: number
   agentRemoved?: boolean
   keyWrites?: number
   markWrites?: number
@@ -549,18 +550,18 @@ export function guideFixture(
         networkError: "connectionreset",
       }
     }
-    if (state.agentRemoved)
-      return {
-        status: 400,
-        body: { code: 1011, message: "Agent 已处于移除状态" },
-      }
     if (
       state.agentRemovalAttempts - (state.agentRemovalLostResponses ?? 0) <=
       (state.agentRemovalFailures ?? 0)
     )
       return {
-        status: 503,
+        status: state.agentRemovalFailureStatus ?? 503,
         body: { code: 5001, message: "Fixture Agent removal failed" },
+      }
+    if (state.agentRemoved)
+      return {
+        status: 400,
+        body: { code: 1011, message: "Agent 已处于移除状态" },
       }
     state.agentRemoved = true
     return ok({})
