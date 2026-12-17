@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"time"
 )
@@ -131,7 +132,7 @@ func EnvFilePath() string { return filepath.Join(Dir(), "env.sh") }
 
 // Load reads config.json, returning an empty file when it does not exist.
 func Load() (*File, error) {
-	f := &File{Profiles: map[string]Profile{}, ActiveProfile: DefaultName, path: Path()}
+	f := &File{Profiles: map[string]Profile{}, path: Path()}
 	b, err := os.ReadFile(f.path)
 	if os.IsNotExist(err) {
 		return f, nil
@@ -145,9 +146,6 @@ func Load() (*File, error) {
 	if f.Profiles == nil {
 		f.Profiles = map[string]Profile{}
 	}
-	if f.ActiveProfile == "" {
-		f.ActiveProfile = DefaultName
-	}
 	f.path = Path()
 	for name, p := range f.Profiles {
 		// Old flat profiles belong to their original space, never the next space.
@@ -157,6 +155,7 @@ func Load() (*File, error) {
 		p.SelectSpace(p.SpaceID)
 		f.Profiles[name] = p
 	}
+	f.ensureActive()
 	return f, nil
 }
 
@@ -221,11 +220,33 @@ func AtomicWrite(path string, b []byte) error {
 	return replaceFile(f.Name(), path)
 }
 
-// Active returns the active profile name.
-func (f *File) Active() string {
-	if f.ActiveProfile == "" {
-		return DefaultName
+// ensureActive keeps the active profile pointer valid. Prefer "default" when
+// present, then the first remaining name, and leave the selection empty when
+// no profiles exist.
+func (f *File) ensureActive() {
+	if f.ActiveProfile != "" {
+		if _, ok := f.Profiles[f.ActiveProfile]; ok {
+			return
+		}
 	}
+	if _, ok := f.Profiles[DefaultName]; ok {
+		f.ActiveProfile = DefaultName
+		return
+	}
+	if len(f.Profiles) == 0 {
+		f.ActiveProfile = ""
+		return
+	}
+	names := make([]string, 0, len(f.Profiles))
+	for name := range f.Profiles {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	f.ActiveProfile = names[0]
+}
+
+// Active returns the active profile name, or "" when no profile is selected.
+func (f *File) Active() string {
 	return f.ActiveProfile
 }
 
@@ -263,9 +284,7 @@ func (f *File) Delete(name string) bool {
 		return false
 	}
 	delete(f.Profiles, name)
-	if f.ActiveProfile == name {
-		f.ActiveProfile = DefaultName
-	}
+	f.ensureActive()
 	return true
 }
 
@@ -355,6 +374,32 @@ func WriteEnvFile(name string, p Profile) error {
 // RemoveEnvFile deletes ~/.aivision/env.sh (used by logout).
 func RemoveEnvFile() { _ = os.Remove(EnvFilePath()) }
 
+// SyncEnvFile refreshes an existing shell export for the active profile. When
+// no profile remains, it removes any existing export and the managed shell
+// block independently. Absent exports are never created.
+func SyncEnvFile(f *File) (refreshed, removed bool, shellRC string, err error) {
+	p, hasProfile := f.Get("")
+	if !hasProfile {
+		if _, statErr := os.Stat(EnvFilePath()); statErr == nil {
+			RemoveEnvFile()
+			removed = true
+		} else if !os.IsNotExist(statErr) {
+			return false, false, "", statErr
+		}
+		shellRC, err = RemoveShellBlock()
+		return false, removed, shellRC, err
+	}
+	if _, statErr := os.Stat(EnvFilePath()); os.IsNotExist(statErr) {
+		return false, false, "", nil
+	} else if statErr != nil {
+		return false, false, "", statErr
+	}
+	if err := WriteEnvFile(f.Active(), p); err != nil {
+		return false, false, "", err
+	}
+	return true, false, "", nil
+}
+
 // --- managed shell rc block --------------------------------------------------
 
 // ShellRCPath returns the rc file to install the source block into, based on
@@ -421,8 +466,7 @@ func InstallShellBlock() (string, error) {
 	return rc, nil
 }
 
-// RemoveShellBlock strips the managed block from the rc (used by logout). It is
-// a no-op when the rc or the block is absent.
+// RemoveShellBlock returns the rc path only when it removes this configuration's block.
 func RemoveShellBlock() (string, error) {
 	rc := ShellRCPath()
 	if rc == "" {
@@ -430,14 +474,14 @@ func RemoveShellBlock() (string, error) {
 	}
 	existing, err := os.ReadFile(rc)
 	if os.IsNotExist(err) {
-		return rc, nil
+		return "", nil
 	}
 	if err != nil {
 		return rc, err
 	}
 	updated := replaceBlock(string(existing), "")
 	if updated == string(existing) {
-		return rc, nil
+		return "", nil
 	}
 	if err := os.WriteFile(rc, []byte(updated), 0o644); err != nil {
 		return rc, err
@@ -446,11 +490,14 @@ func RemoveShellBlock() (string, error) {
 }
 
 // replaceBlock swaps the region between the markers (inclusive) with block, or
-// appends block when no markers exist. An empty block removes the region.
+// appends block when no markers exist. An empty block removes only a matching export.
 func replaceBlock(content, block string) string {
 	i := strings.Index(content, shellBlockBegin)
 	j := strings.Index(content, shellBlockEnd)
 	if i >= 0 && j > i {
+		if block == "" && !shellBlockOwnedByCurrentConfig(content[i:j]) {
+			return content
+		}
 		rest := strings.TrimPrefix(content[j+len(shellBlockEnd):], "\n")
 		before := strings.TrimRight(content[:i], "\n")
 		if block == "" {
@@ -471,6 +518,67 @@ func replaceBlock(content, block string) string {
 		return block
 	}
 	return strings.TrimRight(content, "\n") + "\n\n" + block
+}
+
+// shellBlockOwnedByCurrentConfig reports whether the managed block sources the
+// current configuration's env.sh, including through an alias of its directory.
+func shellBlockOwnedByCurrentConfig(region string) bool {
+	path, ok := shellBlockEnvPath(region)
+	if !ok || filepath.Base(path) != filepath.Base(EnvFilePath()) {
+		return false
+	}
+	if filepath.Clean(filepath.Dir(path)) == filepath.Clean(Dir()) {
+		return true
+	}
+	blockDir, err := os.Stat(filepath.Dir(path))
+	if err != nil {
+		return false
+	}
+	currentDir, err := os.Stat(Dir())
+	if err != nil {
+		return false
+	}
+	return os.SameFile(blockDir, currentDir)
+}
+
+// shellBlockEnvPath extracts the env.sh path from a generated source line.
+func shellBlockEnvPath(region string) (string, bool) {
+	for _, line := range strings.Split(region, "\n") {
+		line = strings.TrimSpace(line)
+		for offset := 0; ; {
+			idx := strings.Index(line[offset:], "source ")
+			if idx < 0 {
+				break
+			}
+			start := offset + idx + len("source ")
+			if path, ok := unquoteShell(strings.TrimSpace(line[start:])); ok {
+				return path, true
+			}
+			offset = start
+		}
+	}
+	return "", false
+}
+
+// unquoteShell reverses shellQuote for a complete single-quoted argument.
+func unquoteShell(s string) (string, bool) {
+	if len(s) < 2 || s[0] != '\'' || s[len(s)-1] != '\'' {
+		return "", false
+	}
+	var b strings.Builder
+	for i := 1; i < len(s)-1; {
+		if s[i] != '\'' {
+			b.WriteByte(s[i])
+			i++
+			continue
+		}
+		if !strings.HasPrefix(s[i:], `'\''`) {
+			return "", false
+		}
+		b.WriteByte('\'')
+		i += len(`'\''`)
+	}
+	return b.String(), true
 }
 
 // shellQuote wraps s in single quotes, escaping embedded single quotes.

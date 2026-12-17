@@ -55,6 +55,9 @@ func Open(name string) (*Client, config.Profile, error) {
 	}
 	if name == "" {
 		name = f.Active()
+		if name == "" {
+			return nil, config.Profile{}, fmt.Errorf("no active profile; run: aiv auth login --endpoint URL --email EMAIL")
+		}
 	}
 	p, ok := f.Get(name)
 	if !ok || p.Account == nil {
@@ -125,6 +128,9 @@ func Login(ctx context.Context, profile, endpoint, email, name, password string,
 	err = config.Locked(ctx, func(f *config.File) error {
 		if profile == "" {
 			profile = f.Active()
+			if profile == "" {
+				profile = config.DefaultName
+			}
 		}
 		s := newSession(ep, nil)
 		path := "/api/v1/auth/login"
