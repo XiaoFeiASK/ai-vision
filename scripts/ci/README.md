@@ -161,10 +161,16 @@ parent latency below 100 ms.
 Daily and formal release source jobs measure hook latency before the remaining
 Rust suites. Each benchmark runs once and must pass. The Linux Daily runner
 requires Codex PreToolUse parent p95 below 65 ms. On formal Linux release
-runs the limit is 50 ms. On macOS release
-runners, the Codex delayed-worker startup test requires the parent to return
-in under 120 ms, ahead of the injected 150 ms delay, and verifies that the
-queue drains. Claude PreToolUse requires internal p95 below 100 ms and process
+runs the limit is 50 ms.
+
+The Codex delayed-worker test warms the executable in a separate session and
+waits for its queue to drain. It then measures one fresh session with a 150 ms
+worker startup delay. The parent must return in under 50 ms on Linux, 100 ms
+on Windows debug builds and 120 ms on macOS release runners. Both sessions
+must enqueue the event, record one worker event and drain their own queue
+within five seconds. The test logs parent phase timings for both sessions.
+
+Claude PreToolUse requires internal p95 below 100 ms and process
 wall p95 below 120 ms on macOS release runners. Codex PreToolUse p95 remains
 strictly below 50 ms. For the 1 MiB handoff, parent latency must be below
 100 ms on Linux and below 200 ms on macOS release runners.

@@ -222,6 +222,74 @@ class PrimaryAgentIOTests(SimpleTestCase):
             self.assertEqual(preview["outputSource"]["spanId"], "agent")
             self.assertEqual(preview["outputSource"]["rule"], OUTPUT_RULE)
 
+    def test_direct_responses_output_array_ignores_tool_call_preambles(self):
+        preamble = {
+            "type": "message",
+            "role": "assistant",
+            "content": [
+                {"type": "output_text", "text": "I'll check the release status first."}
+            ],
+        }
+        tool_call = {
+            "type": "function_call",
+            "name": "lookup_release",
+            "arguments": '{"version":"0.8.0","marker":"arguments-are-not-answers"}',
+            "status": "completed",
+        }
+        tool_result = {
+            "type": "function_call_output",
+            "call_id": "call_release",
+            "output": "tool-result-is-not-an-answer",
+        }
+        final = {
+            "type": "message",
+            "role": "assistant",
+            "content": [{"type": "output_text", "text": "The release is ready."}],
+        }
+        pending_items = [preamble, tool_call, tool_result]
+        final_items = [*pending_items, final]
+        for label, items, expected in (
+            ("pending", pending_items, None),
+            ("final", final_items, "The release is ready."),
+        ):
+            for encoded in (False, True):
+                with self.subTest(label=label, encoded=encoded):
+                    output_value = json.dumps(items) if encoded else items
+                    detail = agent_tree(
+                        agent_extra={"langfuse.observation.output": output_value}
+                    )
+                    if expected is None:
+                        self.assert_views_leave_io_unresolved(detail)
+                        trace = project_native_trace(detail, project_id="space")
+                        self.assertNotIn("ioSources", trace)
+                    else:
+                        detail["spans"][0]["attributes"][
+                            "langfuse.session.id"
+                        ] = "session-primary"
+                        trace = project_native_trace(detail, project_id="space")
+                        self.assertEqual(trace["output"], expected)
+                        self.assertEqual(
+                            trace["ioSources"]["output"],
+                            {"spanId": "agent", "rule": OUTPUT_RULE},
+                        )
+                        trace_preview = NativeTraceWindow(
+                            [detail], project_id="space", include_previews=True
+                        ).list({"fields": ["ioPreview"]})["data"][0]["ioPreview"]
+                        session_preview = CanonicalSessionWindow.from_details(
+                            [detail], project_id="space"
+                        ).list({"session_semantics": "canonical-trace-v1"})[
+                            "data"
+                        ][0]["ioPreview"]
+                        for preview in (trace_preview, session_preview):
+                            rendered = json.loads(preview["output"])["content"]
+                            self.assertEqual(rendered, expected)
+                            self.assertNotIn("I'll check", rendered)
+                            self.assertNotIn("arguments-are-not-answers", rendered)
+                            self.assertNotIn("tool-result-is-not-an-answer", rendered)
+                            self.assertEqual(
+                                preview["outputSource"]["rule"], OUTPUT_RULE
+                            )
+
     def assert_views_leave_io_unresolved(self, detail):
         detail["spans"][0]["attributes"]["langfuse.session.id"] = "session-primary"
         trace = project_native_trace(detail, project_id="space")
@@ -759,6 +827,7 @@ class PrimaryAgentIOTests(SimpleTestCase):
         for semantics in (
             "native-trace-summary-v25-content-visibility",
             "native-trace-summary-v26-primary-agent-io",
+            "native-trace-summary-v27-primary-agent-io",
         ):
             with self.subTest(semantics=semantics):
                 previous = json.dumps(

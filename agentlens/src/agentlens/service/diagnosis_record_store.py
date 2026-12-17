@@ -772,7 +772,6 @@ class DiagnosisRecordStore:
         diagnoser_col = self._c("attributes.diagnoser_uuid")
         task_col = self._c("attributes.task_uuid")
         exp_ver_col = self._c("attributes.exp_ver_id")
-        model_col = self._c("attributes.model")
         if len(job_uuids) == 1:
             where = [*self._base_where(), f"{job_col} = '{_esc(job_uuids[0])}'"]
         else:
@@ -808,33 +807,34 @@ class DiagnosisRecordStore:
         if exp_ver_ids:
             clauses = [f"{exp_ver_col} LIKE '%|{value}|%'" for value in exp_ver_ids]
             where.append("(" + " OR ".join(clauses) + ")")
-        if isinstance(model, list):
-            models = list(dict.fromkeys(_esc(value.strip()) for value in model if value.strip()))
-        elif isinstance(model, str) and model.strip():
-            models = [_esc(model.strip())]
-        else:
-            models = []
-        if models:
-            clauses = []
-            for value in models:
-                if value == "missing_model":
-                    clauses.append(f"{model_col} = ''")
-                else:
-                    clauses.append(f"{model_col} = '{value}'")
-            # Empty model is a compatibility view over rows written before the
-            # promoted column existed; leave that predicate to the in-memory
-            # pass so NULL/absent historical values are also included.
-            if not all(value == "missing_model" for value in models):
-                where.append(clauses[0] if len(clauses) == 1 else "(" + " OR ".join(clauses) + ")")
+        model_values = [model] if isinstance(model, str) else model or []
+        models = {value.strip() for value in model_values if value.strip()}
+        if "missing_model" in models:
+            models.remove("missing_model")
+            models.add("")
         where += self._record_time_where(start_time, end_time, task_uuid=task_uuid)
 
         def _query(columns: tuple[str, ...]) -> list[dict[str, Any]]:
-            selected = ", ".join(self.dialect.select_col(column) for column in columns)
-            sql = (
-                f"SELECT {selected} FROM {self.table} WHERE "
-                + " AND ".join(where)
-                + f" LIMIT {_RECORD_LIST_QUERY_LIMIT}"
+            # Preserve SQL NULL and JSON null until list items normalize both to "".
+            model_col = self.dialect.nullable_text_col("attributes.model")
+            selected = ", ".join(
+                f"{model_col} AS `attributes.model`"
+                if column == "attributes.model"
+                else self.dialect.select_col(column)
+                for column in columns
             )
+            sql = f"SELECT {selected} FROM {self.table} WHERE " + " AND ".join(where)
+            parameters = {}
+            if models and "attributes.model" in columns:
+                parameters = {f"model_{i}": value for i, value in enumerate(sorted(models))}
+                placeholders = ", ".join(f":{key}" for key in parameters)
+                predicate = f"{model_col} IN ({placeholders})"
+                if "" in models:
+                    predicate = f"({predicate} OR {model_col} IS NULL)"
+                sql += f" AND {predicate}"
+            sql += f" LIMIT {_RECORD_LIST_QUERY_LIMIT}"
+            if parameters:
+                return self.reader.query(sql, parameters=parameters)
             return self.reader.query(sql)
 
         columns = list(_LIST_COLUMNS)
@@ -849,7 +849,7 @@ class DiagnosisRecordStore:
                     raise
                 if exp_ver_ids and missing == "attributes.exp_ver_id":
                     return [], 0
-                if models and missing == "attributes.model":
+                if models and "" not in models and missing == "attributes.model":
                     return [], 0
                 if missing not in columns:
                     raise
@@ -883,14 +883,7 @@ class DiagnosisRecordStore:
                 if any(f"|{value}|" in item.exp_ver_id for value in exp_ver_ids)
             ]
         if models:
-            items = [
-                item
-                for item in items
-                if any(
-                    item.model == "" if value == "missing_model" else item.model == value
-                    for value in models
-                )
-            ]
+            items = [item for item in items if item.model in models]
         if category is None and frozen_diagnoser_by_task is not None:
             items = [
                 item

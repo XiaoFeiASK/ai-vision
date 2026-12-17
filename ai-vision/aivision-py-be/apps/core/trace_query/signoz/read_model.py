@@ -29,7 +29,7 @@ def projection_context(prices=None):
         prices = getattr(settings, "AIVISION_MODEL_PRICES", [])
     # Previously truncated previews can lose the attachment descriptor needed
     # for redaction. Regenerate them from source before they can be reused.
-    data = {"semantics": "native-trace-summary-v27-primary-agent-io", "prices": prices}
+    data = {"semantics": "native-trace-summary-v28-responses-final-output", "prices": prices}
     return hashlib.sha256(json.dumps(data, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
 
 
