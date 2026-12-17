@@ -2891,6 +2891,8 @@
     "removeDescription": "削除すると {{name}} はエージェントチャンネルに表示されなくなります。マーケットからいつでも再追加でき、過去のデータには影響しません。",
     "removeCollectionHint": "データ収集も停止する場合は、CLI の接続コマンドの install を uninstall に置き換えて実行してください。",
     "confirmRemove": "削除を確定",
+    "retryRemove": "削除を再試行",
+    "removeFailed": "{{name}} を削除できませんでした。エージェントチャンネルにまだ残っています。再試行するかキャンセルしてください。",
     "removed": "削除しました",
     "pending": "インストール待ち",
     "connected": "接続済み",

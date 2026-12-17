@@ -40,6 +40,9 @@ export type FixtureState = {
   diagnoseModes?: ("rule" | "llm")[]
   submittedDiagnoser?: string
   creates?: number
+  agentRemovalAttempts?: number
+  agentRemovalFailures?: number
+  agentRemoved?: boolean
   keyWrites?: number
   markWrites?: number
   savedFramework?: string | null
@@ -354,7 +357,7 @@ export function guideFixture(
                   ? { onboarding_demo: { sample_digest: "test-demo" } }
                   : {}),
               },
-              status: 1,
+              status: state.agentRemoved ? 0 : 1,
             },
             ...(state.secondApp
               ? [
@@ -371,7 +374,9 @@ export function guideFixture(
                 ]
               : []),
           ],
-      disabled_agents: [],
+      disabled_agents: state.agentRemoved
+        ? [{ uuid: guideAgent, agent_product: "langfuse" }]
+        : [],
       agent_types: [
         {
           agent_product: "langfuse",
@@ -522,6 +527,19 @@ export function guideFixture(
       if (framework === null || typeof framework === "string")
         state.savedFramework = framework
     }
+    return ok({})
+  }
+  if (
+    path === `/api/v1/spaces/${guideSpace}/agents/${guideAgent}/disable` &&
+    method === "POST"
+  ) {
+    state.agentRemovalAttempts = (state.agentRemovalAttempts ?? 0) + 1
+    if (state.agentRemovalAttempts <= (state.agentRemovalFailures ?? 0))
+      return {
+        status: 503,
+        body: { code: 5001, message: "Fixture Agent removal failed" },
+      }
+    state.agentRemoved = true
     return ok({})
   }
   if (path.endsWith("/datasource-config"))

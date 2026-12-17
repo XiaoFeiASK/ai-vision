@@ -2923,6 +2923,8 @@
     "removeDescription": "移除后，{{name}} 将不再出现在你的 Agent 频道中。可随时在 Agent 市场加回，历史数据不受影响。",
     "removeCollectionHint": "如需同时停止数据采集，请将 CLI 接入命令中的 install 改为 uninstall 后执行。",
     "confirmRemove": "确认移除",
+    "retryRemove": "重试移除",
+    "removeFailed": "无法移除 {{name}}。它仍在你的 Agent 频道中，请重试或取消。",
     "removed": "已移除",
     "pending": "待安装",
     "connected": "已接入",

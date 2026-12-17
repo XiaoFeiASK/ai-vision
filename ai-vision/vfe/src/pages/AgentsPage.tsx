@@ -211,6 +211,7 @@ function AgentFleetContent({
   const spaceId = currentSpace?.id ?? ""
   const canManage = currentSpace?.permissions.includes("agent.manage") ?? false
   const queryClient = useQueryClient()
+  const { t } = useTranslation()
 
   const [removeTarget, setRemoveTarget] = useState<{
     uuid: string
@@ -227,6 +228,12 @@ function AgentFleetContent({
         )
       )
     },
+    networkMode: "always",
+    onError: () => {
+      toast.error(
+        t("agentAccess.removeFailed", { name: removeTarget?.name ?? "" })
+      )
+    },
     onSuccess: async () => {
       setRemoveTarget(null)
       await Promise.allSettled([
@@ -236,7 +243,6 @@ function AgentFleetContent({
       onRefresh()
     },
   })
-  const { t } = useTranslation()
   const agentTypeNameMap = new Map(
     agentTypes.flatMap((agentType) => {
       const label = resolveAgentDisplayName(agentType.agent_product, [
@@ -441,7 +447,8 @@ function AgentFleetContent({
                 }
                 onRemove={
                   canManage
-                    ? () =>
+                    ? () => {
+                        removeMutation.reset()
                         setRemoveTarget({
                           uuid: agent.uuid,
                           name: displayName,
@@ -449,6 +456,7 @@ function AgentFleetContent({
                           isBuiltin:
                             !!identity || isBuiltIn(agent.agent_product),
                         })
+                      }
                     : undefined
                 }
               />
@@ -471,7 +479,12 @@ function AgentFleetContent({
       {/* Remove confirmation dialog */}
       <AlertDialog
         open={!!removeTarget}
-        onOpenChange={(open) => !open && setRemoveTarget(null)}
+        onOpenChange={(open) => {
+          if (!open && !removeMutation.isPending) {
+            removeMutation.reset()
+            setRemoveTarget(null)
+          }
+        }}
       >
         <AlertDialogContent>
           <AlertDialogHeader>
@@ -493,10 +506,23 @@ function AgentFleetContent({
               </div>
             </AlertDialogDescription>
           </AlertDialogHeader>
+          {removeMutation.isError && (
+            <p
+              role="alert"
+              className="rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2 text-sm text-destructive"
+            >
+              {t("agentAccess.removeFailed", {
+                name: removeTarget?.name ?? "",
+              })}
+            </p>
+          )}
           <AlertDialogFooter>
-            <AlertDialogCancel>{t("common.cancel")}</AlertDialogCancel>
+            <AlertDialogCancel disabled={removeMutation.isPending}>
+              {t("common.cancel")}
+            </AlertDialogCancel>
             <AlertDialogAction
-              onClick={() => {
+              onClick={(event) => {
+                event.preventDefault()
                 if (removeTarget) removeMutation.mutate(removeTarget.uuid)
               }}
               disabled={removeMutation.isPending}
@@ -505,7 +531,11 @@ function AgentFleetContent({
               {removeMutation.isPending && (
                 <Loader2 className="mr-1 size-3.5 animate-spin" />
               )}
-              {t("agentAccess.confirmRemove")}
+              {t(
+                removeMutation.isError
+                  ? "agentAccess.retryRemove"
+                  : "agentAccess.confirmRemove"
+              )}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

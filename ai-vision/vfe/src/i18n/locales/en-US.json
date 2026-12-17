@@ -2931,6 +2931,8 @@
     "removeDescription": "After removal, {{name}} will no longer appear in your Agent channel. You can add it back from Agent Market at any time, and historical data will remain available.",
     "removeCollectionHint": "To stop data collection as well, replace install with uninstall in the CLI onboarding command and run it.",
     "confirmRemove": "Remove",
+    "retryRemove": "Retry removal",
+    "removeFailed": "Couldn't remove {{name}}. It is still in your Agent channel. Try again or cancel.",
     "removed": "Removed",
     "pending": "Pending installation",
     "connected": "Connected",
