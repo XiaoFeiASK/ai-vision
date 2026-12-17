@@ -21,37 +21,17 @@ Every trace in a job transitions across explicit, non-overlapping delivery state
 | `absent_after_write` | Independent RFC 0004 deletion marker or confirmed accepted write remaining absent after settling + bounded retries (never increments the 5-mismatch circuit breaker) |
 | `source_changed` | Source content diverged from frozen `expectation.payload_digest` during recovery/retry |
 
-### Example Progress Payload (`GET …/telemetry-imports/<job_uuid>`)
+### Progress during import
 
-```json
-{
-  "code": 0,
-  "message": "success",
-  "data": {
-    "job_uuid": "9c3a9f30-7a56-4d7c-9e42-111111111111",
-    "source_type": "langfuse",
-    "job_state": "running",
-    "target_agent_uuid": "00000000-0000-4000-8000-000000000309",
-    "source_namespace": {
-      "source_type": "langfuse",
-      "canonical_source_origin": "https://langfuse.example.internal",
-      "source_project_id": "proj-alpha-v3",
-      "target_agent_uuid": "00000000-0000-4000-8000-000000000309"
-    },
-    "counts": {
-      "discovered_traces": 8,
-      "fetched_traces": 7,
-      "accepted_unverified": 3,
-      "verified": 2,
-      "already_present": 0,
-      "non_success": 1
-    },
-    "circuit_breaker_tripped": false,
-    "pause_reason": null,
-    "verified_traces_available": true
-  }
-}
-```
+Use the [job detail response](API.md#job-detail-example) for progress. It uses
+`uuid`, `state`, `counters`, and `delivery_breakdown`. The report uses
+`job_uuid`, `job_state`, `counts`, and `delivery`. The report groups both
+`discovered` and `pending_dispatch` under `pending`. A Trace with no source
+assessment yet contributes to delivery counts only.
+
+All three reads require Space Admin access and enforce Agent ownership in
+Personal Spaces. They remain available when execution is disabled. They
+read the authorized job and its journal without probing the source.
 
 ## 2. Verified Traces Navigation (`GET …/verified-traces`)
 
@@ -64,9 +44,13 @@ Produced by `list_verified_traces(job, store, cursor=..., limit=..., mapped_sess
 - Navigation bounds (`navigation_from_ms`, `navigation_to_ms`) are rounded outward from nanosecond observations (`start` floored to ms, exclusive `to` set to `(observed_end_ns // 1_000_000) + 1` so `to_ms * 1_000_000 > observed_end_ns`, covering zero-duration spans even on exact millisecond boundaries).
 - `status` distinguishes:
   - `verified_available` — at least one verified write exists in this job (enabled immediately during running imports as soon as the first eligible trace verifies).
-  - `pending_verification` — no verified writes yet while traces remain pending/accepted or job is active (including `cancelling`, while in-flight requests may still be settling).
-  - `unchanged_only` — successful terminal replay (`job_state == "completed"`) where all eligible traces were `already_present` pre-send (`already_present_count > 0`, `non_success_count == 0`, and zero pending/verified writes).
+  - `pending_verification` — the job is active and has no verified writes yet. This includes `cancelling` while in-flight requests settle. Pending rows on a cancelled or closed job cannot keep it waiting.
+  - `unchanged_only` — successful replay (`execution_outcome == "completed"`, including after close) where all eligible traces were `already_present` pre-send (`already_present_count > 0`, `non_success_count == 0`, and zero pending/verified writes).
   - `no_verified_writes` — terminal job with zero verified writes that is not a pure successful unchanged replay (including `cancelled`, `failed`, `completed_with_errors`, and mixed `already_present` + failure/uncertainty jobs; inspect `already_present_count` and `non_success_count` alongside the compact report).
+
+Invalid, repeated, or unknown filter parameters return HTTP 400. A verified
+row with missing or inverted observed bounds returns HTTP 409
+(`telemetry_import_bounds_unavailable`). Do not substitute the job window.
 
 ### Example `GET …/verified-traces?limit=2` Response
 
@@ -122,6 +106,37 @@ Produced by `build_compact_report(job, store, non_success_id_cap=200)`.
 - `verified_totals` sums spans and known tokens over **only** `verified` traces (never `already_present`, `accepted_unverified`, or failed traces), preserving `null` (unknown) vs `0` and explicit `usage_coverage`.
 - Never includes succeeded trace IDs, credentials, or raw trace payloads.
 
+The Django implementation reads the frozen usage fields in pages of 500.
+`job_state` tracks the lifecycle. `execution_outcome` records `completed`,
+`completed_with_errors`, `failed` or `cancelled`. It is null during execution
+and for an untouched cancellation or unknown prior outcome. Close saves the outcome on the job
+in the same transaction that sets `job_state` to `closed`. A successful
+unchanged replay retains its navigation status until journal expiry.
+
+`anomalies` includes the adapter's three Trace I/O placement counters when
+recorded, with the prefix `trace_io_placement:` and suffix `single_parentless`,
+`earliest_parentless` or `earliest_observation`.
+
+Manual close saves a compact snapshot in `report_summary.compact_report`
+after credential erasure commits. Closing an untouched draft does not
+create a snapshot or trigger a replay warning.
+A saved snapshot remains readable after journal expiry. Without a snapshot,
+an expired journal returns HTTP 410, including while pruning is in progress.
+A worker that closes jobs in bulk must save each job's prior state in
+`report_summary.execution_outcome` when closing and call `persist_closed_report(job_id)`
+after commit and before pruning. The helper retries one transient database
+error. If the process exits during that callback or the retry fails, call
+`apps.core.telemetry_import.journal.persist_closed_report(job_id)` again with
+the internal job primary key during the retention period. The helper is
+idempotent and never needs source credentials.
+
+The current job schema does not record a worker start time or per-stage
+batch counters. In that case `started_at` is null and `batch_audit.by_stage`
+is empty. Job totals use recorded request, partial acceptance, timeout,
+retry and backoff counters. The version identifies the build generating
+the report. If no Scores audit is recorded, the count is null with reason
+`scores_count_unavailable`.
+
 ### Example `GET …/report` Response
 
 ```json
@@ -142,6 +157,7 @@ Produced by `build_compact_report(job, store, non_success_id_cap=200)`.
     "mapping_version": 1,
     "id_scheme": 1,
     "job_state": "completed_with_errors",
+    "execution_outcome": "completed_with_errors",
     "window": {
       "from": "2026-11-10T00:00:00Z",
       "to": "2026-11-11T00:00:00Z"

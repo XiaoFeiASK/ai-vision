@@ -689,8 +689,11 @@ class TelemetryImportAPITests(TestCase):
         peer = self.job()
         for action, state in (("cancel", State.CANCELLED), ("close", State.CLOSED)):
             with self.subTest(state=state):
-                response = self.action(draft, action)
+                with self.captureOnCommitCallbacks(execute=True):
+                    response = self.action(draft, action)
                 self.assertEqual(response.status_code, 200, response.data)
+                draft.refresh_from_db()
+                self.assertEqual(draft.report_summary, {})
                 self.assertEqual(response.data["data"]["state"], state)
                 response = self.action(peer, "check")
                 self.assertEqual(response.status_code, 200, response.data)
@@ -1501,7 +1504,10 @@ class TelemetryImportAPITests(TestCase):
         closed = TelemetryImportJob.objects.get(pk=job.pk)
         self.assertEqual(closed.state, State.CLOSED)
         self.assertEqual(closed.credentials_ciphertext, "")
-        self.assertEqual(closed.report_summary, job.report_summary)
+        self.assertEqual(
+            closed.report_summary,
+            {**job.report_summary, "execution_outcome": State.CANCELLED},
+        )
         self.assertEqual(closed.counters, job.counters)
         self.assertEqual(closed.last_error_code, job.last_error_code)
         self.assertEqual(closed.last_error_message, job.last_error_message)

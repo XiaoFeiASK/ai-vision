@@ -1,9 +1,11 @@
 from datetime import UTC
 
 from django.db.models import Count
+from django.utils import timezone
 from django.views.decorators.debug import sensitive_variables
 from rest_framework import serializers
 from rest_framework.exceptions import ParseError
+from rest_framework.response import Response
 from rest_framework.throttling import UserRateThrottle
 from rest_framework.views import APIView
 
@@ -12,8 +14,21 @@ from apps.core.permissions.space import require_space_permission
 from apps.core.telemetry_import import service
 from apps.core.telemetry_import.contracts import UnsupportedSourceTypeError
 from apps.core.telemetry_import.credentials import JobCredentialsError
+from apps.core.telemetry_import.journal import (
+    DjangoJournalStore,
+    compact_report,
+    report_metadata,
+)
 from apps.core.telemetry_import.preflight import build_readiness_payload
 from apps.core.telemetry_import.registry import get_default_registry
+from apps.core.telemetry_import.report import (
+    DEFAULT_VERIFIED_PAGE_LIMIT,
+    MAX_VERIFIED_PAGE_LIMIT,
+    JournalExpiredError,
+    NavigationBoundsUnavailable,
+    build_audit_export_response,
+    list_verified_traces,
+)
 
 from .common import StandardPagination, error_response, success_response
 
@@ -150,6 +165,10 @@ class TelemetryImportView(APIView):
         ).space
 
     def handle_exception(self, exc):
+        if isinstance(exc, JournalExpiredError):
+            return Response(exc.to_api_error(), status=exc.http_status)
+        if isinstance(exc, NavigationBoundsUnavailable):
+            exc = service.ImportJobError("telemetry_import_bounds_unavailable", 409)
         if isinstance(exc, service.ImportJobError):
             data = {"error_key": exc.error_key}
             if exc.blockers is not None:
@@ -247,3 +266,61 @@ class TelemetryImportActionView(TelemetryImportView):
                 self.space, request.user, job_uuid, self.action
             )
         return success_response(_job_payload(job, detail=True))
+
+
+class VerifiedTraceQuery(serializers.Serializer):
+    cursor = serializers.RegexField(r"\A[0-9]{1,19}\Z", required=False)
+    limit = serializers.IntegerField(
+        min_value=1,
+        max_value=MAX_VERIFIED_PAGE_LIMIT,
+        default=DEFAULT_VERIFIED_PAGE_LIMIT,
+    )
+    mapped_session_id = serializers.RegexField(
+        r"\Aimp1-[0-9a-f]{64}\Z", required=False, trim_whitespace=False
+    )
+
+    def validate_cursor(self, value):
+        if int(value) > 2**63 - 1:
+            raise serializers.ValidationError("Invalid cursor")
+        return value
+
+
+class TelemetryImportReportView(TelemetryImportView):
+    def get(self, request, space_id, job_uuid):
+        job = service.get_job(self.space, request.user, job_uuid)
+        return success_response(compact_report(job))
+
+
+class TelemetryImportVerifiedTracesView(TelemetryImportView):
+    def get(self, request, space_id, job_uuid):
+        job = service.get_job(self.space, request.user, job_uuid)
+        params = request.query_params
+        # QueryDict treats an empty optional field as omitted, dropping the filter.
+        query = VerifiedTraceQuery(data=params.dict())
+        if not query.is_valid() or any(
+            key not in query.fields or len(params.getlist(key)) != 1 for key in params
+        ):
+            raise service.ImportJobError("invalid_telemetry_import_request")
+        return success_response(
+            list_verified_traces(
+                report_metadata(job),
+                DjangoJournalStore(job),
+                now=timezone.now(),
+                **query.validated_data,
+            )
+        )
+
+
+class TelemetryImportAuditView(TelemetryImportView):
+    def perform_content_negotiation(self, request, force=False):
+        # Success is streamed directly. DRF only renders the JSON error envelope.
+        if request.accepts("application/x-ndjson"):
+            renderer = self.get_renderers()[0]
+            return renderer, renderer.media_type
+        return super().perform_content_negotiation(request, force)
+
+    def get(self, request, space_id, job_uuid):
+        job = service.get_job(self.space, request.user, job_uuid)
+        return build_audit_export_response(
+            report_metadata(job), DjangoJournalStore(job), now=timezone.now()
+        )

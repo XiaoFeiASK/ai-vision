@@ -67,7 +67,9 @@ _NON_SUCCESS_DELIVERY_STATES_SET = frozenset(_NON_SUCCESS_DELIVERY_STATES)
 _ACTIVE_JOB_STATES = frozenset(
     {"draft", "ready", "queued", "running", "pausing", "paused", "cancelling"}
 )
-_SUCCESSFUL_TERMINAL_JOB_STATES = frozenset({"completed"})
+_EXECUTION_OUTCOMES = frozenset(
+    {"completed", "completed_with_errors", "failed", "cancelled"}
+)
 _AUDIT_EXPORT_STATES = frozenset({"verified", "already_present"})
 PERSISTED_PRE_DISPATCH_STATES = frozenset({"discovered", "pending_dispatch"})
 
@@ -86,6 +88,10 @@ def normalize_persisted_delivery_state(raw_state: str) -> str:
     if raw_state in DELIVERY_STATE_VALUES:
         return raw_state
     raise ValueError(f"Invalid delivery_state: {raw_state!r}")
+
+
+class NavigationBoundsUnavailable(ValueError):
+    """A verified row lacks a usable readback window."""
 
 
 class JournalExpiredError(TelemetryImportError):
@@ -174,6 +180,12 @@ class JobReportMetadata:
     job_settings: Mapping[str, Any] = field(default_factory=dict)
     left_behind: Mapping[str, Any] = field(default_factory=dict)
     anomalies: Mapping[str, int] = field(default_factory=dict)
+    closed_from: str | None = None
+
+    @property
+    def execution_outcome(self) -> str | None:
+        state = self.closed_from if self.job_state == "closed" else self.job_state
+        return state if state in _EXECUTION_OUTCOMES else None
 
 
 @dataclass(frozen=True)
@@ -185,7 +197,7 @@ class TraceJournalRecord:
     source_trace_id: str
     mapped_trace_id: str
     delivery_state: str
-    source_completeness: str = "complete"
+    source_completeness: str | None = "complete"
     stage_id: str | None = None
     mapped_session_id: str | None = None
     expected_span_count: int = 0
@@ -202,7 +214,10 @@ class TraceJournalRecord:
     def __post_init__(self) -> None:
         if self.delivery_state not in DELIVERY_STATE_VALUES:
             raise ValueError(f"Invalid delivery_state: {self.delivery_state!r}")
-        if self.source_completeness not in SOURCE_COMPLETENESS_VALUES:
+        if (
+            self.source_completeness is not None
+            and self.source_completeness not in SOURCE_COMPLETENESS_VALUES
+        ):
             raise ValueError(
                 f"Invalid source_completeness: {self.source_completeness!r}"
             )
@@ -406,10 +421,12 @@ def list_verified_traces(
 
     items: list[dict[str, Any]] = []
     for row in page_rows:
-        if row.observed_start_ns is None or row.observed_end_ns is None:
-            raise ValueError(
-                f"Verified trace {row.mapped_trace_id!r} is missing observed nanosecond bounds"
-            )
+        if (
+            row.observed_start_ns is None
+            or row.observed_end_ns is None
+            or row.observed_start_ns > row.observed_end_ns
+        ):
+            raise NavigationBoundsUnavailable("Verified Trace has no usable bounds")
         nav_from_ms, nav_to_ms = navigation_bounds_ms(
             row.observed_start_ns, row.observed_end_ns
         )
@@ -442,12 +459,13 @@ def list_verified_traces(
 
     if verified_count > 0:
         status = "verified_available"
-    elif pending_count > 0 or job.job_state in _ACTIVE_JOB_STATES:
+    elif job.job_state in _ACTIVE_JOB_STATES:
         status = "pending_verification"
     elif (
         already_present_count > 0
+        and pending_count == 0
         and non_success_count == 0
-        and job.job_state in _SUCCESSFUL_TERMINAL_JOB_STATES
+        and job.execution_outcome == "completed"
     ):
         status = "unchanged_only"
     else:
@@ -534,9 +552,8 @@ def build_compact_report(
             delivery_counts[row.delivery_state] = (
                 delivery_counts.get(row.delivery_state, 0) + 1
             )
-            completeness_counts[row.source_completeness] = (
-                completeness_counts.get(row.source_completeness, 0) + 1
-            )
+            if row.source_completeness is not None:
+                completeness_counts[row.source_completeness] += 1
 
             for anomaly_key, anomaly_count in row.anomalies.items():
                 anomalies[str(anomaly_key)] = (
@@ -646,6 +663,7 @@ def build_compact_report(
         "mapping_version": job.mapping_version,
         "id_scheme": job.id_scheme,
         "job_state": job.job_state,
+        "execution_outcome": job.execution_outcome,
         "window": {
             "from": _iso_utc(job.window_from),
             "to": _iso_utc(job.window_to),

@@ -28,6 +28,7 @@ import {
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { useTranslation } from "react-i18next"
 import { useSearchParams } from "react-router-dom"
+import { isTraceBusyError } from "@/agents/traces/tracePreparation"
 import {
   parseTraceContentFilter,
   traceContentQuery,
@@ -726,6 +727,7 @@ export function NativeTraceDetail({
     : ((["enhanced", "raw"] as const).find(
         (mode) => cachedTrace(mode)?.view === "outline"
       ) ?? contentMode)
+  const canReadTrace = !externalTraceData && !!spaceId && !!traceId
   const {
     data,
     dataUpdatedAt,
@@ -747,7 +749,9 @@ export function NativeTraceDetail({
         allowOutline: sourceSystem === "signoz",
         signal,
       }).then(throwOnApiError),
-    enabled: !externalTraceData && !!spaceId && !!traceId,
+    enabled: canReadTrace,
+    // Show offline failures immediately and recheck access on reconnect.
+    networkMode: "offlineFirst",
     gcTime: 0,
     staleTime: 0,
     refetchOnWindowFocus: false,
@@ -831,6 +835,14 @@ export function NativeTraceDetail({
   })
   const statusCode =
     error && "statusCode" in error ? error.statusCode : undefined
+  const canRetryTrace =
+    canReadTrace &&
+    (error instanceof TypeError ||
+      isTraceBusyError(error) ||
+      statusCode === 408 ||
+      (typeof statusCode === "number" && statusCode >= 500) ||
+      // The backend wraps upstream connection failures as HTTP 400 / 3012.
+      (error instanceof ApiBusinessError && Number(error.code) === 3012))
   const failure = error instanceof ApiBusinessError ? error : data
   const incompleteTrace = Number(failure?.code) === 3035
   const recoveryReason =
@@ -1518,11 +1530,11 @@ export function NativeTraceDetail({
 
   /* eslint-disable react-hooks/set-state-in-effect -- route focus decides whether the call list is needed */
   useEffect(() => {
-    if (!focusSpanId || isLoading) return
-    if (!spans.some((span) => span.span_id === focusSpanId)) {
+    // A failed read cannot tell us whether the requested span is missing.
+    if (focusSpanId && traceDetail && !spanById.has(focusSpanId)) {
       setCallListOpen(true)
     }
-  }, [focusSpanId, isLoading, spans])
+  }, [focusSpanId, traceDetail, spanById])
   /* eslint-enable react-hooks/set-state-in-effect */
 
   const totalDuration = useMemo(() => {
@@ -1906,15 +1918,17 @@ export function NativeTraceDetail({
     </>
   )
 
+  function closeTrace() {
+    setIsFullscreen(false)
+    setSelectedSpanId(null)
+    onClose()
+  }
+
   return (
     <Sheet
       open={!!traceId}
       onOpenChange={(open) => {
-        if (!open) {
-          setIsFullscreen(false)
-          setSelectedSpanId(null)
-          onClose()
-        }
+        if (!open) closeTrace()
       }}
     >
       <SheetContent
@@ -2215,8 +2229,6 @@ export function NativeTraceDetail({
               {t(narrowIncompleteTrace ? "common.close" : "common.retry")}
             </Button>
           </div>
-        ) : isError ? (
-          <p className="p-4 text-sm">{t("traceLabels.traceLoadFailed")}</p>
         ) : isLoading ? (
           <div className="flex h-full flex-col">
             <div className="flex shrink-0 items-center justify-between border-b p-4">
@@ -2226,7 +2238,17 @@ export function NativeTraceDetail({
               </div>
               <div className="ml-4 flex items-center gap-2">
                 <Skeleton className="size-9 rounded-md" />
-                <Skeleton className="size-9 rounded-md" />
+                {/* This button receives initial focus. A tooltip would consume
+                    the first Escape instead of letting it close the drawer. */}
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  aria-label={t("common.close")}
+                  onClick={closeTrace}
+                >
+                  <X className="size-4" />
+                </Button>
               </div>
             </div>
             <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden max-lg:flex-col">
@@ -2272,14 +2294,30 @@ export function NativeTraceDetail({
               </div>
             </div>
           </div>
-        ) : !traceDetail ? (
-          <div className="flex h-full flex-col items-center justify-center gap-1">
-            <p className="text-sm text-muted-foreground">
-              {t("traceLabels.traceLoadFailed")}
-            </p>
-            <p className="mt-1 text-xs text-muted-foreground/70">
-              {t("traceLabels.loadFailureHelp")}
-            </p>
+        ) : isError || !traceDetail ? (
+          <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 overflow-auto p-4 text-center text-sm">
+            <div role="alert" className="max-w-full space-y-1">
+              <p className="font-medium">{t("traceLabels.traceLoadFailed")}</p>
+              <p className="font-mono text-xs break-all text-muted-foreground">
+                {traceId}
+                {typeof statusCode === "number" && ` · HTTP ${statusCode}`}
+              </p>
+              {!isError && (
+                <p className="text-muted-foreground">
+                  {t("traceLabels.loadFailureHelp")}
+                </p>
+              )}
+            </div>
+            <div className="flex flex-wrap justify-center gap-2">
+              {canRetryTrace && (
+                <Button size="sm" onClick={() => void refetch()}>
+                  {t("common.retry")}
+                </Button>
+              )}
+              <Button variant="outline" size="sm" onClick={closeTrace}>
+                {t("common.close")}
+              </Button>
+            </div>
           </div>
         ) : (
           <div className="flex h-full flex-col">
@@ -2436,11 +2474,7 @@ export function NativeTraceDetail({
                 </HeaderIconButton>
                 <HeaderIconButton
                   label={t("common.close")}
-                  onClick={() => {
-                    setIsFullscreen(false)
-                    setSelectedSpanId(null)
-                    onClose()
-                  }}
+                  onClick={closeTrace}
                 >
                   <X className="size-4" />
                 </HeaderIconButton>
