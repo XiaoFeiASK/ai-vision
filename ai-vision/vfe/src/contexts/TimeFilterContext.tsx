@@ -276,13 +276,9 @@ function TimeFilterProviderInner({
   }, [])
 
   const triggerQueryRefresh = useCallback(() => {
-    applySearchParams((params) => {
-      if (!params.has("task")) return false
-      params.delete("task")
-    })
     setRefreshTick((prev) => prev + 1)
     setQueryRefreshTick((prev) => prev + 1)
-  }, [applySearchParams])
+  }, [])
 
   const triggerRefresh = useCallback(() => {
     triggerQueryRefresh()
