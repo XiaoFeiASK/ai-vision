@@ -282,8 +282,9 @@ async function ordinaryTraceSessionFixture(page: Page) {
   }
 }
 
-async function skillHistorySessionFixture(page: Page) {
+async function crossTraceSessionFixture(page: Page, source: "skill" | "mcp") {
   const fixture = await traceListFixture(page)
+  const sourceLabel = source === "skill" ? "Skill" : "MCP"
   const traceForSession = (
     traceId: string,
     title: string,
@@ -323,14 +324,14 @@ async function skillHistorySessionFixture(page: Page) {
   })
   const traceA = traceForSession(
     skillTraceAId,
-    "Skill Trace A",
+    `${sourceLabel} Trace A`,
     skillSessionAId,
     0,
-    true
+    source === "skill"
   )
   const traceB = traceForSession(
     skillTraceBId,
-    "Skill Trace B",
+    `${sourceLabel} Trace B`,
     skillSessionBId,
     30 * 60 * 1000,
     false
@@ -476,6 +477,53 @@ async function skillHistorySessionFixture(page: Page) {
       },
     })
   })
+  if (source === "mcp") {
+    await page.route("**/labs/mcp/observations?*", (route) =>
+      route.fulfill({
+        json: {
+          code: 0,
+          data: {
+            overview: {
+              serverCount: 1,
+              calledToolCount: 1,
+              calls: 1,
+              errorRate: 0,
+              p50Ms: 100,
+              p95Ms: 100,
+              scanned: 2,
+              availableTraces: 2,
+              truncated: false,
+            },
+            servers: [
+              {
+                serverId: "github",
+                sourceAgents: ["Codex"],
+                stats: {
+                  calls: 1,
+                  errorRate: 0,
+                  errors: 0,
+                  p50Ms: 100,
+                  p95Ms: 100,
+                },
+                tools: [],
+                recentCalls: [
+                  {
+                    traceId: skillTraceBId,
+                    spanId: "plain",
+                    toolName: "search",
+                    status: "ok",
+                    durationMs: 100,
+                    timestamp: "2026-10-16T00:30:02.500Z",
+                    agentProduct: "Codex",
+                  },
+                ],
+              },
+            ],
+          },
+        },
+      })
+    )
+  }
   return { ...fixture, sessionBDetailRequests, traceBDetailRequests }
 }
 
@@ -958,7 +1006,7 @@ test("closing and reopening a recovered Trace drops its prior adjustment", async
 test("Skill history navigation to another Trace keeps its Session window", async ({
   page,
 }) => {
-  const fixture = await skillHistorySessionFixture(page)
+  const fixture = await crossTraceSessionFixture(page, "skill")
   const sessionAUrl =
     `/trace?spaceId=space-a&agent=Codex&from=${from}&to=${to}` +
     `&view=session&sessionId=${skillSessionAId}` +
@@ -1020,6 +1068,129 @@ test("Skill history navigation to another Trace keeps its Session window", async
   expect(fixture.traceBDetailRequests).toHaveLength(1)
   expect(fixture.unexpected).toEqual([])
 })
+
+for (const entry of ["header", "preview"] as const) {
+  test(`MCP recent calls to another Trace keep its Session window from the ${entry} after reload`, async ({
+    page,
+  }) => {
+    const fixture = await crossTraceSessionFixture(page, "mcp")
+    const sessionAUrl =
+      `/trace?spaceId=space-a&agent=Codex&from=${from}&to=${to}` +
+      `&view=session&sessionId=${skillSessionAId}` +
+      `&session_from=${skillSessionAFrom}&session_to=${skillSessionATo}`
+    await page.goto(sessionAUrl)
+    const sessionA = sessionDrawer(page)
+    await expect(sessionA.getByTestId("native-session-turn")).toContainText(
+      "MCP Trace A"
+    )
+    await sessionA
+      .getByTestId("native-session-turn")
+      .getByRole("button", { name: "MCP Trace A", exact: true })
+      .click()
+
+    const traceDrawer = page.getByTestId("native-trace-detail")
+    await expect(
+      traceDrawer.getByRole("heading", { name: "MCP Trace A", exact: true })
+    ).toBeVisible()
+    await traceDrawer
+      .locator('[data-testid="native-chain-span"][data-span-id="mcp"]')
+      .click()
+    await traceDrawer
+      .getByTestId("native-span-detail")
+      .getByRole("button", { name: "View config", exact: true })
+      .click()
+
+    const mcpDrawer = page.getByRole("dialog", {
+      name: "github",
+      exact: true,
+    })
+    await mcpDrawer
+      .getByRole("tab", { name: "Recent calls", exact: true })
+      .click()
+    await expect(mcpDrawer.getByText("search", { exact: true })).toBeVisible()
+
+    const traceBResponse = page.waitForResponse((response) => {
+      const url = new URL(response.url())
+      return url.pathname.endsWith(`/trace/${skillTraceBId}/detail`)
+    })
+    await mcpDrawer
+      .getByRole("button", { name: "View trace", exact: true })
+      .click()
+    const traceBRequest = new URL((await traceBResponse).url())
+    expect(traceBRequest.searchParams.get("from")).toBe(from)
+    expect(traceBRequest.searchParams.get("to")).toBe(to)
+    await expect(
+      traceDrawer.getByRole("heading", { name: "MCP Trace B", exact: true })
+    ).toBeVisible()
+    await expect(page).toHaveURL((url) => {
+      const params = url.searchParams
+      return (
+        params.get("from") === from &&
+        params.get("to") === to &&
+        params.get("trace_from") === from &&
+        params.get("trace_to") === to &&
+        !params.has("trace_session_from") &&
+        !params.has("trace_session_to")
+      )
+    })
+
+    await page.reload()
+    await expect(
+      traceDrawer.getByRole("heading", { name: "MCP Trace B", exact: true })
+    ).toBeVisible()
+    expect(fixture.traceBDetailRequests.at(-1)?.searchParams.get("from")).toBe(
+      from
+    )
+    expect(fixture.traceBDetailRequests.at(-1)?.searchParams.get("to")).toBe(to)
+
+    const sessionBResponse = page.waitForResponse((response) => {
+      const url = new URL(response.url())
+      return url.pathname.endsWith(`/session/${skillSessionBId}/detail`)
+    })
+    if (entry === "header") {
+      await traceDrawer
+        .getByTestId("native-trace-header")
+        .getByRole("button", {
+          name: label("traceLabels.viewSession"),
+          exact: true,
+        })
+        .click()
+    } else {
+      await traceDrawer
+        .getByRole("button", {
+          name: label("labs.common.backToTrace"),
+          exact: true,
+        })
+        .click()
+      await traceDrawer
+        .locator('[data-trace-panel="preview"]')
+        .getByRole("button", { name: new RegExp(skillSessionBId) })
+        .click()
+    }
+    await sessionBResponse
+    expect(
+      fixture.sessionBDetailRequests.at(-1)?.searchParams.get("from")
+    ).toBe(from)
+    expect(fixture.sessionBDetailRequests.at(-1)?.searchParams.get("to")).toBe(
+      to
+    )
+
+    const sessionB = sessionDrawer(page)
+    await expect(sessionB.getByTestId("native-session-turn")).toContainText(
+      "MCP Trace B"
+    )
+    await expect(page).toHaveURL((url) => {
+      const params = url.searchParams
+      return (
+        params.get("from") === from &&
+        params.get("to") === to &&
+        params.get("session_from") === from &&
+        params.get("session_to") === to
+      )
+    })
+    expect(fixture.unexpected).toEqual([])
+  })
+}
 
 function traceRecoveryControls(page: Page) {
   const drawer = page.getByTestId("native-trace-detail")

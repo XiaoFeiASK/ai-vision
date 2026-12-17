@@ -581,7 +581,9 @@ export default function NativeTracePage({
     const traceFilters = changeView("trace")
     const traceSessionTimeRange =
       sourceWindow ??
-      (currentDetail?.kind === "trace" ? currentDetail.sessionTimeRange : null)
+      (currentDetail?.kind === "trace" && currentDetail.id === traceId
+        ? currentDetail.sessionTimeRange
+        : null)
     detailNavigation.openRelated({
       kind: "trace",
       id: traceId,
