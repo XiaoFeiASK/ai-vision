@@ -14,7 +14,9 @@ import {
   resolveDateTimeLocalInputValue,
   resolveTraceDetailTimeWindow,
   setTraceDetailTimeRange,
+  setTraceSessionTimeRange,
   toDateTimeLocalInputValue,
+  traceSessionTimeRangeFromUrl,
 } from "../src/agents/traces/sofaTraceTime.ts"
 
 const sofaTraceId = "0ad1348f140316927500210031234"
@@ -153,6 +155,36 @@ test("detail bounds validate millisecond, nanosecond and ISO boundaries", () => 
   setTraceDetailTimeRange(params, { from: "2000", to: "1000" })
   assert.equal(params.has("trace_from"), false)
   assert.equal(params.has("trace_to"), false)
+})
+
+test("originating session bounds stay independent from explicit trace bounds", () => {
+  const params = new URLSearchParams({
+    trace_from: "2026-10-15T23:50:00Z",
+    trace_to: "2026-10-16T00:10:06Z",
+    trace_session_from: "2026-10-15T23:00:00Z",
+    trace_session_to: "2026-10-16T01:00:00Z",
+  })
+  assert.deepEqual(traceSessionTimeRangeFromUrl(params), {
+    from: "2026-10-15T23:00:00Z",
+    to: "2026-10-16T01:00:00Z",
+  })
+
+  setTraceSessionTimeRange(params, null)
+  assert.equal(params.get("trace_session_from"), null)
+  assert.equal(params.get("trace_session_to"), null)
+  assert.equal(params.get("trace_from"), "2026-10-15T23:50:00Z")
+  assert.equal(params.get("trace_to"), "2026-10-16T00:10:06Z")
+  assert.equal(traceSessionTimeRangeFromUrl(params), null)
+
+  assert.equal(
+    traceSessionTimeRangeFromUrl(
+      new URLSearchParams({
+        trace_session_from: "2026-10-16T01:00:00Z",
+        trace_session_to: "2026-10-15T23:00:00Z",
+      })
+    ),
+    null
+  )
 })
 
 test("detail links preserve scope while replacing only explicit detail bounds", () => {

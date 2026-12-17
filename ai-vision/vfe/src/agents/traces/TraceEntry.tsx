@@ -51,7 +51,9 @@ import {
   isValidTraceTimeRange,
   resolveTraceDetailTimeWindow,
   setTraceDetailTimeRange,
+  setTraceSessionTimeRange,
   syncTraceListFilterParams,
+  traceSessionTimeRangeFromUrl,
 } from "@/agents/traces/sofaTraceTime"
 
 import { resolveTraceSource, type TraceSource } from "./sourceSelection"
@@ -188,8 +190,12 @@ function TraceContent() {
   const [selection, setSelection] = useState<{
     id: string | null
     timeRange?: TraceQueryTimeRange
+    sessionTimeRange?: TraceQueryTimeRange | null
     locationKey?: string
-  }>({ id: urlSelectedTraceId || null })
+  }>({
+    id: urlSelectedTraceId || null,
+    sessionTimeRange: null,
+  })
   const selectedTraceId = selection.id
 
   const onTraceSelect = useCallback(
@@ -199,7 +205,8 @@ function TraceContent() {
       endMs?: number | null,
       sourceWindow?: TraceQueryTimeRange | null,
       focusSpanId?: string,
-      listFilters?: TraceListFilters
+      listFilters?: TraceListFilters,
+      traceSessionTimeRange?: TraceQueryTimeRange | null
     ) => {
       const inferredWindow =
         typeof startOrWindow === "object"
@@ -224,7 +231,12 @@ function TraceContent() {
                   : inferredWindow.to,
             }
           : inferredWindow
-      setSelection({ id: traceId, timeRange, locationKey: location.key })
+      setSelection({
+        id: traceId,
+        timeRange,
+        sessionTimeRange: traceSessionTimeRange ?? null,
+        locationKey: location.key,
+      })
       setSearchParams(
         (prev) => {
           const next = createLatestSearchParams(prev)
@@ -237,8 +249,8 @@ function TraceContent() {
           next.set("traceId", traceId)
           if (focusSpanId) next.set("focus_span", focusSpanId)
           else next.delete("focus_span")
-          next.set("trace_from", timeRange.from)
-          next.set("trace_to", timeRange.to)
+          setTraceDetailTimeRange(next, timeRange)
+          setTraceSessionTimeRange(next, traceSessionTimeRange)
           return next
         },
         { replace: true }
@@ -254,6 +266,7 @@ function TraceContent() {
       setSelection((prev) => ({
         id: prev.id || traceId,
         timeRange,
+        sessionTimeRange: null,
         locationKey: location.key,
       }))
       setSearchParams(
@@ -262,6 +275,7 @@ function TraceContent() {
           if (!next.get("traceId") && !next.get("traceid"))
             next.set("traceId", traceId)
           setTraceDetailTimeRange(next, timeRange)
+          setTraceSessionTimeRange(next, null)
           return next
         },
         { replace: true }
@@ -280,6 +294,7 @@ function TraceContent() {
         next.delete("trace_from")
         next.delete("trace_to")
         next.delete("focus_span")
+        setTraceSessionTimeRange(next, null)
         return next
       },
       { replace: true }
@@ -424,6 +439,16 @@ function TraceContent() {
     selectedTraceId,
   ])
 
+  const selectedTraceSessionTimeRange = useMemo(() => {
+    if (!selectedTraceId) return null
+    if (
+      selection.locationKey !== undefined &&
+      selection.locationKey === location.key
+    )
+      return selection.sessionTimeRange ?? null
+    return traceSessionTimeRangeFromUrl(searchParams)
+  }, [location.key, searchParams, selection, selectedTraceId])
+
   // --- State: no agent ---
   // Checked before the datasource-config guards below: when no agent is
   // selected the config query is disabled (enabled: !!agentProduct), so
@@ -557,6 +582,7 @@ function TraceContent() {
           initialSearchTraceId={initialSearchTraceId}
           selectedTraceId={selectedTraceId}
           selectedTraceTimeRange={selectedTraceTimeRange}
+          selectedTraceSessionTimeRange={selectedTraceSessionTimeRange}
           onTraceSelect={onTraceSelect}
           onTraceDeselect={onTraceDeselect}
         />
@@ -575,6 +601,7 @@ function TraceContent() {
     initialSearchTraceId,
     selectedTraceId,
     selectedTraceTimeRange,
+    selectedTraceSessionTimeRange,
     focusSpanId: urlFocusSpanId || null,
     onTraceSelect,
     onTraceDeselect,

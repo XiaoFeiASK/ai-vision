@@ -259,6 +259,7 @@ interface NativeTraceDetailProps {
   sourceSystem?: NativeTraceSourceSystem
   fromTimestamp?: string
   toTimestamp?: string
+  navigationKey?: number
   sessionTimeRange?: TraceQueryTimeRange | null
   onAdjustTimeRange?: (range: { from: string; to: string }) => void
   onClose: () => void
@@ -509,6 +510,7 @@ export function NativeTraceDetail({
   sourceSystem = "signoz",
   fromTimestamp,
   toTimestamp,
+  navigationKey,
   sessionTimeRange,
   onAdjustTimeRange,
   onClose,
@@ -580,7 +582,7 @@ export function NativeTraceDetail({
     normalizeTraceTimeBound(sessionTimeRange?.from) ?? undefined
   const normalizedSessionToTimestamp =
     normalizeTraceTimeBound(sessionTimeRange?.to) ?? undefined
-  const boundsKey = `${traceId ?? ""}|${normalizedFromTimestamp ?? ""}|${normalizedToTimestamp ?? ""}`
+  const boundsKey = `${traceId ?? ""}|${normalizedFromTimestamp ?? ""}|${normalizedToTimestamp ?? ""}|${navigationKey ?? ""}`
   const adjustOpen = adjustOpenKey === boundsKey
   const effectiveFromTimestamp =
     adjustedRange?.key === boundsKey

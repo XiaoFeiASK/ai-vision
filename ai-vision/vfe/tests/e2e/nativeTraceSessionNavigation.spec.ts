@@ -430,6 +430,327 @@ test("opening Session from an ordinary Trace row keeps the full list window", as
   expect(fixture.unexpected).toEqual([])
 })
 
+for (const entry of ["header", "preview"] as const) {
+  test(`reloading an ordinary Trace keeps the full list window for Session from the ${entry}`, async ({
+    page,
+  }) => {
+    const fixture = await ordinaryTraceSessionFixture(page)
+    await page.goto(listUrl)
+    await page
+      .getByRole("row")
+      .filter({ hasText: "Review checkout" })
+      .getByText("chat", { exact: true })
+      .click()
+    await page.waitForURL((url) => {
+      const params = url.searchParams
+      return (
+        params.get("traceId") === trace.traceId &&
+        params.has("trace_from") &&
+        params.has("trace_to")
+      )
+    })
+    const openedParams = new URL(page.url()).searchParams
+    expect(openedParams.get("trace_from")).toBe(ordinaryTraceFrom)
+    expect(openedParams.get("trace_to")).toBe(ordinaryTraceTo)
+    expect(openedParams.get("trace_session_from")).toBe(from)
+    expect(openedParams.get("trace_session_to")).toBe(to)
+
+    const traceDrawer = page.getByTestId("native-trace-detail")
+    await expect(
+      traceDrawer.getByRole("heading", {
+        name: "MCP decision workflow",
+        exact: true,
+      })
+    ).toBeVisible()
+    await page.reload()
+    await expect(
+      traceDrawer.getByRole("heading", {
+        name: "MCP decision workflow",
+        exact: true,
+      })
+    ).toBeVisible()
+    expect(fixture.traceRequests.at(-1)?.searchParams.get("from")).toBe(
+      ordinaryTraceFrom
+    )
+    expect(fixture.traceRequests.at(-1)?.searchParams.get("to")).toBe(
+      ordinaryTraceTo
+    )
+
+    const sessionResponse = page.waitForResponse((response) => {
+      const url = new URL(response.url())
+      return (
+        url.pathname.endsWith(`/session/${sessionId}/detail`) &&
+        url.searchParams.has("from")
+      )
+    })
+    if (entry === "header") {
+      await traceDrawer
+        .getByTestId("native-trace-header")
+        .getByRole("button", {
+          name: label("traceLabels.viewSession"),
+          exact: true,
+        })
+        .click()
+    } else {
+      await traceDrawer
+        .locator('[data-trace-panel="preview"]')
+        .getByRole("button", { name: new RegExp(sessionId) })
+        .click()
+    }
+    await sessionResponse
+    const session = sessionDrawer(page)
+    await expect(session.getByTestId("native-session-turn")).toHaveCount(2)
+    await expect(session.getByText("Turns: 2", { exact: true })).toBeVisible()
+    await expect(
+      session.getByText("Time span: 30m 6s", { exact: true })
+    ).toBeVisible()
+    await expect(
+      session.getByTestId("native-session-turn").nth(1)
+    ).toHaveAttribute("data-trace-id", secondTurnTraceId)
+
+    expect(fixture.sessionDetailRequests.at(-1)?.searchParams.get("from")).toBe(
+      from
+    )
+    expect(fixture.sessionDetailRequests.at(-1)?.searchParams.get("to")).toBe(
+      to
+    )
+    expect(fixture.sessionTraceReads.length).toBeGreaterThan(0)
+    for (const read of fixture.sessionTraceReads) {
+      expect(read.from, read.path).toBe(from)
+      expect(read.to, read.path).toBe(to)
+    }
+    await expect.poll(() => fixture.sessionIoReads.length).toBeGreaterThan(0)
+    for (const read of fixture.sessionIoReads) {
+      expect(read.from, read.path).toBe(from)
+      expect(read.to, read.path).toBe(to)
+    }
+    await expect.poll(() => fixture.sessionUsageReads.length).toBeGreaterThan(0)
+    for (const read of fixture.sessionUsageReads) {
+      expect(read.from).toBe(from)
+      expect(read.to).toBe(to)
+    }
+    await expect(page).toHaveURL((url) => {
+      const params = url.searchParams
+      return (
+        params.get("from") === from &&
+        params.get("to") === to &&
+        params.get("session_from") === from &&
+        params.get("session_to") === to
+      )
+    })
+    expect(fixture.unexpected).toEqual([])
+  })
+}
+
+test("closing and reopening a recovered Trace drops its prior adjustment", async ({
+  page,
+}) => {
+  const fixture = await ordinaryTraceSessionFixture(page)
+  const adjustedFrom = "2026-10-15T23:35:00.000Z"
+  const adjustedTo = "2026-10-16T00:20:00.000Z"
+  let traceReads = 0
+  await page.route(
+    `**/spaces/space-a/signoz/trace/${trace.traceId}/detail?*`,
+    (route) => {
+      traceReads += 1
+      if (traceReads === 1) {
+        return route.fulfill({
+          status: 404,
+          json: { code: 3019, message: "Trace not found" },
+        })
+      }
+      return route.fallback()
+    }
+  )
+  await page.goto(listUrl)
+  const rowName = page
+    .getByRole("row")
+    .filter({ hasText: "Review checkout" })
+    .getByText("chat", { exact: true })
+  await rowName.click()
+  await page.waitForURL((url) => {
+    const params = url.searchParams
+    return (
+      params.get("traceId") === trace.traceId &&
+      params.has("trace_from") &&
+      params.has("trace_to")
+    )
+  })
+  const openedParams = new URL(page.url()).searchParams
+  expect(openedParams.get("trace_from")).toBe(ordinaryTraceFrom)
+  expect(openedParams.get("trace_to")).toBe(ordinaryTraceTo)
+  expect(openedParams.get("trace_session_from")).toBe(from)
+  expect(openedParams.get("trace_session_to")).toBe(to)
+
+  const { drawer, retry } = traceRecoveryControls(page)
+  await expect(drawer.getByTestId("trace-adjust-range")).toBeVisible()
+  expect(traceReads).toBe(1)
+
+  const localInput = (ms: number) =>
+    page.evaluate((value) => {
+      const date = new Date(value)
+      const pad = (part: number) => String(part).padStart(2, "0")
+      const milliseconds = String(date.getMilliseconds()).padStart(3, "0")
+      return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}.${milliseconds}`
+    }, ms)
+  const setDateTime = async (testId: string, value: string) => {
+    await page.getByTestId(testId).evaluate((element, next) => {
+      const input = element as HTMLInputElement
+      const setter = Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        "value"
+      )?.set
+      setter?.call(input, next)
+      input.dispatchEvent(new Event("input", { bubbles: true }))
+    }, value)
+  }
+
+  await drawer.getByTestId("trace-adjust-range").click()
+  await setDateTime(
+    "trace-adjust-from",
+    await localInput(Date.parse(adjustedFrom))
+  )
+  await setDateTime("trace-adjust-to", await localInput(Date.parse(adjustedTo)))
+  await retry.click()
+  await expect(drawer).toHaveAttribute("data-guide-state", "ready")
+  await expect
+    .poll(() => fixture.traceRequests.at(-1)?.searchParams.get("from"))
+    .toBe(adjustedFrom)
+  await expect
+    .poll(() => fixture.traceRequests.at(-1)?.searchParams.get("to"))
+    .toBe(adjustedTo)
+  await expect(page).toHaveURL((url) => {
+    const params = url.searchParams
+    return (
+      params.get("trace_from") === adjustedFrom &&
+      params.get("trace_to") === adjustedTo &&
+      !params.has("trace_session_from") &&
+      !params.has("trace_session_to")
+    )
+  })
+
+  const adjustedSessionResponse = page.waitForResponse((response) => {
+    const url = new URL(response.url())
+    return (
+      url.pathname.endsWith(`/session/${sessionId}/detail`) &&
+      url.searchParams.has("from")
+    )
+  })
+  await drawer
+    .getByTestId("native-trace-header")
+    .getByRole("button", {
+      name: label("traceLabels.viewSession"),
+      exact: true,
+    })
+    .click()
+  await adjustedSessionResponse
+  const adjustedSession = sessionDrawer(page)
+  await expect(adjustedSession.getByTestId("native-session-turn")).toHaveCount(
+    1
+  )
+  expect(fixture.sessionDetailRequests.at(-1)?.searchParams.get("from")).toBe(
+    adjustedFrom
+  )
+  expect(fixture.sessionDetailRequests.at(-1)?.searchParams.get("to")).toBe(
+    adjustedTo
+  )
+  await adjustedSession
+    .getByRole("button", { name: label("common.close"), exact: true })
+    .click()
+  await expect(adjustedSession).toBeHidden()
+  await expect(drawer).toBeVisible()
+
+  await page.keyboard.press("Escape")
+  await expect(drawer).toBeHidden()
+  await expect(page).toHaveURL((url) => {
+    const params = url.searchParams
+    return (
+      !params.has("traceId") &&
+      !params.has("trace_from") &&
+      !params.has("trace_to") &&
+      !params.has("trace_session_from") &&
+      !params.has("trace_session_to")
+    )
+  })
+
+  await rowName.click()
+  await page.waitForURL((url) => {
+    const params = url.searchParams
+    return (
+      params.get("traceId") === trace.traceId &&
+      params.has("trace_from") &&
+      params.has("trace_to")
+    )
+  })
+  const reopenedParams = new URL(page.url()).searchParams
+  expect(reopenedParams.get("trace_from")).toBe(ordinaryTraceFrom)
+  expect(reopenedParams.get("trace_to")).toBe(ordinaryTraceTo)
+  expect(reopenedParams.get("trace_session_from")).toBe(from)
+  expect(reopenedParams.get("trace_session_to")).toBe(to)
+  await expect(drawer).toHaveAttribute("data-guide-state", "ready")
+  await expect
+    .poll(() => fixture.traceRequests.at(-1)?.searchParams.get("from"))
+    .toBe(ordinaryTraceFrom)
+  await expect
+    .poll(() => fixture.traceRequests.at(-1)?.searchParams.get("to"))
+    .toBe(ordinaryTraceTo)
+
+  const sessionTraceCount = fixture.sessionTraceReads.length
+  const sessionIoCount = fixture.sessionIoReads.length
+  const sessionUsageCount = fixture.sessionUsageReads.length
+  const reopenedSessionResponse = page.waitForResponse((response) => {
+    const url = new URL(response.url())
+    return (
+      url.pathname.endsWith(`/session/${sessionId}/detail`) &&
+      url.searchParams.has("from")
+    )
+  })
+  await drawer
+    .getByTestId("native-trace-header")
+    .getByRole("button", {
+      name: label("traceLabels.viewSession"),
+      exact: true,
+    })
+    .click()
+  await reopenedSessionResponse
+  const session = sessionDrawer(page)
+  await expect(session.getByTestId("native-session-turn")).toHaveCount(2)
+  await expect(session.getByText("Turns: 2", { exact: true })).toBeVisible()
+  await expect(
+    session.getByText("Time span: 30m 6s", { exact: true })
+  ).toBeVisible()
+  await expect(
+    session.getByTestId("native-session-turn").nth(1)
+  ).toHaveAttribute("data-trace-id", secondTurnTraceId)
+
+  expect(fixture.sessionDetailRequests.at(-1)?.searchParams.get("from")).toBe(
+    from
+  )
+  expect(fixture.sessionDetailRequests.at(-1)?.searchParams.get("to")).toBe(to)
+  await expect
+    .poll(() => fixture.sessionTraceReads.length)
+    .toBeGreaterThan(sessionTraceCount)
+  for (const read of fixture.sessionTraceReads.slice(sessionTraceCount)) {
+    expect(read.from, read.path).toBe(from)
+    expect(read.to, read.path).toBe(to)
+  }
+  await expect
+    .poll(() => fixture.sessionIoReads.length)
+    .toBeGreaterThan(sessionIoCount)
+  for (const read of fixture.sessionIoReads.slice(sessionIoCount)) {
+    expect(read.from, read.path).toBe(from)
+    expect(read.to, read.path).toBe(to)
+  }
+  await expect
+    .poll(() => fixture.sessionUsageReads.length)
+    .toBeGreaterThan(sessionUsageCount)
+  for (const read of fixture.sessionUsageReads.slice(sessionUsageCount)) {
+    expect(read.from).toBe(from)
+    expect(read.to).toBe(to)
+  }
+  expect(fixture.unexpected).toEqual([])
+})
+
 function traceRecoveryControls(page: Page) {
   const drawer = page.getByTestId("native-trace-detail")
   return {

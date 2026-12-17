@@ -341,6 +341,7 @@ export default function NativeTracePage({
   initialSearchTraceId = "",
   selectedTraceId: selectedTraceIdProp = null,
   selectedTraceTimeRange = null,
+  selectedTraceSessionTimeRange = null,
   focusSpanId: focusSpanIdProp = null,
   onTraceSelect,
   onTraceDeselect,
@@ -376,7 +377,14 @@ export default function NativeTracePage({
   const [limit, setLimit] = useState(20)
   const detailNavigation = useDetailNavigation(
     initialSession ??
-      (selectedTraceIdProp ? { kind: "trace", id: selectedTraceIdProp } : null)
+      (selectedTraceIdProp
+        ? {
+            kind: "trace",
+            id: selectedTraceIdProp,
+            timeRange: selectedTraceTimeRange,
+            sessionTimeRange: selectedTraceSessionTimeRange,
+          }
+        : null)
   )
   const currentDetail = detailNavigation.current
   const { openFromList: openDetailFromList, clear: clearDetail } =
@@ -571,10 +579,15 @@ export default function NativeTracePage({
   ) => {
     setFocusSpanId(spanId ?? null)
     const traceFilters = changeView("trace")
+    const traceSessionTimeRange =
+      currentDetail?.kind === "trace"
+        ? currentDetail.sessionTimeRange
+        : sourceWindow
     detailNavigation.openRelated({
       kind: "trace",
       id: traceId,
       timeRange: sourceWindow,
+      sessionTimeRange: traceSessionTimeRange,
       focusSpanId: spanId ?? null,
     })
     const startMs = createdAt ? Date.parse(createdAt) : Number.NaN
@@ -584,7 +597,8 @@ export default function NativeTracePage({
       undefined,
       sourceWindow,
       spanId,
-      traceFilters
+      traceFilters,
+      traceSessionTimeRange
     )
   }
 
@@ -1459,7 +1473,9 @@ export default function NativeTracePage({
       timeRange,
       undefined,
       undefined,
-      focusSpanId ?? undefined
+      focusSpanId ?? undefined,
+      undefined,
+      bounds
     )
   }
 
@@ -2723,6 +2739,11 @@ export default function NativeTracePage({
         sourceSystem={sourceSystem}
         fromTimestamp={detailTimeRange.from}
         toTimestamp={detailTimeRange.to}
+        navigationKey={
+          currentDetail?.kind === "trace"
+            ? currentDetail.navigationKey
+            : undefined
+        }
         sessionTimeRange={
           currentDetail?.kind === "trace"
             ? currentDetail.sessionTimeRange
@@ -2851,12 +2872,14 @@ export default function NativeTracePage({
                   endMs,
                   sessionTimeRange,
                   spanId,
-                  traceFilters
+                  traceFilters,
+                  sessionTimeRange
                 )
                 detailNavigation.openRelated({
                   kind: "trace",
                   id: traceId,
                   timeRange: sessionTimeRange,
+                  sessionTimeRange,
                   focusSpanId: spanId ?? null,
                 })
               }}
