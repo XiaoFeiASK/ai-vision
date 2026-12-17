@@ -2933,6 +2933,7 @@
     "confirmRemove": "Remove",
     "retryRemove": "Retry removal",
     "removeFailed": "Couldn't remove {{name}}. It is still in your Agent channel. Try again or cancel.",
+    "removeOutcomeUnknown": "Couldn't confirm whether {{name}} was removed. Try again to check its status, or cancel.",
     "removed": "Removed",
     "pending": "Pending installation",
     "connected": "Connected",

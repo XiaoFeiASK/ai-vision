@@ -2893,6 +2893,7 @@
     "confirmRemove": "削除を確定",
     "retryRemove": "削除を再試行",
     "removeFailed": "{{name}} を削除できませんでした。エージェントチャンネルにまだ残っています。再試行するかキャンセルしてください。",
+    "removeOutcomeUnknown": "{{name}} の削除が完了したか確認できませんでした。状態を確認するには再試行するか、キャンセルしてください。",
     "removed": "削除しました",
     "pending": "インストール待ち",
     "connected": "接続済み",

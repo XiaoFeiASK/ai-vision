@@ -2925,6 +2925,7 @@
     "confirmRemove": "确认移除",
     "retryRemove": "重试移除",
     "removeFailed": "无法移除 {{name}}。它仍在你的 Agent 频道中，请重试或取消。",
+    "removeOutcomeUnknown": "无法确认 {{name}} 是否已移除。请重试以确认状态，或取消。",
     "removed": "已移除",
     "pending": "待安装",
     "connected": "已接入",

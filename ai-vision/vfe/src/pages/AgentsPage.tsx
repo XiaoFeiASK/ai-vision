@@ -105,9 +105,22 @@ type AccessTab = "fleet" | "market"
 
 const ACCESS_TAB_QUERY_KEY = "tab"
 const DEFAULT_ACCESS_TAB: AccessTab = "fleet"
+const AGENT_ALREADY_REMOVED_CODE = 1011
 
 function isAccessTab(value: string | null): value is AccessTab {
   return value === "fleet" || value === "market"
+}
+
+function getAgentRemovalErrorKey(error: unknown) {
+  if (error instanceof ApiBusinessError) return "agentAccess.removeFailed"
+  if (
+    typeof error === "object" &&
+    error !== null &&
+    "statusCode" in error &&
+    typeof error.statusCode === "number"
+  )
+    return "agentAccess.removeFailed"
+  return "agentAccess.removeOutcomeUnknown"
 }
 
 function MarketLogo({ src, alt = "" }: { src: string; alt?: string }) {
@@ -222,16 +235,27 @@ function AgentFleetContent({
 
   const removeMutation = useMutation({
     mutationFn: async (agentUuid: string) => {
-      return throwOnApiError(
-        await api.post<{ code: number; message: string }>(
-          `/spaces/${spaceId}/agents/${agentUuid}/disable`
+      try {
+        throwOnApiError(
+          await api.post<{ code: number; message: string }>(
+            `/spaces/${spaceId}/agents/${agentUuid}/disable`
+          )
         )
-      )
+      } catch (error) {
+        if (
+          error instanceof ApiBusinessError &&
+          Number(error.code) === AGENT_ALREADY_REMOVED_CODE
+        )
+          return
+        throw error
+      }
     },
     networkMode: "always",
-    onError: () => {
+    onError: (error) => {
       toast.error(
-        t("agentAccess.removeFailed", { name: removeTarget?.name ?? "" })
+        t(getAgentRemovalErrorKey(error), {
+          name: removeTarget?.name ?? "",
+        })
       )
     },
     onSuccess: async () => {
@@ -511,7 +535,7 @@ function AgentFleetContent({
               role="alert"
               className="rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2 text-sm text-destructive"
             >
-              {t("agentAccess.removeFailed", {
+              {t(getAgentRemovalErrorKey(removeMutation.error), {
                 name: removeTarget?.name ?? "",
               })}
             </p>

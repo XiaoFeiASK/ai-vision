@@ -42,6 +42,7 @@ export type FixtureState = {
   creates?: number
   agentRemovalAttempts?: number
   agentRemovalFailures?: number
+  agentRemovalLostResponses?: number
   agentRemoved?: boolean
   keyWrites?: number
   markWrites?: number
@@ -267,13 +268,19 @@ const record = {
   diagnosed_at: now,
   target_created_at: now,
 }
+type FixtureResult = {
+  status: number
+  body: unknown
+  networkError?: "connectionreset"
+}
+
 export function guideFixture(
   path: string,
   method: string,
   body: Record<string, unknown> | null,
   state: FixtureState,
   query = new URLSearchParams()
-): { status: number; body: unknown } {
+): FixtureResult {
   const ok = (data: unknown) => ({
     status: 200,
     body: { code: 0, message: "success", data },
@@ -534,7 +541,23 @@ export function guideFixture(
     method === "POST"
   ) {
     state.agentRemovalAttempts = (state.agentRemovalAttempts ?? 0) + 1
-    if (state.agentRemovalAttempts <= (state.agentRemovalFailures ?? 0))
+    if (state.agentRemovalAttempts <= (state.agentRemovalLostResponses ?? 0)) {
+      state.agentRemoved = true
+      return {
+        status: 0,
+        body: null,
+        networkError: "connectionreset",
+      }
+    }
+    if (state.agentRemoved)
+      return {
+        status: 400,
+        body: { code: 1011, message: "Agent 已处于移除状态" },
+      }
+    if (
+      state.agentRemovalAttempts - (state.agentRemovalLostResponses ?? 0) <=
+      (state.agentRemovalFailures ?? 0)
+    )
       return {
         status: 503,
         body: { code: 5001, message: "Fixture Agent removal failed" },
