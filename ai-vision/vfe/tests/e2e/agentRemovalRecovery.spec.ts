@@ -10,6 +10,10 @@ import { uiText } from "./traceLabs.fixtures"
 const text = (key: string) => uiText("en-US", key)
 const removalTargetName = "EZsell（测试响应）"
 const removalEndpoint = `/api/v1/spaces/${guideSpace}/agents/${guideAgent}/disable`
+const failedRemovalText = text("agentAccess.removeFailed").replace(
+  "{{name}}",
+  removalTargetName
+)
 const unconfirmedRemovalText = text("agentAccess.removeOutcomeUnknown").replace(
   "{{name}}",
   removalTargetName
@@ -30,6 +34,14 @@ async function prepareAgentRemoval(page: Page, state: FixtureState) {
     )
     if (result.networkError) {
       await route.abort(result.networkError)
+      return
+    }
+    if (result.contentType) {
+      await route.fulfill({
+        status: result.status,
+        contentType: result.contentType,
+        body: String(result.body),
+      })
       return
     }
     await route.fulfill({ status: result.status, json: result.body })
@@ -137,9 +149,7 @@ test("a failed Agent removal keeps its retry context and succeeds on retry", asy
   })
 
   await expect(dialog).toBeVisible()
-  await expect(dialog.getByRole("alert")).toContainText(
-    text("agentAccess.removeFailed").replace("{{name}}", "EZsell（测试响应）")
-  )
+  await expect(dialog.getByRole("alert")).toContainText(failedRemovalText)
   await expect(card).toBeVisible()
   await expect(
     dialog.getByRole("button", { name: text("common.cancel"), exact: true })
@@ -390,6 +400,97 @@ test("a gateway 504 on the first Agent removal attempt keeps the outcome unconfi
   await expect(dialog).toBeHidden()
   await expect(card).toHaveCount(0)
   expect(state.agentRemovalAttempts).toBe(2)
+  expect(state.agentRemoved).toBe(true)
+  expect(state.unexpected).toEqual([])
+})
+
+test("an HTML gateway error on Agent removal does not claim the Agent is still present", async ({
+  page,
+}) => {
+  const state: FixtureState = {
+    runs: 0,
+    unexpected: [],
+    agentRemovalFailures: 1,
+    agentRemovalFailureStatus: 502,
+    agentRemovalFailureHtml: true,
+  }
+  const { card, dialog, alert, confirm, retry, cancel } =
+    await prepareAgentRemoval(page, state)
+  const toasts = page.locator("[data-sonner-toast]")
+
+  await confirm.click()
+  await expect(alert).toHaveText(failedRemovalText)
+  await expect(toasts.first()).toContainText(failedRemovalText)
+  await expect(page.getByText("still in your Agent channel")).toHaveCount(0)
+  await expect(card).toBeVisible()
+  await expect(retry).toBeEnabled()
+  await expect(cancel).toBeEnabled()
+  expect(state.agentRemovalAttempts).toBe(1)
+  expect(state.agentRemoved).not.toBe(true)
+
+  const retryResponse = page.waitForResponse(
+    (response) =>
+      response.url().endsWith(removalEndpoint) &&
+      response.request().method() === "POST"
+  )
+  await retry.click()
+  expect((await retryResponse).status()).toBe(200)
+  await expect(dialog).toBeHidden()
+  await expect(card).toHaveCount(0)
+  expect(state.agentRemovalAttempts).toBe(2)
+  expect(state.agentRemoved).toBe(true)
+  expect(state.unexpected).toEqual([])
+})
+
+test("reopening an unconfirmed Agent removal does not claim membership after a later 503", async ({
+  page,
+}) => {
+  const state: FixtureState = {
+    runs: 0,
+    unexpected: [],
+    agentRemovalLostResponses: 1,
+    agentRemovalFailures: 1,
+  }
+  const { card, dialog, alert, confirm, retry, cancel } =
+    await prepareAgentRemoval(page, state)
+  const toasts = page.locator("[data-sonner-toast]")
+
+  await confirm.click()
+  await expect(alert).toHaveText(unconfirmedRemovalText)
+  await expect(page.getByText("still in your Agent channel")).toHaveCount(0)
+  await cancel.click()
+  await expect(dialog).toBeHidden()
+
+  await card
+    .getByRole("button", { name: text("agentAccess.removeAgent") })
+    .click()
+  await page
+    .getByRole("menuitem", { name: text("agentAccess.removeFromChannel") })
+    .click()
+  await expect(dialog).toBeVisible()
+  await confirm.click()
+
+  await expect(alert).toHaveText(failedRemovalText)
+  await expect(toasts.last()).toContainText(failedRemovalText)
+  await expect(page.getByText("still in your Agent channel")).toHaveCount(0)
+  await expect(retry).toBeEnabled()
+  await expect(cancel).toBeEnabled()
+  expect(state.agentRemovalAttempts).toBe(2)
+  expect(state.agentRemoved).toBe(true)
+
+  const confirmationResponse = page.waitForResponse(
+    (response) =>
+      response.url().endsWith(removalEndpoint) &&
+      response.request().method() === "POST"
+  )
+  await retry.click()
+  const confirmedRemoved = await confirmationResponse
+  expect(confirmedRemoved.status()).toBe(400)
+  expect(await confirmedRemoved.json()).toMatchObject({ code: 1011 })
+  await expect(dialog).toBeHidden()
+  await expect(card).toHaveCount(0)
+  await expect(page.getByText("still in your Agent channel")).toHaveCount(0)
+  expect(state.agentRemovalAttempts).toBe(3)
   expect(state.agentRemoved).toBe(true)
   expect(state.unexpected).toEqual([])
 })

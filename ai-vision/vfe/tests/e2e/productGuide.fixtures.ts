@@ -44,6 +44,7 @@ export type FixtureState = {
   agentRemovalFailures?: number
   agentRemovalLostResponses?: number
   agentRemovalFailureStatus?: number
+  agentRemovalFailureHtml?: boolean
   agentRemoved?: boolean
   keyWrites?: number
   markWrites?: number
@@ -273,6 +274,7 @@ type FixtureResult = {
   status: number
   body: unknown
   networkError?: "connectionreset"
+  contentType?: string
 }
 
 export function guideFixture(
@@ -553,11 +555,18 @@ export function guideFixture(
     if (
       state.agentRemovalAttempts - (state.agentRemovalLostResponses ?? 0) <=
       (state.agentRemovalFailures ?? 0)
-    )
+    ) {
+      if (state.agentRemovalFailureHtml)
+        return {
+          status: state.agentRemovalFailureStatus ?? 502,
+          body: "<!doctype html><html><body>502 Bad Gateway</body></html>",
+          contentType: "text/html",
+        }
       return {
         status: state.agentRemovalFailureStatus ?? 503,
         body: { code: 5001, message: "Fixture Agent removal failed" },
       }
+    }
     if (state.agentRemoved)
       return {
         status: 400,

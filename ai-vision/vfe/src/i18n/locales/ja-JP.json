@@ -2892,7 +2892,7 @@
     "removeCollectionHint": "データ収集も停止する場合は、CLI の接続コマンドの install を uninstall に置き換えて実行してください。",
     "confirmRemove": "削除を確定",
     "retryRemove": "削除を再試行",
-    "removeFailed": "{{name}} を削除できませんでした。エージェントチャンネルにまだ残っています。再試行するかキャンセルしてください。",
+    "removeFailed": "{{name}} の削除リクエストに失敗しました。再試行するかキャンセルしてください。",
     "removeOutcomeUnknown": "{{name}} の削除が完了したか確認できませんでした。状態を確認するには再試行するか、キャンセルしてください。",
     "removed": "削除しました",
     "pending": "インストール待ち",

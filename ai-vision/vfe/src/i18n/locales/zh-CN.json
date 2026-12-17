@@ -2924,7 +2924,7 @@
     "removeCollectionHint": "如需同时停止数据采集，请将 CLI 接入命令中的 install 改为 uninstall 后执行。",
     "confirmRemove": "确认移除",
     "retryRemove": "重试移除",
-    "removeFailed": "无法移除 {{name}}。它仍在你的 Agent 频道中，请重试或取消。",
+    "removeFailed": "移除 {{name}} 的请求失败，请重试或取消。",
     "removeOutcomeUnknown": "无法确认 {{name}} 是否已移除。请重试以确认状态，或取消。",
     "removed": "已移除",
     "pending": "待安装",

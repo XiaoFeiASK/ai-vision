@@ -2932,7 +2932,7 @@
     "removeCollectionHint": "To stop data collection as well, replace install with uninstall in the CLI onboarding command and run it.",
     "confirmRemove": "Remove",
     "retryRemove": "Retry removal",
-    "removeFailed": "Couldn't remove {{name}}. It is still in your Agent channel. Try again or cancel.",
+    "removeFailed": "The removal request for {{name}} failed. Try again or cancel.",
     "removeOutcomeUnknown": "Couldn't confirm whether {{name}} was removed. Try again to check its status, or cancel.",
     "removed": "Removed",
     "pending": "Pending installation",
