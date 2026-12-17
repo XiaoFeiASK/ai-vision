@@ -45,6 +45,8 @@ export type FixtureState = {
   agentRemovalLostResponses?: number
   agentRemovalFailureStatus?: number
   agentRemovalFailureHtml?: boolean
+  agentRemovalStatusFailure?: boolean
+  agentRemovalTeamSpaceRestricted?: boolean
   agentRemoved?: boolean
   keyWrites?: number
   markWrites?: number
@@ -349,41 +351,47 @@ export function guideFixture(
         },
       ],
     })
-  if (path === `/api/v2/spaces/${guideSpace}/agents`)
+  if (path === `/api/v2/spaces/${guideSpace}/agents`) {
+    if (state.agentRemovalStatusFailure)
+      return {
+        status: 503,
+        body: { code: 5001, message: "Fixture Agent status unavailable" },
+      }
     return ok({
-      agents: state.noAgent
-        ? []
-        : [
-            {
-              uuid: guideAgent,
-              agent_product: "langfuse",
-              agent_name: "Langfuse",
-              name: "EZsell（测试响应）",
-              runtime_type: "agent-framework",
-              category: "framework",
-              metadata: {
-                framework: state.savedFramework,
-                ...(state.demoWrites?.length
-                  ? { onboarding_demo: { sample_digest: "test-demo" } }
-                  : {}),
+      agents:
+        state.noAgent || state.agentRemoved
+          ? []
+          : [
+              {
+                uuid: guideAgent,
+                agent_product: "langfuse",
+                agent_name: "Langfuse",
+                name: "EZsell（测试响应）",
+                runtime_type: "agent-framework",
+                category: "framework",
+                metadata: {
+                  framework: state.savedFramework,
+                  ...(state.demoWrites?.length
+                    ? { onboarding_demo: { sample_digest: "test-demo" } }
+                    : {}),
+                },
+                status: 1,
               },
-              status: state.agentRemoved ? 0 : 1,
-            },
-            ...(state.secondApp
-              ? [
-                  {
-                    uuid: "22222222-2222-4222-8222-222222222222",
-                    agent_product: "langfuse",
-                    agent_name: "Langfuse",
-                    name: state.secondApp,
-                    runtime_type: "agent-framework",
-                    category: "framework",
-                    metadata: { framework: "langchain" },
-                    status: 2,
-                  },
-                ]
-              : []),
-          ],
+              ...(state.secondApp
+                ? [
+                    {
+                      uuid: "22222222-2222-4222-8222-222222222222",
+                      agent_product: "langfuse",
+                      agent_name: "Langfuse",
+                      name: state.secondApp,
+                      runtime_type: "agent-framework",
+                      category: "framework",
+                      metadata: { framework: "langchain" },
+                      status: 2,
+                    },
+                  ]
+                : []),
+            ],
       disabled_agents: state.agentRemoved
         ? [{ uuid: guideAgent, agent_product: "langfuse" }]
         : [],
@@ -423,6 +431,7 @@ export function guideFixture(
         },
       ],
     })
+  }
   if (path.endsWith("/settings"))
     return ok({
       permissions: state.denied
@@ -544,6 +553,14 @@ export function guideFixture(
     method === "POST"
   ) {
     state.agentRemovalAttempts = (state.agentRemovalAttempts ?? 0) + 1
+    if (state.agentRemovalTeamSpaceRestricted)
+      return {
+        status: 400,
+        body: {
+          code: 1010,
+          message: "团队空间仅支持移除市场接入的 Agent",
+        },
+      }
     if (state.agentRemovalAttempts <= (state.agentRemovalLostResponses ?? 0)) {
       state.agentRemoved = true
       return {
