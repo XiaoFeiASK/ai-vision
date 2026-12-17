@@ -95,6 +95,219 @@ async function traceListFixture(page: Page) {
 const sessionDrawer = (page: Page) =>
   page.getByRole("dialog", { name: label("traceLabels.sessionDetail") })
 
+function traceRecoveryControls(page: Page) {
+  const drawer = page.getByTestId("native-trace-detail")
+  return {
+    drawer,
+    retry: drawer.getByRole("button", {
+      name: label("common.retry"),
+      exact: true,
+    }),
+    close: drawer.getByRole("button", {
+      name: label("common.close"),
+      exact: true,
+    }),
+  }
+}
+
+test("a trace that returned 503 retries in place and can close while loading", async ({
+  page,
+}, info) => {
+  await traceListFixture(page)
+  const reads: string[] = []
+  const { promise, resolve } = Promise.withResolvers<void>()
+  await page.route(
+    `**/signoz/trace/${trace.traceId}/detail?*`,
+    async (route) => {
+      reads.push(route.request().url())
+      if (reads.length === 1) {
+        return route.fulfill({
+          status: 503,
+          json: { code: 5030, message: "Upstream unavailable" },
+        })
+      }
+      await promise
+      return route.fallback()
+    }
+  )
+  await page.goto(listUrl)
+  await page
+    .getByRole("row")
+    .filter({ hasText: "Review checkout" })
+    .getByText("chat", { exact: true })
+    .click()
+  const { drawer, retry, close } = traceRecoveryControls(page)
+  await expect(
+    drawer.getByText(label("traceLabels.traceLoadFailed"))
+  ).toBeVisible()
+  await page.screenshot({
+    path: info.outputPath("trace-load-failed.png"),
+    animations: "disabled",
+  })
+  await expect(close).toBeVisible()
+  await expect(retry).toBeEnabled()
+  await expect(drawer.getByTestId("trace-adjust-range")).toHaveCount(0)
+  expect(reads).toHaveLength(1)
+  const selection = page.url()
+  try {
+    await retry.press("Enter")
+    await expect(drawer).toHaveAttribute("data-guide-state", "loading")
+    await expect(close).toBeVisible()
+    await expect(retry).toHaveCount(0)
+  } finally {
+    resolve()
+  }
+  await expect(
+    drawer.getByRole("heading", { name: "MCP decision workflow" })
+  ).toBeVisible()
+  expect(reads).toEqual([reads[0], reads[0]])
+  expect(page.url()).toBe(selection)
+  await page.screenshot({
+    path: info.outputPath("trace-recovered.png"),
+    animations: "disabled",
+  })
+})
+
+test("one Escape closes the trace while the first read is pending", async ({
+  page,
+}) => {
+  await traceListFixture(page)
+  const pending = Promise.withResolvers<void>()
+  await page.route(
+    `**/signoz/trace/${trace.traceId}/detail?*`,
+    async (route) => {
+      await pending.promise
+      return route.fallback()
+    }
+  )
+  const { drawer, close } = traceRecoveryControls(page)
+  try {
+    await page.goto(`${listUrl}&traceId=${trace.traceId}`)
+    await expect(drawer).toHaveAttribute("data-guide-state", "loading")
+    await expect(close).toBeFocused()
+    await page.keyboard.press("Escape")
+    await expect(drawer).toBeHidden()
+    await expect(page).toHaveURL((url) => !url.searchParams.has("traceId"))
+  } finally {
+    pending.resolve()
+  }
+})
+
+test("retrying on a narrow screen keeps the requested span in view", async ({
+  page,
+}, info) => {
+  await page.setViewportSize({ width: 360, height: 640 })
+  await traceListFixture(page)
+  await page.route(
+    `**/signoz/trace/${trace.traceId}/detail?*`,
+    (route) => route.fulfill({ status: 500, body: "Upstream unavailable" }),
+    { times: 1 }
+  )
+  await page.goto(`${listUrl}&traceId=${trace.traceId}&focus_span=model`)
+  const { drawer, retry } = traceRecoveryControls(page)
+  await retry.click()
+  await expect(drawer.getByTestId("native-span-detail")).toHaveAttribute(
+    "data-span-id",
+    "model"
+  )
+  await page.screenshot({
+    path: info.outputPath("focused-span.png"),
+    animations: "disabled",
+  })
+  await expect(drawer.getByTestId("trace-call-list-toggle")).toHaveAttribute(
+    "aria-expanded",
+    "false"
+  )
+  await expect(
+    drawer.getByRole("heading", { name: "chat-model" })
+  ).toBeInViewport()
+})
+
+test("reconnecting checks access again before keeping an open trace", async ({
+  page,
+  context,
+}) => {
+  await traceListFixture(page)
+  await page.goto(`${listUrl}&traceId=${trace.traceId}`)
+  const drawer = page.getByTestId("native-trace-detail")
+  await expect(drawer).toHaveAttribute("data-guide-state", "ready")
+  await context.setOffline(true)
+  await page.waitForFunction(() => !navigator.onLine)
+  await page.route(`**/signoz/trace/${trace.traceId}/detail?*`, (route) =>
+    route.fulfill({
+      status: 403,
+      json: { code: 3002, message: "Access denied" },
+    })
+  )
+  const denied = page.waitForResponse(
+    (response) =>
+      response.url().includes(`/trace/${trace.traceId}/detail?`) &&
+      response.status() === 403
+  )
+  await context.setOffline(false)
+  await denied
+  await expect(drawer).toBeHidden()
+  await expect(page).toHaveURL((url) => !url.searchParams.has("traceId"))
+})
+
+test("a failed trace retry can close back to the list without another read", async ({
+  page,
+}) => {
+  await traceListFixture(page)
+  let reads = 0
+  await page.route(`**/signoz/trace/${trace.traceId}/detail?*`, (route) => {
+    if (++reads === 1) return route.abort("connectionfailed")
+    return route.fulfill({
+      status: 429,
+      json: { code: 3037, message: "Busy" },
+    })
+  })
+  await page.goto(`${listUrl}&traceId=${trace.traceId}`)
+  const { drawer, retry, close } = traceRecoveryControls(page)
+  await retry.click()
+  await expect.poll(() => reads).toBe(2)
+  await expect(retry).toBeEnabled()
+  await close.click()
+  await expect(drawer).toBeHidden()
+  await expect(
+    page.getByRole("cell", { name: "Review checkout" })
+  ).toBeVisible()
+  expect(new URL(page.url()).searchParams.has("traceId")).toBe(false)
+  expect(reads).toBe(2)
+})
+
+test("a trace upstream failure can retry but an oversized response cannot", async ({
+  page,
+}) => {
+  await traceListFixture(page)
+  const endpoint = `**/signoz/trace/${trace.traceId}/detail?*`
+  await page.route(endpoint, (route) =>
+    route.fulfill({ status: 413, json: { code: 3036, message: "Too large" } })
+  )
+  await page.route(
+    endpoint,
+    (route) =>
+      route.fulfill({
+        status: 400,
+        json: { code: 3012, message: "Failed to query trace" },
+      }),
+    { times: 1 }
+  )
+  await page.goto(`${listUrl}&traceId=${trace.traceId}`)
+  const { drawer, retry, close } = traceRecoveryControls(page)
+  await expect(retry).toBeVisible()
+  const rejected = page.waitForResponse(
+    (response) =>
+      response.url().includes(`/trace/${trace.traceId}/detail?`) &&
+      response.status() === 413
+  )
+  await retry.click()
+  await rejected
+  await expect(drawer).toHaveAttribute("data-guide-state", "error")
+  await expect(retry).toHaveCount(0)
+  await expect(close).toBeVisible()
+})
+
 test("reopening native Trace detail verifies the source before showing old evidence", async ({
   page,
 }) => {
