@@ -2978,6 +2978,7 @@
     "removeDescription": "移除后，{{name}} 将不再出现在你的 Agent 频道中。可随时在 Agent 市场加回，历史数据不受影响。",
     "removeCollectionHint": "如需同时停止数据采集，请将 CLI 接入命令中的 install 改为 uninstall 后执行。",
     "removePilotCollectionHint": "如需同时停止采集此应用，请在 config.json 中将 agents.{{appId}}.enabled 设为 false，只从 otlpTrace.headers 和 http.headers 中删除 X-AIVision-Pilot-{{appId}}，保留其他应用的绑定，然后重启 Pilot。",
+    "removePilotGenericCollectionHint": "如需同时停止采集此应用，请在 config.json 中将对应 agents 条目的 enabled 设为 false，只从 otlpTrace.headers 和 http.headers 中删除该应用的 X-AIVision-Pilot-* 请求头，保留其他应用的绑定，然后重启 Pilot。",
     "confirmRemove": "确认移除",
     "retryRemove": "重试移除",
     "checkRemovalStatus": "检查状态",

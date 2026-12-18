@@ -2986,6 +2986,7 @@
     "removeDescription": "After removal, {{name}} will no longer appear in your Agent channel. You can add it back from Agent Market at any time, and historical data will remain available.",
     "removeCollectionHint": "To stop data collection as well, replace install with uninstall in the CLI onboarding command and run it.",
     "removePilotCollectionHint": "To stop collecting this application, set agents.{{appId}}.enabled to false in config.json, remove only X-AIVision-Pilot-{{appId}} from otlpTrace.headers and http.headers while keeping other apps' bindings, then restart Pilot.",
+    "removePilotGenericCollectionHint": "To stop collecting this application with Pilot, set the matching agents entry to enabled: false in config.json, remove its X-AIVision-Pilot-* header from otlpTrace.headers and http.headers while keeping other apps' bindings, then restart Pilot.",
     "confirmRemove": "Remove",
     "retryRemove": "Retry removal",
     "checkRemovalStatus": "Check status",

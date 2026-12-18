@@ -294,7 +294,7 @@ test("a shared Pilot configuration keeps other applications when one app is remo
       path: "/api/v1/spaces/space-a/agents/create",
       body: {
         agent_product: "Codex",
-        metadata: { onboarding_source: "pilot" },
+        metadata: { onboarding_source: "pilot", pilot_app_id: "codex" },
       },
     },
     {
@@ -302,4 +302,144 @@ test("a shared Pilot configuration keeps other applications when one app is remo
       body: {},
     },
   ])
+})
+
+test("known Pilot installations without a current guide keep Pilot cleanup guidance", async ({
+  page,
+}) => {
+  await prepare(page)
+  const activeAgents = [
+    {
+      id: 1,
+      uuid: "44444444-4444-4444-8444-444444444444",
+      agent_product: "LegacyPilot",
+      agent_name: "Legacy Pilot",
+      category: "CUSTOM",
+      status: 1,
+      metadata: { onboarding_source: "pilot" },
+    },
+    {
+      id: 2,
+      uuid: "55555555-5555-4555-8555-555555555555",
+      agent_product: "StoredPilot",
+      agent_name: "Stored Pilot",
+      category: "CUSTOM",
+      status: 1,
+      metadata: {
+        onboarding_source: "pilot",
+        pilot_app_id: "stored-pilot-app",
+      },
+    },
+  ]
+  const agentTypes = [
+    { product: "LegacyPilot", name: "Legacy Pilot" },
+    { product: "StoredPilot", name: "Stored Pilot" },
+  ].map(({ product, name }) => ({
+    agent_name: product,
+    agent_product: product,
+    display_name: name,
+    display_scope: "ALL",
+    category: "CUSTOM",
+    setup_mode: "OTHER",
+    description: name,
+    icon: null,
+    capabilities: null,
+    config_guide: { schema: "v2", sections: [] },
+  }))
+
+  await page.route("**/api/**", async (route) => {
+    const request = route.request()
+    const path = new URL(request.url()).pathname
+    const ok = (data: unknown) =>
+      route.fulfill({ json: { code: 0, message: "success", data } })
+    if (request.method() !== "GET") return ok({})
+    if (path === "/api/v1/version") return ok(localVersionObservation)
+    if (path === "/api/v1/user/me" || path === "/api/v1/auth/me")
+      return ok({ user_uuid: "reviewer", name: "Reviewer" })
+    if (path === "/api/v1/spaces")
+      return ok({
+        items: [
+          {
+            space_id: "space-a",
+            name: "Pilot Cleanup Space",
+            type: 2,
+            scope: 1,
+            description: null,
+            creator_name: "Reviewer",
+            owner_uuid: "reviewer",
+            is_owner: true,
+            can_manage_admins: true,
+            can_transfer_ownership: true,
+            member_count: 1,
+            agent_count: activeAgents.length,
+            status: 1,
+            gmt_create: "2026-12-08T00:00:00Z",
+            role: 1,
+            permissions: ["agent.manage", "agent.ingest_token.mint"],
+            collaboration_enabled: true,
+          },
+        ],
+      })
+    if (path === "/api/v2/spaces/space-a/agents")
+      return ok({
+        agents: activeAgents,
+        disabled_agents: [],
+        agent_types: agentTypes,
+      })
+    if (path === "/api/public/onboarding/catalog.json")
+      return ok({ cdn_base: deploymentUrl })
+    return ok({})
+  })
+
+  const fleetCard = (name: string) =>
+    page
+      .getByRole("heading", { name, exact: true })
+      .locator("xpath=ancestor::div[contains(@class,'group')][1]")
+  const openRemoveDialog = async (name: string) => {
+    await fleetCard(name)
+      .getByRole("button", { name: text("agentAccess.removeAgent") })
+      .click()
+    await page
+      .getByRole("menuitem", {
+        name: text("agentAccess.removeFromChannel"),
+      })
+      .click()
+    return page.getByRole("alertdialog")
+  }
+
+  await page.goto("/access?spaceId=space-a")
+
+  const genericPilotDialog = await openRemoveDialog("Legacy Pilot")
+  await expect(genericPilotDialog).toContainText(
+    text("agentAccess.removePilotGenericCollectionHint")
+  )
+  await expect(genericPilotDialog).not.toContainText(
+    text("agentAccess.removeCollectionHint")
+  )
+  await expect(genericPilotDialog).not.toContainText(
+    text("agentAccess.removePilotCollectionHint").replaceAll(
+      "{{appId}}",
+      "legacy-pilot"
+    )
+  )
+  await genericPilotDialog
+    .getByRole("button", { name: text("common.cancel") })
+    .click()
+
+  const storedPilotDialog = await openRemoveDialog("Stored Pilot")
+  await expect(storedPilotDialog).toContainText(
+    text("agentAccess.removePilotCollectionHint").replaceAll(
+      "{{appId}}",
+      "stored-pilot-app"
+    )
+  )
+  await expect(storedPilotDialog).not.toContainText(
+    text("agentAccess.removePilotGenericCollectionHint")
+  )
+  await expect(storedPilotDialog).not.toContainText(
+    text("agentAccess.removeCollectionHint")
+  )
+  await storedPilotDialog
+    .getByRole("button", { name: text("common.cancel") })
+    .click()
 })

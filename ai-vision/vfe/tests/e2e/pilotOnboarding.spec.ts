@@ -623,7 +623,7 @@ test("Pilot-covered Agents offer the shared Pilot guide without a native install
       "/api/v1/spaces/space-a/agents/create",
       {
         agent_product: "Codex",
-        metadata: { onboarding_source: "pilot" },
+        metadata: { onboarding_source: "pilot", pilot_app_id: "codex" },
       },
     ],
     [`/api/v1/spaces/space-a/agents/${agentUuid}/onboarding-credential`, {}],
@@ -661,7 +661,7 @@ test("Pilot-covered Agents offer the shared Pilot guide without a native install
       "/api/v1/spaces/space-a/agents/create",
       {
         agent_product: "Codex",
-        metadata: { onboarding_source: "pilot" },
+        metadata: { onboarding_source: "pilot", pilot_app_id: "codex" },
       },
     ],
     [`/api/v1/spaces/space-a/agents/${agentUuid}/onboarding-credential`, {}],
@@ -800,7 +800,7 @@ test("Pilot-covered Agents offer the shared Pilot guide without a native install
     "/api/v1/spaces/space-a/agents/create",
     {
       agent_product: "WorkBuddy",
-      metadata: { onboarding_source: "pilot" },
+      metadata: { onboarding_source: "pilot", pilot_app_id: "workbuddy" },
     },
   ])
   await expect(guide).toContainText(maskedCredential)
@@ -921,7 +921,7 @@ test("Pilot-covered Agents offer the shared Pilot guide without a native install
       "/api/v1/spaces/space-a/agents/create",
       {
         agent_product: product,
-        metadata: { onboarding_source: "pilot" },
+        metadata: { onboarding_source: "pilot", pilot_app_id: appId },
       },
     ])
     await expect(

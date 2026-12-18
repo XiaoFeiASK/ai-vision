@@ -347,27 +347,337 @@ test("Qoder policies cover the JetBrains qoder-idea record type without changing
   )
 })
 
+type PilotAgentPolicy = {
+  enabled?: boolean
+  captureMessageContent?: boolean
+}
+type PilotRecord = Record<string, unknown> & {
+  attributes?: Record<string, unknown>
+}
+
+const pilotDefaultAgentPolicy: PilotAgentPolicy = {
+  captureMessageContent: true,
+}
+
+const pilotAgentTypeToConfigKey: Record<string, string> = {
+  "qoder-app": "qoder",
+  "qoder-cli": "qoder",
+  "qoder-cli-hook": "qoder",
+  "cursor-hook": "cursor",
+  hermes: "hermes-agent",
+}
+
+const pilotMessageContentFields = [
+  "gen_ai.input.messages",
+  "gen_ai.input.messages_delta",
+  "gen_ai.input.multimodal_metadata",
+  "gen_ai.input.multimodal_metadata_delta",
+  "gen_ai.output.messages",
+  "gen_ai.output.messages_delta",
+  "gen_ai.output.multimodal_metadata",
+  "gen_ai.tool.call.arguments",
+  "gen_ai.tool.call.result",
+  "gen_ai.system_instructions",
+  "gen_ai.tool.definitions",
+  "gen_ai.llm.reasoning.text",
+  "gen_ai.guardrail.reason",
+  "input.messages",
+  "input.messages_delta",
+  "output.messages",
+  "tool.arguments",
+  "tool.result",
+  "tool.result.payload",
+  "system_instructions",
+  "tool.definitions",
+  "content",
+  "inlineDiffMessage",
+  "agent.content",
+  "agent.inline_diff_message",
+  "agent._cinput",
+  "agent._ctext",
+  "agent._ccontent",
+  "agent._cthinking",
+  "agent.doubao_work.tool_observations",
+  "agent.doubao_work.task_input",
+  "agent.doubao_work.task_output",
+  "agent.doubao_work.assistant_rounds",
+  "agent.openclaw.persisted_message",
+  "agent.openclaw.message",
+  "agent.openclaw.last_assistant_message",
+  "error",
+  "error.message",
+  "error_message",
+]
+
+const pilotMessageContentAttributeFields = [
+  "gen_ai.guardrail.reason",
+  "content",
+  "inlineDiffMessage",
+  "agent.content",
+  "agent.inline_diff_message",
+  "_cinput",
+  "_ctext",
+  "_ccontent",
+  "_cthinking",
+  "agent._cinput",
+  "agent._ctext",
+  "agent._ccontent",
+  "agent._cthinking",
+]
+
+function resolvePilotV1240AgentPolicy(
+  record: PilotRecord,
+  agents: Record<string, PilotAgentPolicy>
+) {
+  const agentType = (record["gen_ai.agent.type"] ?? record["agent.type"]) as
+    | string
+    | undefined
+  if (!agentType) return pilotDefaultAgentPolicy
+  if (agents[agentType]) return agents[agentType]
+  const mapped = pilotAgentTypeToConfigKey[agentType]
+  if (mapped && agents[mapped]) return agents[mapped]
+  return pilotDefaultAgentPolicy
+}
+
+function applyPilotV1240ContentPolicy(
+  record: PilotRecord,
+  agents: Record<string, PilotAgentPolicy>
+): PilotRecord {
+  const policy = resolvePilotV1240AgentPolicy(record, agents)
+  if (policy.captureMessageContent) return { ...record }
+  const next: PilotRecord = { ...record }
+  for (const field of pilotMessageContentFields) delete next[field]
+  if (next.attributes) {
+    const attributes = { ...next.attributes }
+    for (const field of pilotMessageContentAttributeFields)
+      delete attributes[field]
+    next.attributes = attributes
+  }
+  return next
+}
+
+function mergePilotConfiguration(
+  existing: {
+    agents: Record<string, PilotAgentPolicy>
+    otlpTrace: {
+      captureMessageContent?: boolean
+      headers: Record<string, string>
+    }
+  },
+  snippet: {
+    agents: Record<string, PilotAgentPolicy>
+    otlpTrace: {
+      captureMessageContent?: boolean
+      headers: Record<string, string>
+    }
+  }
+) {
+  return {
+    agents: { ...existing.agents, ...snippet.agents },
+    otlpTrace: {
+      ...existing.otlpTrace,
+      ...snippet.otlpTrace,
+      headers: {
+        ...existing.otlpTrace.headers,
+        ...snippet.otlpTrace.headers,
+      },
+    },
+  }
+}
+
+function qoderIdeaRecord(): PilotRecord {
+  return {
+    "gen_ai.agent.type": "qoder-idea",
+    "event.id": "qoder-idea-event-1",
+    "gen_ai.session.id": "qoder-idea-session-1",
+    "gen_ai.input.messages": "prompt",
+    "gen_ai.output.messages": "reply",
+    "gen_ai.tool.call.arguments": '{"path":"README.md"}',
+    "gen_ai.tool.call.result": "tool output",
+    attributes: {
+      "gen_ai.agent.type": "qoder-idea",
+      "gen_ai.session.id": "qoder-idea-session-1",
+      "gen_ai.tool.name": "read_file",
+      content: "prompt",
+    },
+  }
+}
+
+const qoderIdeaContentFields = [
+  "gen_ai.input.messages",
+  "gen_ai.output.messages",
+  "gen_ai.tool.call.arguments",
+  "gen_ai.tool.call.result",
+]
+
+const qoderIdeaAttributeContentFields = ["content"]
+
+function assertQoderIdeaContentSuppressed(record: PilotRecord) {
+  assert.equal(record["gen_ai.agent.type"], "qoder-idea")
+  assert.equal(record["event.id"], "qoder-idea-event-1")
+  assert.equal(record["gen_ai.session.id"], "qoder-idea-session-1")
+  for (const field of qoderIdeaContentFields) {
+    assert.equal(Object.hasOwn(record, field), false, field)
+  }
+  const attributes = record.attributes
+  assert.ok(attributes)
+  for (const field of qoderIdeaAttributeContentFields) {
+    assert.equal(Object.hasOwn(attributes, field), false, field)
+  }
+  assert.equal(attributes["gen_ai.session.id"], "qoder-idea-session-1")
+  assert.equal(attributes["gen_ai.tool.name"], "read_file")
+}
+
+function assertQoderIdeaContentPreserved(record: PilotRecord) {
+  assert.equal(record["gen_ai.input.messages"], "prompt")
+  assert.equal(record["gen_ai.output.messages"], "reply")
+  assert.equal(record["gen_ai.tool.call.arguments"], '{"path":"README.md"}')
+  assert.equal(record["gen_ai.tool.call.result"], "tool output")
+  assert.equal(record.attributes?.content, "prompt")
+}
+
+test("Pilot v1.24.0 content policy suppresses qoder-idea prompts, replies, and tool payloads in full and merged configs", () => {
+  const deploymentUrl = "https://aivision.example"
+  const record = qoderIdeaRecord()
+  assertQoderIdeaContentPreserved(record)
+
+  assertQoderIdeaContentPreserved(
+    applyPilotV1240ContentPolicy(record, {
+      qoder: { enabled: true, captureMessageContent: false },
+    })
+  )
+
+  const fullConfig = JSON.parse(
+    pilotConfiguration({
+      ...project,
+      agentId: "qoder",
+      deploymentUrl,
+    })!
+  )
+  assert.deepEqual(fullConfig.agents, {
+    qoder: { enabled: true, captureMessageContent: false },
+    "qoder-idea": { enabled: true, captureMessageContent: false },
+  })
+  assertQoderIdeaContentSuppressed(
+    applyPilotV1240ContentPolicy(record, fullConfig.agents)
+  )
+
+  const captureFullConfig = JSON.parse(
+    pilotConfiguration({
+      ...project,
+      agentId: "qoder",
+      deploymentUrl,
+      captureMessageContent: true,
+    })!
+  )
+  assertQoderIdeaContentPreserved(
+    applyPilotV1240ContentPolicy(record, captureFullConfig.agents)
+  )
+
+  const mergeSnippet = JSON.parse(
+    pilotConfigurationMergeSnippet({
+      ...project,
+      agentId: "qoder",
+      deploymentUrl,
+    })!
+  )
+  assert.equal(mergeSnippet.otlpTrace.captureMessageContent, undefined)
+
+  const mergedWithoutGlobalCapture = mergePilotConfiguration(
+    {
+      agents: {
+        opencode: { enabled: true, captureMessageContent: true },
+      },
+      otlpTrace: {
+        headers: {
+          "X-AIVision-Pilot-opencode": "existing-opencode-credential",
+        },
+      },
+    },
+    mergeSnippet
+  )
+  assert.equal(
+    mergedWithoutGlobalCapture.otlpTrace.captureMessageContent,
+    undefined
+  )
+  assertQoderIdeaContentSuppressed(
+    applyPilotV1240ContentPolicy(record, mergedWithoutGlobalCapture.agents)
+  )
+
+  const mergedWithGlobalCapture = mergePilotConfiguration(
+    {
+      agents: {
+        opencode: { enabled: true, captureMessageContent: true },
+        qoder: { enabled: true, captureMessageContent: true },
+        "qoder-idea": { enabled: true, captureMessageContent: true },
+      },
+      otlpTrace: {
+        captureMessageContent: true,
+        headers: {
+          "X-AIVision-Pilot-opencode": "existing-opencode-credential",
+        },
+      },
+    },
+    mergeSnippet
+  )
+  assert.equal(mergedWithGlobalCapture.otlpTrace.captureMessageContent, true)
+  assert.deepEqual(mergedWithGlobalCapture.agents, {
+    opencode: { enabled: true, captureMessageContent: true },
+    qoder: { enabled: true, captureMessageContent: false },
+    "qoder-idea": { enabled: true, captureMessageContent: false },
+  })
+  assertQoderIdeaContentSuppressed(
+    applyPilotV1240ContentPolicy(record, mergedWithGlobalCapture.agents)
+  )
+})
+
 test("Agent removal guidance reflects recorded onboarding sources and stays conservative for legacy records", () => {
+  assert.deepEqual(agentOnboardingMetadata("pilot", "opencode"), {
+    onboarding_source: "pilot",
+    pilot_app_id: "opencode",
+  })
+  assert.deepEqual(agentOnboardingMetadata("pilot"), {
+    onboarding_source: "pilot",
+  })
+  assert.deepEqual(agentOnboardingMetadata("native", "opencode"), {
+    onboarding_source: "native",
+  })
   assert.deepEqual(agentRemovalHints(null, "codex"), {
     native: true,
+    pilot: true,
     pilotAppId: "codex",
   })
   assert.deepEqual(agentRemovalHints({}, "codex"), {
     native: true,
+    pilot: true,
     pilotAppId: "codex",
   })
   assert.deepEqual(
+    agentRemovalHints(agentOnboardingMetadata("pilot", "opencode"), "codex"),
+    { native: false, pilot: true, pilotAppId: "opencode" }
+  )
+  assert.deepEqual(
     agentRemovalHints(agentOnboardingMetadata("pilot"), "codex"),
-    { native: false, pilotAppId: "codex" }
+    { native: false, pilot: true, pilotAppId: "codex" }
   )
   assert.deepEqual(
     agentRemovalHints(agentOnboardingMetadata("native"), "codex"),
-    { native: true }
+    { native: true, pilot: false }
   )
-  assert.deepEqual(agentRemovalHints(null, undefined), { native: true })
+  assert.deepEqual(agentRemovalHints(null, undefined), {
+    native: true,
+    pilot: false,
+  })
   assert.deepEqual(
     agentRemovalHints(agentOnboardingMetadata("pilot"), undefined),
-    { native: true }
+    { native: false, pilot: true }
+  )
+  assert.deepEqual(
+    agentRemovalHints(
+      { onboarding_source: "pilot", pilot_app_id: "legacy-pilot" },
+      undefined
+    ),
+    { native: false, pilot: true, pilotAppId: "legacy-pilot" }
   )
 })
 

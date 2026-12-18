@@ -732,6 +732,11 @@ function AgentFleetContent({
                         })}
                       </p>
                     )}
+                    {removalHints.pilot && !removalHints.pilotAppId && (
+                      <p className="mt-2 text-xs text-muted-foreground">
+                        {t("agentAccess.removePilotGenericCollectionHint")}
+                      </p>
+                    )}
                   </>
                 )}
               </div>
@@ -1381,7 +1386,8 @@ function OnboardingDialog({
         }>(`/spaces/${spaceId}/agents/create`, {
           agent_product: modalAgent.product,
           metadata: agentOnboardingMetadata(
-            surface === "pilot" ? "pilot" : "native"
+            surface === "pilot" ? "pilot" : "native",
+            surface === "pilot" ? pilotId : undefined
           ),
         })
       )

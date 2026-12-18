@@ -13,6 +13,14 @@ class PilotToolEvidence(models.Model):
         db_table = "aivision_pilot_tool_evidence"
 
 
+class PilotForwardReceipt(models.Model):
+    record_uid = models.CharField(primary_key=True, max_length=64)
+    expires_at = models.DateTimeField(db_index=True)
+
+    class Meta:
+        db_table = "aivision_pilot_forward_receipt"
+
+
 class ObservationEndpointConfig(models.Model):
     STATUS_CHOICES = [
         (0, "Disabled"),

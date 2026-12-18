@@ -6,10 +6,13 @@ import re
 import time
 from collections import Counter, defaultdict
 from dataclasses import dataclass
+from datetime import timedelta
 
 import requests
 from django.conf import settings
+from django.db import DatabaseError
 from django.http import JsonResponse
+from django.utils import timezone
 from google.protobuf.message import DecodeError
 from opentelemetry.proto.collector.logs.v1.logs_service_pb2 import (
     ExportLogsServiceRequest,
@@ -18,6 +21,7 @@ from opentelemetry.proto.collector.logs.v1.logs_service_pb2 import (
 from rest_framework.permissions import AllowAny
 from rest_framework.views import APIView
 
+from apps.core.models.observation import PilotForwardReceipt
 from apps.core.services.agent_installation import active_ingest_agents
 from apps.core.services.ingest_token import IngestTokenError, build_ingest_token
 from apps.core.services.key_cache import key_cache
@@ -45,6 +49,9 @@ _FORWARD_MAX_BYTES = 8 * 1024 * 1024
 _FORWARD_TIMEOUT_SECONDS = 3
 _FORWARD_BUDGET_SECONDS = 8
 _FORWARD_RETRYABLE_STATUSES = frozenset({429, 500, 502, 503, 504})
+_REPLAY_GUARD_TTL = timedelta(hours=24)
+_REPLAY_GUARD_BATCH_SIZE = 500
+_REPLAY_GUARD_CLEANUP_LIMIT = 256
 _OPENCODE_BUILTIN_TOOLS = {
     "apply_patch",
     "bash",
@@ -261,14 +268,9 @@ def _log_record(
     event = "pilot.raw" if topic else entry["event.name"]
     name = event if topic else _EVENT_NAMES.get(event, f"pilot.{event}")
     raw = _json(entry) if topic else None
-    seed = (
-        [str(agent_id), "topic", raw]
-        if topic
-        else [str(agent_id), "event", entry["event.id"]]
-    )
     fields = {
         "pilot.event.name": event,
-        "log.record.uid": hashlib.sha256(_json(seed).encode()).hexdigest(),
+        "log.record.uid": _record_uid(entry, agent_id=agent_id, topic=topic),
         "product": product_filter,
     }
     if topic:
@@ -381,6 +383,16 @@ def _log_record(
     _attributes(record.attributes, fields)
 
 
+def _record_uid(entry, *, agent_id, topic):
+    raw = _json(entry) if topic else None
+    seed = (
+        [str(agent_id), "topic", raw]
+        if topic
+        else [str(agent_id), "event", entry["event.id"]]
+    )
+    return hashlib.sha256(_json(seed).encode()).hexdigest()
+
+
 def _export_batch(entries, *, agent_id, product_filter, app, topic, call_attributes):
     request = ExportLogsServiceRequest()
     # One resource per distinct host/service combination; the gateway stamps
@@ -465,7 +477,7 @@ def _parse_batch(request):
 def _chunks(entries, **kwargs):
     payload = _export_batch(entries, **kwargs)
     if payload.ByteSize() <= _FORWARD_MAX_BYTES or len(entries) == 1:
-        yield len(entries), payload
+        yield entries, payload
     else:
         middle = len(entries) // 2
         yield from _chunks(entries[:middle], **kwargs)
@@ -498,10 +510,15 @@ def _forward_logs(endpoint, token, payload, deadline, count):
             )
             if 200 <= response.status_code < 300:
                 receipt = ExportLogsServiceResponse.FromString(response.content)
-                rejected = max(
-                    0,
-                    min(receipt.partial_success.rejected_log_records, count),
-                )
+                raw_rejected = receipt.partial_success.rejected_log_records
+                if raw_rejected < 0 or raw_rejected > count:
+                    logger.warning(
+                        "Pilot HTTP collector returned out-of-range "
+                        "rejected_log_records=%s for %s records",
+                        raw_rejected,
+                        count,
+                    )
+                rejected = max(0, min(raw_rejected, count))
                 return _ForwardOutcome(
                     accepted=count - rejected,
                     rejected=rejected,
@@ -511,6 +528,72 @@ def _forward_logs(endpoint, token, payload, deadline, count):
         except (requests.RequestException, DecodeError):
             continue
     return _ForwardOutcome(retryable=count)
+
+
+def _receipt_batches(record_uids):
+    ordered = sorted(set(record_uids))
+    for offset in range(0, len(ordered), _REPLAY_GUARD_BATCH_SIZE):
+        yield ordered[offset : offset + _REPLAY_GUARD_BATCH_SIZE]
+
+
+def _load_forward_receipts(record_uids):
+    if not record_uids:
+        return set()
+    now = timezone.now()
+    found = set()
+    try:
+        for batch in _receipt_batches(record_uids):
+            found.update(
+                PilotForwardReceipt.objects.filter(
+                    record_uid__in=batch,
+                    expires_at__gt=now,
+                ).values_list("record_uid", flat=True)
+            )
+    except DatabaseError:
+        logger.exception("Could not read Pilot HTTP replay receipts")
+        return set()
+    return found
+
+
+def _store_forward_receipts(record_uids):
+    if not record_uids:
+        return
+    now = timezone.now()
+    expires_at = now + _REPLAY_GUARD_TTL
+    try:
+        expired = list(
+            PilotForwardReceipt.objects.filter(expires_at__lte=now)
+            .order_by("expires_at")
+            .values_list("record_uid", flat=True)[:_REPLAY_GUARD_CLEANUP_LIMIT]
+        )
+        if expired:
+            PilotForwardReceipt.objects.filter(record_uid__in=expired).delete()
+        for batch in _receipt_batches(record_uids):
+            PilotForwardReceipt.objects.filter(record_uid__in=batch).update(
+                expires_at=expires_at
+            )
+            PilotForwardReceipt.objects.bulk_create(
+                [
+                    PilotForwardReceipt(
+                        record_uid=record_uid,
+                        expires_at=expires_at,
+                    )
+                    for record_uid in batch
+                ],
+                ignore_conflicts=True,
+            )
+    except DatabaseError:
+        logger.exception("Could not store Pilot HTTP replay receipts")
+
+
+def _clear_forward_receipts(record_uids):
+    if not record_uids:
+        return
+    try:
+        for batch in _receipt_batches(record_uids):
+            PilotForwardReceipt.objects.filter(record_uid__in=batch).delete()
+    except DatabaseError:
+        logger.exception("Could not clear Pilot HTTP replay receipts")
 
 
 class PilotHttpIngestView(APIView):
@@ -558,6 +641,8 @@ class PilotHttpIngestView(APIView):
         authenticated = False
         accepted = 0
         retryable = 0
+        settled = set()
+        previously_settled = set()
         deadline = time.monotonic() + _FORWARD_BUDGET_SECONDS
         for app, group in groups.items():
             route_app, authorization = pilot_project_route(request.headers, app)
@@ -580,9 +665,23 @@ class PilotHttpIngestView(APIView):
             if not isinstance(pilot, dict) or pilot.get("agent_id") != route_app:
                 rejected[app, "application_mismatch"] += len(group)
                 continue
+            group_uids = [
+                _record_uid(entry, agent_id=agent.uuid, topic=topic)
+                for entry in group
+            ]
+            guarded = _load_forward_receipts(group_uids)
+            previously_settled.update(guarded)
+            pending = []
+            for entry, record_uid in zip(group, group_uids, strict=True):
+                if record_uid in guarded:
+                    settled.add(record_uid)
+                else:
+                    pending.append(entry)
+            if not pending:
+                continue
             product_filter = native_agent_product_filter(agent)
             if not product_filter:
-                retryable += len(group)
+                retryable += len(pending)
                 continue
             try:
                 token, _ = build_ingest_token(
@@ -597,7 +696,7 @@ class PilotHttpIngestView(APIView):
                 )
             except IngestTokenError:
                 logger.exception("Failed to mint Pilot HTTP ingest token")
-                retryable += len(group)
+                retryable += len(pending)
                 continue
             key_cache.mark_space_key_used(space_key.id)
             call_attributes = {}
@@ -610,20 +709,25 @@ class PilotHttpIngestView(APIView):
                 )
                 for event_id, fields in _turn_call_attributes(group).items():
                     call_attributes.setdefault(event_id, {}).update(fields)
-            for offset in range(0, len(group), _FORWARD_MAX_RECORDS):
+            for offset in range(0, len(pending), _FORWARD_MAX_RECORDS):
                 if time.monotonic() >= deadline:
-                    retryable += len(group) - offset
+                    retryable += len(pending) - offset
                     break
-                for count, payload in _chunks(
-                    group[offset : offset + _FORWARD_MAX_RECORDS],
+                for chunk_entries, payload in _chunks(
+                    pending[offset : offset + _FORWARD_MAX_RECORDS],
                     agent_id=agent.uuid,
                     product_filter=product_filter,
                     app=app,
                     topic=topic,
                     call_attributes=call_attributes,
                 ):
+                    count = len(chunk_entries)
                     if payload.ByteSize() > _FORWARD_MAX_BYTES:
                         rejected[app, "event_too_large"] += count
+                        settled.update(
+                            _record_uid(entry, agent_id=agent.uuid, topic=topic)
+                            for entry in chunk_entries
+                        )
                     else:
                         outcome = _forward_logs(
                             endpoint, token, payload, deadline, count
@@ -632,6 +736,11 @@ class PilotHttpIngestView(APIView):
                         retryable += outcome.retryable
                         if outcome.rejected:
                             rejected[app, "collector_rejected_records"] += outcome.rejected
+                        if outcome.retryable == 0:
+                            settled.update(
+                                _record_uid(entry, agent_id=agent.uuid, topic=topic)
+                                for entry in chunk_entries
+                            )
 
         if not authenticated:
             return JsonResponse(
@@ -647,7 +756,9 @@ class PilotHttpIngestView(APIView):
                 "Pilot HTTP rejected route or events: %s", receipt["rejected"]
             )
         if retryable:
+            _store_forward_receipts(settled)
             receipt["retryable"] = retryable
             logger.warning("Pilot HTTP collector did not confirm %s records", retryable)
             return JsonResponse(receipt, status=503, headers={"Retry-After": "5"})
+        _clear_forward_receipts(previously_settled)
         return JsonResponse(receipt)

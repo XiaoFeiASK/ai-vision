@@ -103,24 +103,42 @@ type PilotConfigurationOptions = {
 }
 
 const AGENT_ONBOARDING_SOURCE_METADATA_KEY = "onboarding_source"
+const AGENT_PILOT_APP_ID_METADATA_KEY = "pilot_app_id"
 export type AgentOnboardingSource = "pilot" | "native"
 
-export function agentOnboardingMetadata(source: AgentOnboardingSource) {
-  return { [AGENT_ONBOARDING_SOURCE_METADATA_KEY]: source }
+export function agentOnboardingMetadata(
+  source: AgentOnboardingSource,
+  pilotAppId?: string
+) {
+  return {
+    [AGENT_ONBOARDING_SOURCE_METADATA_KEY]: source,
+    ...(source === "pilot" && pilotAppId
+      ? { [AGENT_PILOT_APP_ID_METADATA_KEY]: pilotAppId }
+      : {}),
+  }
 }
 
 export function agentRemovalHints(
   metadata: Record<string, unknown> | null | undefined,
   pilotAppId?: string
-): { native: boolean; pilotAppId?: string } {
+): { native: boolean; pilot: boolean; pilotAppId?: string } {
   const source = metadata?.[AGENT_ONBOARDING_SOURCE_METADATA_KEY]
-  if (source === "pilot" && pilotAppId) {
-    return { native: false, pilotAppId }
+  const storedPilotAppId = metadata?.[AGENT_PILOT_APP_ID_METADATA_KEY]
+  const resolvedPilotAppId =
+    typeof storedPilotAppId === "string" && storedPilotAppId
+      ? storedPilotAppId
+      : pilotAppId
+  if (source === "pilot") {
+    return resolvedPilotAppId
+      ? { native: false, pilot: true, pilotAppId: resolvedPilotAppId }
+      : { native: false, pilot: true }
   }
   if (source === "native") {
-    return { native: true }
+    return { native: true, pilot: false }
   }
-  return pilotAppId ? { native: true, pilotAppId } : { native: true }
+  return resolvedPilotAppId
+    ? { native: true, pilot: true, pilotAppId: resolvedPilotAppId }
+    : { native: true, pilot: false }
 }
 
 function pilotAgentPolicies(appId: string, captureMessageContent: boolean) {

@@ -2946,6 +2946,7 @@
     "removeDescription": "削除すると {{name}} はエージェントチャンネルに表示されなくなります。マーケットからいつでも再追加でき、過去のデータには影響しません。",
     "removeCollectionHint": "データ収集も停止する場合は、CLI の接続コマンドの install を uninstall に置き換えて実行してください。",
     "removePilotCollectionHint": "このアプリの収集を停止するには、config.json の agents.{{appId}}.enabled を false に設定し、otlpTrace.headers と http.headers から X-AIVision-Pilot-{{appId}} だけを削除して他のアプリの設定を残し、Pilot を再起動します。",
+    "removePilotGenericCollectionHint": "このアプリの収集を停止するには、config.json の対応する agents エントリの enabled を false に設定し、otlpTrace.headers と http.headers からそのアプリの X-AIVision-Pilot-* ヘッダーだけを削除して他のアプリの設定を残し、Pilot を再起動します。",
     "confirmRemove": "削除を確定",
     "retryRemove": "削除を再試行",
     "checkRemovalStatus": "状態を確認",
