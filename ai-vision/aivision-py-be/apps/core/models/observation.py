@@ -14,7 +14,17 @@ class PilotToolEvidence(models.Model):
 
 
 class PilotForwardReceipt(models.Model):
+    class State(models.TextChoices):
+        IN_FLIGHT = "inflight", "In flight"
+        SETTLED = "settled", "Settled"
+
     record_uid = models.CharField(primary_key=True, max_length=64)
+    state = models.CharField(
+        max_length=16,
+        choices=State.choices,
+        default=State.IN_FLIGHT,
+    )
+    owner = models.CharField(max_length=64, null=True, blank=True)
     expires_at = models.DateTimeField(db_index=True)
 
     class Meta:
