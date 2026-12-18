@@ -556,7 +556,7 @@ class SpaceArchiveTests(TestCase):
         self.space.refresh_from_db()
         self.assertEqual(self.space.status, 1)
 
-    def test_active_attempt_is_not_released_by_a_settings_read(self):
+    def test_active_attempt_blocks_settings_before_and_after_agentlens_seal(self):
         SpaceArchiveAttempt.objects.create(
             space=self.space,
             operation_id="active-attempt",
@@ -584,16 +584,39 @@ class SpaceArchiveTests(TestCase):
             side_effect=admission,
         ):
             self.client.force_authenticate(self.owner)
-            response = self.client.get(
+            before_seal = self.client.get(
                 f"/api/v1/spaces/{self.space.uuid}/settings"
             )
-        self.assertEqual(response.status_code, 200)
-        self.assertNotIn("unseal", [action for action, _ in calls])
-        self.assertTrue(
+            status = before_seal.json()["data"]["archive_status"]
+            self.assertFalse(status["ready"])
+            self.assertTrue(status["unresolved_attempt"])
+            self.assertFalse(status["write_in_progress"])
+
+            work["archived"] = True
+            after_seal = self.client.get(
+                f"/api/v1/spaces/{self.space.uuid}/settings"
+            )
+            status = after_seal.json()["data"]["archive_status"]
+            self.assertFalse(status["ready"])
+            self.assertTrue(status["unresolved_attempt"])
+            self.assertTrue(status["write_in_progress"])
+
             SpaceArchiveAttempt.objects.filter(
                 operation_id="active-attempt"
-            ).exists()
-        )
+            ).delete()
+            work["archived"] = False
+            completed = self.client.get(
+                f"/api/v1/spaces/{self.space.uuid}/settings"
+            )
+            status = completed.json()["data"]["archive_status"]
+            self.assertTrue(status["ready"])
+            self.assertFalse(status["unresolved_attempt"])
+            self.assertFalse(status["write_in_progress"])
+
+        self.assertEqual(before_seal.status_code, 200)
+        self.assertEqual(after_seal.status_code, 200)
+        self.assertEqual(completed.status_code, 200)
+        self.assertNotIn("unseal", [action for action, _ in calls])
 
     def test_claim_requires_the_attempt_still_to_be_active(self):
         from apps.core.services.space_archive import (
