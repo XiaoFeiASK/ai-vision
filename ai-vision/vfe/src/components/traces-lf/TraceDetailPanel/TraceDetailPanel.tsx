@@ -37,7 +37,7 @@ import {
 } from "lucide-react"
 import { toast } from "sonner"
 
-import { api } from "@/lib/api"
+import { api, ApiBusinessError } from "@/lib/api"
 import { documentationUrl } from "@/lib/documentation"
 import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
@@ -206,7 +206,6 @@ function readTraceError(error: unknown): TraceErrorFields {
   const candidate = error as {
     code?: unknown
     statusCode?: unknown
-    message?: unknown
     retryAfter?: unknown
     retryAfterObservedAt?: unknown
   }
@@ -220,11 +219,9 @@ function readTraceError(error: unknown): TraceErrorFields {
         ? candidate.statusCode
         : undefined,
     message:
-      error instanceof Error && error.message
+      error instanceof ApiBusinessError && error.message
         ? error.message
-        : typeof candidate.message === "string"
-          ? candidate.message
-          : undefined,
+        : undefined,
     retryAfter:
       typeof candidate.retryAfter === "string" || candidate.retryAfter === null
         ? candidate.retryAfter

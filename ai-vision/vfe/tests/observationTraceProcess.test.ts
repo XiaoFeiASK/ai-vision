@@ -258,7 +258,10 @@ function loadPanel(family: "traces-lf" | "traces-otel") {
     "react-router-dom": { useSearchParams: () => [new URLSearchParams()] },
     "@tanstack/react-query": { useQuery: () => ({ isLoading: false }) },
     "lucide-react": new Proxy({}, { get: () => () => null }),
-    "@/lib/api": { api: {} },
+    "@/lib/api": {
+      api: {},
+      ApiBusinessError: class extends Error {},
+    },
     "@/lib/documentation": {
       documentationUrl: (path: string) => `/en/${path}`,
     },

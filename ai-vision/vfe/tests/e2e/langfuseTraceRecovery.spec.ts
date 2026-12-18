@@ -338,3 +338,51 @@ test("Langfuse Trace offers an in-place retry after a network failure", async ({
   await expect(dialog.getByTestId("langfuse-trace-header")).toBeVisible()
   expect(fixture.unexpected).toEqual([])
 })
+
+test("Langfuse Trace keeps Retry without exposing a plain-text error body", async ({
+  page,
+}) => {
+  let detailReads = 0
+  const rawBody =
+    "upstream diagnostic: internal-host=langfuse-staging internal-ticket=retry-503"
+  const fixture = await prepareTrace(page, (route) => {
+    detailReads += 1
+    if (detailReads === 1) {
+      return route.fulfill({
+        status: 503,
+        contentType: "text/plain",
+        headers: { "Retry-After": "2" },
+        body: rawBody,
+      })
+    }
+    return route.fulfill({ json: { code: 0, data: detail } })
+  })
+
+  await page.goto(traceUrl)
+  await page.getByRole("row").filter({ hasText: detail.name }).click()
+  const dialog = page.getByRole("dialog", {
+    name: uiText("en-US", "traceLabels.traceDetail"),
+    exact: true,
+  })
+  const alert = dialog.getByTestId("langfuse-trace-error")
+  await expect(alert).toContainText(
+    uiText("en-US", "traceLabels.traceLoadFailed")
+  )
+  await expect(alert).toContainText(
+    uiText("en-US", "traceLabels.traceLoadRetryHelp")
+  )
+  await expect(alert).toContainText("HTTP 503")
+  await expect(alert).not.toContainText("upstream diagnostic")
+  await expect(alert).not.toContainText("internal-host")
+  await expect(alert).not.toContainText("internal-ticket")
+
+  await dialog
+    .getByRole("button", {
+      name: uiText("en-US", "common.retry"),
+      exact: true,
+    })
+    .click()
+  await expect.poll(() => detailReads).toBe(2)
+  await expect(dialog.getByTestId("langfuse-trace-header")).toBeVisible()
+  expect(fixture.unexpected).toEqual([])
+})
