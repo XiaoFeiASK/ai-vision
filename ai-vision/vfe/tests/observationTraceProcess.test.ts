@@ -261,6 +261,7 @@ function loadPanel(family: "traces-lf" | "traces-otel") {
     "@/lib/api": {
       api: {},
       ApiBusinessError: class extends Error {},
+      throwOnApiError: (value: unknown) => value,
     },
     "@/lib/documentation": {
       documentationUrl: (path: string) => `/en/${path}`,

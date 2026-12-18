@@ -26,6 +26,7 @@ import {
   List,
   Copy,
   Check,
+  CircleAlert,
   Route,
   Clock,
   ChevronsDownUp,
@@ -37,7 +38,7 @@ import {
 } from "lucide-react"
 import { toast } from "sonner"
 
-import { api, ApiBusinessError } from "@/lib/api"
+import { api, ApiBusinessError, throwOnApiError } from "@/lib/api"
 import { documentationUrl } from "@/lib/documentation"
 import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
@@ -371,11 +372,13 @@ export function TraceDetailPanel({
         params.set("to", traceTimeRange.to)
       }
       const suffix = params.toString() ? `?${params.toString()}` : ""
-      return api.get<{
-        code: number
-        message?: string
-        data: LangfuseTraceDetail
-      }>(`/spaces/${spaceId}/lf/trace/${traceId}/detail${suffix}`)
+      return api
+        .get<{
+          code: number
+          message?: string
+          data: LangfuseTraceDetail
+        }>(`/spaces/${spaceId}/lf/trace/${traceId}/detail${suffix}`)
+        .then(throwOnApiError)
     },
     enabled: !traceData && !!traceId,
     networkMode: "always",
@@ -385,6 +388,31 @@ export function TraceDetailPanel({
 
   const trace: LangfuseTraceDetail | null =
     traceData ?? (traceResp && traceResp.code === 0 ? traceResp.data : null)
+  const failure = traceDetailFailure(error, traceResp)
+  const requestContext = [
+    failure.statusCode ? `HTTP ${failure.statusCode}` : null,
+    failure.code !== undefined && failure.code !== 0
+      ? t("traceLabels.errorCode", { code: failure.code })
+      : null,
+  ].filter(Boolean)
+  const retryAfter = parseTraceRetryAfter(
+    failure.retryAfter,
+    failure.retryAfterObservedAt
+  )
+  const retryAfterMessage = retryAfter
+    ? retryAfter.source === "delta-seconds"
+      ? t("traceLabels.retryAfterSeconds", {
+          seconds: Math.ceil(retryAfter.delayMs / 1000),
+        })
+      : t("traceLabels.retryAfterDate", {
+          time: new Date(retryAfter.retryAt).toLocaleString(i18n.language),
+        })
+    : null
+  const retryHelp = retryAfterMessage
+    ? t("traceLabels.traceLoadRetryWaitHelp")
+    : t("traceLabels.traceLoadRetryHelp")
+  const refreshFailure =
+    trace && error !== null && error !== undefined ? failure : null
 
   const contentIndex = useMemo(() => {
     const filter = parseTraceContentFilter(searchParams)
@@ -630,26 +658,6 @@ export function TraceDetailPanel({
   }
 
   if (!trace) {
-    const failure = traceDetailFailure(error, traceResp)
-    const requestContext = [
-      failure.statusCode ? `HTTP ${failure.statusCode}` : null,
-      failure.code !== undefined && failure.code !== 0
-        ? t("traceLabels.errorCode", { code: failure.code })
-        : null,
-    ].filter(Boolean)
-    const retryAfter = parseTraceRetryAfter(
-      failure.retryAfter,
-      failure.retryAfterObservedAt
-    )
-    const retryAfterMessage = retryAfter
-      ? retryAfter.source === "delta-seconds"
-        ? t("traceLabels.retryAfterSeconds", {
-            seconds: Math.ceil(retryAfter.delayMs / 1000),
-          })
-        : t("traceLabels.retryAfterDate", {
-            time: new Date(retryAfter.retryAt).toLocaleString(i18n.language),
-          })
-      : null
     return (
       <div className="relative flex h-full flex-col items-center justify-center gap-4 overflow-auto p-6 text-center">
         {showHeaderActions && (
@@ -671,7 +679,7 @@ export function TraceDetailPanel({
             {failure.definitive
               ? t("traceLabels.traceOutOfRange")
               : failure.retryable
-                ? t("traceLabels.traceLoadRetryHelp")
+                ? retryHelp
                 : t("traceLabels.traceLoadNoRetryHelp")}
           </p>
           {retryAfterMessage && (
@@ -1101,6 +1109,51 @@ export function TraceDetailPanel({
           />
         </div>
       </div>
+
+      {refreshFailure && (
+        <div
+          role="alert"
+          data-testid="langfuse-trace-refresh-error"
+          className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-b bg-muted/50 px-4 py-2.5"
+        >
+          <CircleAlert
+            aria-hidden="true"
+            className="size-4 shrink-0 text-amber-600 dark:text-amber-400"
+          />
+          <div className="min-w-0 flex-1">
+            <p className="text-sm font-medium">
+              {t("traceLabels.traceRefreshFailed")}
+            </p>
+            <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
+              <span>
+                {refreshFailure.definitive
+                  ? t("traceLabels.traceOutOfRange")
+                  : refreshFailure.retryable
+                    ? retryHelp
+                    : t("traceLabels.traceLoadNoRetryHelp")}
+              </span>
+              {retryAfterMessage && <span>{retryAfterMessage}</span>}
+              {requestContext.map((part) => (
+                <span key={part}>{part}</span>
+              ))}
+              {refreshFailure.message && (
+                <span className="break-words">{refreshFailure.message}</span>
+              )}
+            </div>
+          </div>
+          {refreshFailure.retryable && (
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={isFetching}
+              onClick={() => void refetch()}
+            >
+              {isFetching && <Loader2 className="animate-spin" />}
+              {t("common.retry")}
+            </Button>
+          )}
+        </div>
+      )}
 
       {/* Main content: left Chain + right Preview/Process */}
       <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden max-lg:flex-col">

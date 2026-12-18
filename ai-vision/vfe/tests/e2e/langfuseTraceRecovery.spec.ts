@@ -146,6 +146,9 @@ test("Langfuse Trace presents transient failure context and retries in place", a
     uiText("en-US", "traceLabels.traceLoadFailed")
   )
   await expect(alert).toContainText(
+    uiText("en-US", "traceLabels.traceLoadRetryWaitHelp")
+  )
+  await expect(alert).not.toContainText(
     uiText("en-US", "traceLabels.traceLoadRetryHelp")
   )
   await expect(alert).toContainText(
@@ -369,7 +372,7 @@ test("Langfuse Trace keeps Retry without exposing a plain-text error body", asyn
     uiText("en-US", "traceLabels.traceLoadFailed")
   )
   await expect(alert).toContainText(
-    uiText("en-US", "traceLabels.traceLoadRetryHelp")
+    uiText("en-US", "traceLabels.traceLoadRetryWaitHelp")
   )
   await expect(alert).toContainText("HTTP 503")
   await expect(alert).not.toContainText("upstream diagnostic")
@@ -384,5 +387,96 @@ test("Langfuse Trace keeps Retry without exposing a plain-text error body", asyn
     .click()
   await expect.poll(() => detailReads).toBe(2)
   await expect(dialog.getByTestId("langfuse-trace-header")).toBeVisible()
+  expect(fixture.unexpected).toEqual([])
+})
+
+test("Langfuse Trace keeps stale cached detail visible when a refresh fails and recovers the update", async ({
+  page,
+}, info) => {
+  await page.clock.install({ time: new Date("2026-10-16T00:00:00Z") })
+  const updatedDetail = {
+    ...detail,
+    name: "Updated checkout",
+    output: "Order delivered",
+  }
+  let detailReads = 0
+  const fixture = await prepareTrace(page, (route) => {
+    detailReads += 1
+    if (detailReads === 1) {
+      return route.fulfill({ json: { code: 0, data: detail } })
+    }
+    if (detailReads === 2) {
+      return route.fulfill({
+        status: 503,
+        headers: { "Retry-After": "2" },
+        json: {
+          code: 3037,
+          message: "Langfuse is temporarily unavailable",
+        },
+      })
+    }
+    return route.fulfill({ json: { code: 0, data: updatedDetail } })
+  })
+
+  await page.goto(traceUrl)
+  const row = page.getByRole("row").filter({ hasText: detail.name })
+  await row.click()
+  const dialog = page.getByRole("dialog", {
+    name: uiText("en-US", "traceLabels.traceDetail"),
+    exact: true,
+  })
+  await expect(dialog.getByTestId("langfuse-trace-header")).toContainText(
+    detail.name
+  )
+  await dialog
+    .getByRole("button", {
+      name: uiText("en-US", "common.close"),
+      exact: true,
+    })
+    .first()
+    .click()
+  await expect(dialog).toBeHidden()
+
+  await page.clock.fastForward(31_000)
+  await row.click()
+  await expect.poll(() => detailReads).toBe(2)
+
+  const refreshAlert = dialog.getByTestId("langfuse-trace-refresh-error")
+  await expect(refreshAlert).toContainText(
+    uiText("en-US", "traceLabels.traceRefreshFailed")
+  )
+  await expect(refreshAlert).toContainText(
+    uiText("en-US", "traceLabels.traceLoadRetryWaitHelp")
+  )
+  await expect(refreshAlert).not.toContainText(
+    uiText("en-US", "traceLabels.traceLoadRetryHelp")
+  )
+  await expect(refreshAlert).toContainText("HTTP 503")
+  await expect(refreshAlert).toContainText(
+    uiText("en-US", "traceLabels.retryAfterSeconds").replace("{{seconds}}", "2")
+  )
+  await expect(dialog.getByTestId("langfuse-trace-header")).toContainText(
+    detail.name
+  )
+  const retry = refreshAlert.getByRole("button", {
+    name: uiText("en-US", "common.retry"),
+    exact: true,
+  })
+  await expect(retry).toBeVisible()
+  await page.screenshot({
+    path: info.outputPath("langfuse-trace-refresh-failed.png"),
+    animations: "disabled",
+  })
+
+  await retry.click()
+  await expect.poll(() => detailReads).toBe(3)
+  await expect(dialog.getByTestId("langfuse-trace-header")).toContainText(
+    updatedDetail.name
+  )
+  await expect(refreshAlert).toHaveCount(0)
+  await page.screenshot({
+    path: info.outputPath("langfuse-trace-refresh-recovered.png"),
+    animations: "disabled",
+  })
   expect(fixture.unexpected).toEqual([])
 })
