@@ -28,6 +28,7 @@ const agentTypes = [
     product: "KimiCLI",
     name: "Kimi CLI",
     plugin: "kimi-cli",
+    pilotId: "kimi-cli",
   },
 ].map(({ product, name, plugin, pilotId, platforms }) => ({
   agent_name: product,
@@ -72,6 +73,7 @@ test("a shared Pilot configuration keeps other applications when one app is remo
       agent_name: "Codex",
       category: "CUSTOM",
       status: 1,
+      metadata: null,
     },
     {
       id: 2,
@@ -80,6 +82,7 @@ test("a shared Pilot configuration keeps other applications when one app is remo
       agent_name: "OpenCode",
       category: "CUSTOM",
       status: 1,
+      metadata: { onboarding_source: "pilot" },
     },
     {
       id: 3,
@@ -88,6 +91,7 @@ test("a shared Pilot configuration keeps other applications when one app is remo
       agent_name: "Kimi CLI",
       category: "CUSTOM",
       status: 1,
+      metadata: { onboarding_source: "native" },
     },
   ]
   const disabledAgents: typeof activeAgents = []
@@ -195,8 +199,27 @@ test("a shared Pilot configuration keeps other applications when one app is remo
   await expect(genericDialog).toContainText(
     text("agentAccess.removeCollectionHint")
   )
-  await expect(genericDialog).not.toContainText("X-AIVision-Pilot-kimi-cli")
+  await expect(genericDialog).not.toContainText(
+    text("agentAccess.removePilotCollectionHint").replaceAll(
+      "{{appId}}",
+      "kimi-cli"
+    )
+  )
   await genericDialog
+    .getByRole("button", { name: text("common.cancel") })
+    .click()
+
+  const explicitPilotDialog = await openRemoveDialog("OpenCode")
+  await expect(explicitPilotDialog).toContainText(
+    text("agentAccess.removePilotCollectionHint").replaceAll(
+      "{{appId}}",
+      "opencode"
+    )
+  )
+  await expect(explicitPilotDialog).not.toContainText(
+    text("agentAccess.removeCollectionHint")
+  )
+  await explicitPilotDialog
     .getByRole("button", { name: text("common.cancel") })
     .click()
 
@@ -207,7 +230,7 @@ test("a shared Pilot configuration keeps other applications when one app is remo
       "codex"
     )
   )
-  await expect(pilotDialog).not.toContainText(
+  await expect(pilotDialog).toContainText(
     text("agentAccess.removeCollectionHint")
   )
   await pilotDialog
@@ -269,7 +292,10 @@ test("a shared Pilot configuration keeps other applications when one app is remo
     },
     {
       path: "/api/v1/spaces/space-a/agents/create",
-      body: { agent_product: "Codex" },
+      body: {
+        agent_product: "Codex",
+        metadata: { onboarding_source: "pilot" },
+      },
     },
     {
       path: `/api/v1/spaces/space-a/agents/${codexUuid}/onboarding-credential`,

@@ -76,6 +76,8 @@ import { HermesRelayGuide } from "./onboarding/HermesRelayGuide"
 import { MiniMaxDesktopGuide } from "./onboarding/MiniMaxDesktopGuide"
 import { InlinePilotSetupGuide } from "./onboarding/PilotSetupGuide"
 import {
+  agentOnboardingMetadata,
+  agentRemovalHints,
   detectPilotEnvironment,
   type PilotGuidePlatform,
 } from "./onboarding/pilotSetup"
@@ -322,6 +324,7 @@ function AgentFleetContent({
     product: string
     isBuiltin: boolean
     pilotAppId?: string
+    metadata: Record<string, unknown> | null
   } | null>(null)
   const [removalOutcomeUnconfirmed, setRemovalOutcomeUnconfirmed] =
     useState(false)
@@ -664,6 +667,7 @@ function AgentFleetContent({
                           isBuiltin:
                             !!identity || isBuiltIn(agent.agent_product),
                           pilotAppId,
+                          metadata: agent.metadata,
                         })
                       }
                     : undefined
@@ -675,6 +679,10 @@ function AgentFleetContent({
       </div>
     )
   }
+
+  const removalHints = removeTarget
+    ? agentRemovalHints(removeTarget.metadata, removeTarget.pilotAppId)
+    : null
 
   return (
     <>
@@ -710,14 +718,21 @@ function AgentFleetContent({
                     name: removeTarget?.name,
                   })}
                 </p>
-                {removeTarget && !removeTarget.isBuiltin && (
-                  <p className="mt-2 text-xs text-muted-foreground">
-                    {removeTarget.pilotAppId
-                      ? t("agentAccess.removePilotCollectionHint", {
-                          appId: removeTarget.pilotAppId,
-                        })
-                      : t("agentAccess.removeCollectionHint")}
-                  </p>
+                {removeTarget && !removeTarget.isBuiltin && removalHints && (
+                  <>
+                    {removalHints.native && (
+                      <p className="mt-2 text-xs text-muted-foreground">
+                        {t("agentAccess.removeCollectionHint")}
+                      </p>
+                    )}
+                    {removalHints.pilotAppId && (
+                      <p className="mt-2 text-xs text-muted-foreground">
+                        {t("agentAccess.removePilotCollectionHint", {
+                          appId: removalHints.pilotAppId,
+                        })}
+                      </p>
+                    )}
+                  </>
                 )}
               </div>
             </AlertDialogDescription>
@@ -1365,6 +1380,9 @@ function OnboardingDialog({
           }
         }>(`/spaces/${spaceId}/agents/create`, {
           agent_product: modalAgent.product,
+          metadata: agentOnboardingMetadata(
+            surface === "pilot" ? "pilot" : "native"
+          ),
         })
       )
       if (!response.data.agent_uuid)

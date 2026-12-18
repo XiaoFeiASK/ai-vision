@@ -702,8 +702,143 @@ class LangfuseOtelCompatibilityTests(SpaceKeyTestCase):
                 "/api/public/pilot/v1/events", {"entries": [request]}, format="json",
                 HTTP_X_AIVISION_PILOT_CODEX=self.authorization,
             )
-            self.assertEqual(result.status_code, 503)
-            self.assertEqual(result.json(), {"accepted": 0, "retryable": 1})
+            self.assertEqual(result.status_code, 200)
+            self.assertEqual(result.json(), {
+                "accepted": 0,
+                "rejected": [{
+                    "app": "codex",
+                    "reason": "collector_rejected_records",
+                    "count": 1,
+                }],
+            })
+
+    def _pilot_http_events(self, count):
+        self.agent_type.config_guide = {"pilot": {"agent_id": "codex"}}
+        self.agent_type.save(update_fields=["config_guide"])
+        return [
+            {
+                "event.id": f"event-{index}",
+                "event.name": "other",
+                "time_unix_nano": str(1796969440028000000 + index),
+                "gen_ai.agent.type": "codex",
+            }
+            for index in range(count)
+        ]
+
+    def test_pilot_http_accounts_for_collector_partial_success_without_retrying(self):
+        events = self._pilot_http_events(2)
+        with patch("apps.core.views.pilot_ingest.requests.post") as post:
+            for rejected, expected in (
+                (0, {"accepted": 2}),
+                (1, {
+                    "accepted": 1,
+                    "rejected": [{
+                        "app": "codex",
+                        "reason": "collector_rejected_records",
+                        "count": 1,
+                    }],
+                }),
+                (2, {
+                    "accepted": 0,
+                    "rejected": [{
+                        "app": "codex",
+                        "reason": "collector_rejected_records",
+                        "count": 2,
+                    }],
+                }),
+                (99, {
+                    "accepted": 0,
+                    "rejected": [{
+                        "app": "codex",
+                        "reason": "collector_rejected_records",
+                        "count": 2,
+                    }],
+                }),
+            ):
+                with self.subTest(rejected=rejected):
+                    post.reset_mock()
+                    post.return_value = SimpleNamespace(
+                        status_code=200,
+                        content=ExportLogsServiceResponse(
+                            partial_success={"rejected_log_records": rejected}
+                        ).SerializeToString(),
+                        headers={},
+                    )
+                    response = self.client.post(
+                        "/api/public/pilot/v1/events", {"entries": events}, format="json",
+                        HTTP_X_AIVISION_PILOT_CODEX=self.authorization,
+                    )
+                    self.assertEqual(response.status_code, 200, response.content)
+                    self.assertEqual(response.json(), expected)
+                    post.assert_called_once()
+
+    def test_pilot_http_retries_only_transient_collector_failures(self):
+        events = self._pilot_http_events(1)
+        for status in (429, 500, 502, 503, 504):
+            with self.subTest(status=status), patch(
+                "apps.core.views.pilot_ingest.requests.post"
+            ) as post:
+                post.return_value = SimpleNamespace(
+                    status_code=status, content=b"", headers={}
+                )
+                response = self.client.post(
+                    "/api/public/pilot/v1/events", {"entries": events}, format="json",
+                    HTTP_X_AIVISION_PILOT_CODEX=self.authorization,
+                )
+                self.assertEqual(response.status_code, 503, response.content)
+                self.assertEqual(response.json(), {"accepted": 0, "retryable": 1})
+                self.assertEqual(response["Retry-After"], "5")
+                self.assertEqual(post.call_count, 2)
+
+        with patch("apps.core.views.pilot_ingest.requests.post") as post:
+            post.side_effect = [
+                SimpleNamespace(status_code=503, content=b"", headers={}),
+                SimpleNamespace(status_code=200, content=b"", headers={}),
+            ]
+            response = self.client.post(
+                "/api/public/pilot/v1/events", {"entries": events}, format="json",
+                HTTP_X_AIVISION_PILOT_CODEX=self.authorization,
+            )
+            self.assertEqual(response.status_code, 200, response.content)
+            self.assertEqual(response.json(), {"accepted": 1})
+            self.assertEqual(post.call_count, 2)
+
+        with patch("apps.core.views.pilot_ingest.requests.post") as post:
+            post.return_value = SimpleNamespace(
+                status_code=200, content=b"not an OTLP receipt", headers={}
+            )
+            response = self.client.post(
+                "/api/public/pilot/v1/events", {"entries": events}, format="json",
+                HTTP_X_AIVISION_PILOT_CODEX=self.authorization,
+            )
+            self.assertEqual(response.status_code, 503, response.content)
+            self.assertEqual(response.json(), {"accepted": 0, "retryable": 1})
+            self.assertEqual(post.call_count, 2)
+
+    def test_pilot_http_does_not_retry_permanent_collector_rejections(self):
+        events = self._pilot_http_events(1)
+        for status in (400, 401, 403, 413, 422):
+            with self.subTest(status=status), patch(
+                "apps.core.views.pilot_ingest.requests.post"
+            ) as post:
+                post.return_value = SimpleNamespace(
+                    status_code=status, content=b"", headers={}
+                )
+                response = self.client.post(
+                    "/api/public/pilot/v1/events", {"entries": events}, format="json",
+                    HTTP_X_AIVISION_PILOT_CODEX=self.authorization,
+                )
+                self.assertEqual(response.status_code, 200, response.content)
+                self.assertEqual(response.json(), {
+                    "accepted": 0,
+                    "rejected": [{
+                        "app": "codex",
+                        "reason": "collector_rejected_records",
+                        "count": 1,
+                    }],
+                })
+                self.assertNotIn("Retry-After", response)
+                post.assert_called_once()
 
     def test_pilot_http_splits_large_uploads_and_only_times_matched_model_calls(self):
         self.agent_type.config_guide = {"pilot": {"agent_id": "opencode"}}

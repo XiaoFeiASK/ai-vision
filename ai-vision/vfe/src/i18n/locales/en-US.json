@@ -6992,7 +6992,7 @@
     "installSelection": {
       "cursorCli": "Pilot detects and reports Cursor CLI as cursor-cli, but it shares the Cursor collection hook. Use agents.cursor for AI Vision setup.",
       "qoder": "Qoder Desktop, Qoder IDE, and Qoder CLI share agents.qoder. Keep this configuration key even if the output uses qoder-app or qoder-cli.",
-      "qoderJetBrains": "The installer detects qoder-jetbrains and Pilot reports qoder-idea. Control collection through agents.qoder.",
+      "qoderJetBrains": "The installer detects qoder-jetbrains and Pilot reports qoder-idea. AI Vision writes matching agents.qoder and agents.qoder-idea entries so content-capture settings also apply to JetBrains records.",
       "codeBuddy": "The Chinese and international editions share one hook and use codebuddy-ide for installation. Use the edition-specific configuration key shown on this page.",
       "wukong": "There is no Wukong installer option. Pilot discovers Wukong at runtime and collects through the bundled wukong-cli."
     },
@@ -7023,6 +7023,7 @@
       "configure": "Configure Pilot",
       "captureContent": "Collect input and output content",
       "captureContentHelp": "New tasks can report user input, model replies, and tool arguments and results. Content omitted from earlier traces cannot be recovered here.",
+      "legacyConfigSummary": "Migrating from an older Pilot configuration?",
       "configChecks": "When switching to project routes, remove the old otlpTrace.headers.Authorization. Set enabled: false explicitly for apps you do not want to collect; omitting an app does not disable it. Do not share this configuration; it contains a project credential.",
       "destinationHelp": "Pilot sends traces to the Codex collection project in {{space}}.",
       "projectHelp": "After creating the project, you can see the Agent UUID and setup configuration here. Select Get setup credential to fill in authentication. Once the reporting address is valid, you can copy the complete configuration.",

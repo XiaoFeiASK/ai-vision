@@ -409,6 +409,7 @@ test("an empty official guide creates a collection project without an installer 
   expect(creations).toEqual([
     {
       agent_product: "Hermes",
+      metadata: { onboarding_source: "native" },
     },
   ])
   expect(unexpected).toEqual([])

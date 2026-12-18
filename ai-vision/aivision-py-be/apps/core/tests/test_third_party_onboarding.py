@@ -126,6 +126,121 @@ class ThirdPartyOnboardingTests(SpaceKeyTestCase):
         self.assertEqual(catalog_state()["sha256"], digest)
         self.assertTrue(AgentTypeConfig.objects.active_shared_runtime().filter(agent_product="aaaa", display_scope="ALL").exists())
 
+    @override_settings(AIVISION_PUBLIC_BASE_URL="")
+    @patch.dict("os.environ", {"SIGNOZ_API_KEY": "test-placeholder"})
+    def test_retired_pilot_only_agent_is_hidden_from_creation_and_preserves_binding(self):
+        def package(version, agent_id):
+            archive = BytesIO()
+            with tarfile.open(fileobj=archive, mode="w:gz") as tar:
+                manifest = json.dumps({
+                    "name": "loongsuite-pilot",
+                    "version": version,
+                }).encode()
+                member = tarfile.TarInfo("loongsuite-pilot/package.json")
+                member.size = len(manifest)
+                tar.addfile(member, BytesIO(manifest))
+                definition = json.dumps({
+                    "id": agent_id,
+                    "displayName": f"Pilot {agent_id}",
+                    "deployMode": "hook",
+                    "platforms": ["linux"],
+                    "detection": {"commands": [agent_id]},
+                }).encode()
+                member = tarfile.TarInfo(
+                    f"loongsuite-pilot/agents.d/{agent_id}.json"
+                )
+                member.size = len(definition)
+                tar.addfile(member, BytesIO(definition))
+            return archive.getvalue()
+
+        def release(version, archive):
+            digest = hashlib.sha256(archive).hexdigest()
+            response = MagicMock()
+            response.json.return_value = {
+                "tag_name": f"v{version}",
+                "assets": [{
+                    "name": "loongsuite-pilot.tar.gz",
+                    "digest": f"sha256:{digest}",
+                }],
+            }
+            package_response = MagicMock()
+            package_response.__enter__.return_value = package_response
+            package_response.iter_content.return_value = [archive]
+            return response, package_response
+
+        first_release, first_package = release(
+            "99.0.0", package("99.0.0", "retired-agent")
+        )
+        second_release, second_package = release(
+            "99.1.0", package("99.1.0", "current-agent")
+        )
+        args = {"endpoint": "http://query.test", "stdout": StringIO()}
+        with patch(
+            "apps.core.services.pilot_catalog.requests.get",
+            side_effect=[
+                first_release,
+                first_package,
+                second_release,
+                second_package,
+            ],
+        ):
+            call_command("sync_pilot_catalog", **args)
+            client = APIClient()
+            client.force_authenticate(user=self.user)
+            created = client.post(
+                f"/api/v1/spaces/{self.space.uuid}/agents/create",
+                {"agent_product": "retired-agent"},
+                format="json",
+            )
+            self.assertEqual(created.data["code"], 0, created.data)
+            agent_uuid = created.data["data"]["agent_uuid"]
+            initial_status = created.data["data"]["status"]
+            self.assertEqual(initial_status, 2)
+            route = get_trace_datasource(
+                self.space, agent_product="retired-agent"
+            )
+            call_command("sync_pilot_catalog", **args)
+
+        retired = AgentTypeConfig.objects.get(agent_product="retired-agent")
+        self.assertEqual(retired.display_scope, "HIDDEN")
+        self.assertEqual(retired.status, 1)
+        existing = Agent.objects.get(uuid=agent_uuid)
+        self.assertEqual(existing.status, initial_status)
+        self.assertEqual(existing.agent_type_id, retired.pk)
+        self.assertEqual(
+            get_trace_datasource(self.space, agent_product="retired-agent").pk,
+            route.pk,
+        )
+        self.assertEqual(
+            AgentTypeConfig.objects.get(agent_product="current-agent").display_scope,
+            "ALL",
+        )
+
+        v1 = {
+            item["agent_product"]: item
+            for item in client.get("/api/v1/agent-types").data["data"]
+        }
+        self.assertEqual(v1["retired-agent"]["display_scope"], "HIDDEN")
+        space_catalog = client.get(
+            f"/api/v2/spaces/{self.space.uuid}/agents"
+        ).data["data"]
+        retired_type = next(
+            item for item in space_catalog["agent_types"]
+            if item["agent_product"] == "retired-agent"
+        )
+        self.assertEqual(retired_type["display_scope"], "HIDDEN")
+        self.assertTrue(any(
+            row["uuid"] == agent_uuid and row["status"] == initial_status
+            for row in space_catalog["agents"]
+        ))
+        blocked = client.post(
+            f"/api/v1/spaces/{self.space.uuid}/agents/create",
+            {"agent_product": "retired-agent"},
+            format="json",
+        )
+        self.assertEqual(blocked.data["code"], 1006)
+        self.assertEqual(Agent.objects.filter(uuid=agent_uuid).count(), 1)
+
     def test_cli_rename_migrates_saved_guides_without_replacing_agent_config(self):
         migration = import_module("apps.core.migrations.0025_rename_cli_to_aiv")
         historical_apps = MigrationExecutor(connection).loader.project_state(

@@ -402,11 +402,17 @@ function PilotPreview({
               compact
             />
             <p className="text-sm text-muted-foreground">
-              {t("pilotOnboarding.codex.configChecks")}
+              {t("pilotOnboarding.configChecks")}
             </p>
             <p className="text-sm text-muted-foreground">
               {t("pilotOnboarding.multipleProjects")}
             </p>
+            <details className="text-sm text-muted-foreground">
+              <summary className="w-fit cursor-pointer">
+                {t("pilotOnboarding.codex.legacyConfigSummary")}
+              </summary>
+              <p className="mt-2">{t("pilotOnboarding.codex.configChecks")}</p>
+            </details>
           </>
         ) : (
           canCreateProject && (

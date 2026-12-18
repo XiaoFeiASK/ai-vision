@@ -5,6 +5,7 @@ import math
 import re
 import time
 from collections import Counter, defaultdict
+from dataclasses import dataclass
 
 import requests
 from django.conf import settings
@@ -43,6 +44,7 @@ _FORWARD_MAX_RECORDS = 100
 _FORWARD_MAX_BYTES = 8 * 1024 * 1024
 _FORWARD_TIMEOUT_SECONDS = 3
 _FORWARD_BUDGET_SECONDS = 8
+_FORWARD_RETRYABLE_STATUSES = frozenset({429, 500, 502, 503, 504})
 _OPENCODE_BUILTIN_TOOLS = {
     "apply_patch",
     "bash",
@@ -470,7 +472,14 @@ def _chunks(entries, **kwargs):
         yield from _chunks(entries[middle:], **kwargs)
 
 
-def _forward_logs(endpoint, token, payload, deadline):
+@dataclass(frozen=True)
+class _ForwardOutcome:
+    accepted: int = 0
+    rejected: int = 0
+    retryable: int = 0
+
+
+def _forward_logs(endpoint, token, payload, deadline, count):
     body = payload.SerializeToString()
     for _ in range(2):
         remaining = deadline - time.monotonic()
@@ -489,16 +498,19 @@ def _forward_logs(endpoint, token, payload, deadline):
             )
             if 200 <= response.status_code < 300:
                 receipt = ExportLogsServiceResponse.FromString(response.content)
-                return (
-                    "collector_rejected_records"
-                    if receipt.partial_success.rejected_log_records
-                    else None
+                rejected = max(
+                    0,
+                    min(receipt.partial_success.rejected_log_records, count),
                 )
-            if response.status_code not in {429, 500, 502, 503, 504}:
-                break
+                return _ForwardOutcome(
+                    accepted=count - rejected,
+                    rejected=rejected,
+                )
+            if response.status_code not in _FORWARD_RETRYABLE_STATUSES:
+                return _ForwardOutcome(rejected=count)
         except (requests.RequestException, DecodeError):
             continue
-    return "upstream_unavailable"
+    return _ForwardOutcome(retryable=count)
 
 
 class PilotHttpIngestView(APIView):
@@ -613,11 +625,13 @@ class PilotHttpIngestView(APIView):
                     if payload.ByteSize() > _FORWARD_MAX_BYTES:
                         rejected[app, "event_too_large"] += count
                     else:
-                        outcome = _forward_logs(endpoint, token, payload, deadline)
-                        if outcome is None:
-                            accepted += count
-                        else:
-                            retryable += count
+                        outcome = _forward_logs(
+                            endpoint, token, payload, deadline, count
+                        )
+                        accepted += outcome.accepted
+                        retryable += outcome.retryable
+                        if outcome.rejected:
+                            rejected[app, "collector_rejected_records"] += outcome.rejected
 
         if not authenticated:
             return JsonResponse(

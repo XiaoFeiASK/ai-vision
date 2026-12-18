@@ -6979,7 +6979,7 @@
     "installSelection": {
       "cursorCli": "Cursor CLI 的识别和输出 ID 是 cursor-cli，但复用 Cursor 的采集 Hook。AI Vision 接入配置使用 agents.cursor。",
       "qoder": "Qoder 桌面端、Qoder IDE 和 Qoder CLI 共用 agents.qoder。请勿用输出中的 qoder-app 或 qoder-cli 替换这个配置键。",
-      "qoderJetBrains": "qoder-jetbrains 是安装器的识别 ID，qoder-idea 是输出 ID。采集仍由 agents.qoder 控制。",
+      "qoderJetBrains": "qoder-jetbrains 是安装器的识别 ID，qoder-idea 是输出 ID。AI Vision 会同时写入 agents.qoder 和 agents.qoder-idea，使正文采集设置同样作用于 JetBrains 记录。",
       "codeBuddy": "国内版和国际版共用一套 Hook，安装 ID 都是 codebuddy-ide；配置请使用本页显示的版本专属键。",
       "wukong": "安装器里不用选 Wukong。Pilot 运行时会自动发现 Wukong，并通过客户端自带的 wukong-cli 采集。"
     },
@@ -7010,6 +7010,7 @@
       "configure": "配置 Pilot",
       "captureContent": "采集输入和输出正文",
       "captureContentHelp": "开启后，新任务可上报用户输入、模型回复以及工具参数和结果。此前未上报的正文无法补回。",
+      "legacyConfigSummary": "从旧版 Pilot 配置迁移？",
       "configChecks": "首次使用项目路由时，删除旧的 otlpTrace.headers.Authorization。将不采集的应用显式设为 enabled: false；省略应用不代表禁用。配置包含项目凭证，请勿分享。",
       "destinationHelp": "Pilot 会将轨迹上报到「{{space}}」的 Codex 采集项目。",
       "projectHelp": "创建后可在这里查看 Agent UUID 和接入配置。点击「获取接入凭证」自动填入认证信息；上报地址有效后即可复制完整配置。",

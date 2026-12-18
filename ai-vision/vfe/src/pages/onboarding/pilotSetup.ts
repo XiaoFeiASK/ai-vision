@@ -102,6 +102,34 @@ type PilotConfigurationOptions = {
   supplementalHttp?: boolean
 }
 
+const AGENT_ONBOARDING_SOURCE_METADATA_KEY = "onboarding_source"
+export type AgentOnboardingSource = "pilot" | "native"
+
+export function agentOnboardingMetadata(source: AgentOnboardingSource) {
+  return { [AGENT_ONBOARDING_SOURCE_METADATA_KEY]: source }
+}
+
+export function agentRemovalHints(
+  metadata: Record<string, unknown> | null | undefined,
+  pilotAppId?: string
+): { native: boolean; pilotAppId?: string } {
+  const source = metadata?.[AGENT_ONBOARDING_SOURCE_METADATA_KEY]
+  if (source === "pilot" && pilotAppId) {
+    return { native: false, pilotAppId }
+  }
+  if (source === "native") {
+    return { native: true }
+  }
+  return pilotAppId ? { native: true, pilotAppId } : { native: true }
+}
+
+function pilotAgentPolicies(appId: string, captureMessageContent: boolean) {
+  const policy = { enabled: true, captureMessageContent }
+  return appId === "qoder"
+    ? { qoder: policy, "qoder-idea": policy }
+    : { [appId]: policy }
+}
+
 function pilotConfigurationParts({
   deploymentUrl,
   agentId: appId,
@@ -141,7 +169,7 @@ export function pilotConfiguration(options: PilotConfigurationOptions) {
       collectLog: false,
       collectTrace: true,
       cms: { enabled: false },
-      agents: { [appId]: { enabled: true, captureMessageContent } },
+      agents: pilotAgentPolicies(appId, captureMessageContent),
       http: supplementalHttp
         ? {
             enabled: true,
@@ -172,7 +200,7 @@ export function pilotConfigurationMergeSnippet(
   } = options
   const { origin, headers } = parts
   const snippet: Record<string, unknown> = {
-    agents: { [appId]: { enabled: true, captureMessageContent } },
+    agents: pilotAgentPolicies(appId, captureMessageContent),
   }
   if (supplementalHttp) {
     snippet.http = {

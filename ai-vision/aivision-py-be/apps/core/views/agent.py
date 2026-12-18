@@ -301,17 +301,12 @@ class SpaceAgentsCreateView(APIView):
         # must receive the same market Agent instead of creating duplicates.
         Space.objects.select_for_update().get(pk=space.pk)
 
+        creatable_types = AgentTypeConfig.objects.active_shared_runtime().exclude(
+            display_scope="HIDDEN"
+        )
         agent_type_config = (
-            AgentTypeConfig.objects.active_shared_runtime()
-            .filter(
-                agent_product=agent_product,
-            )
-            .first()
-            or AgentTypeConfig.objects.active_shared_runtime()
-            .filter(
-                agent_name=agent_product,
-            )
-            .first()
+            creatable_types.filter(agent_product=agent_product).first()
+            or creatable_types.filter(agent_name=agent_product).first()
         )
         if not agent_type_config or not preview_plugin_available(agent_type_config.config_guide):
             return error_response(f"Agent type not found: {agent_product}", 1006)

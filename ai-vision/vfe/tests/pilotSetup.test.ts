@@ -1,6 +1,8 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import {
+  agentOnboardingMetadata,
+  agentRemovalHints,
   detectCodexPilotPlatform,
   pilotConfigOrigin,
   pilotConfiguration,
@@ -248,6 +250,124 @@ test("Pilot merge snippets keep shared configuration for other applications inta
       deploymentUrl: "http://example.com",
     }),
     null
+  )
+})
+
+test("Qoder policies cover the JetBrains qoder-idea record type without changing other agents", () => {
+  const deploymentUrl = "https://aivision.example"
+  for (const captureMessageContent of [false, true]) {
+    const expectedAgents = {
+      qoder: { enabled: true, captureMessageContent },
+      "qoder-idea": { enabled: true, captureMessageContent },
+    }
+    const fullConfig = JSON.parse(
+      pilotConfiguration({
+        ...project,
+        agentId: "qoder",
+        deploymentUrl,
+        captureMessageContent,
+      })!
+    )
+    assert.deepEqual(fullConfig.agents, expectedAgents)
+    const mergeSnippet = JSON.parse(
+      pilotConfigurationMergeSnippet({
+        ...project,
+        agentId: "qoder",
+        deploymentUrl,
+        captureMessageContent,
+      })!
+    )
+    assert.deepEqual(mergeSnippet.agents, expectedAgents)
+    assert.equal(
+      mergeSnippet.otlpTrace.captureMessageContent,
+      captureMessageContent ? true : undefined
+    )
+  }
+
+  const existing = {
+    agents: {
+      opencode: { enabled: true, captureMessageContent: true },
+      qoder: { enabled: true, captureMessageContent: true },
+    },
+    otlpTrace: {
+      captureMessageContent: true,
+      headers: {
+        "X-AIVision-Pilot-opencode": "existing-opencode-credential",
+      },
+    },
+  }
+  const qoderSnippet = JSON.parse(
+    pilotConfigurationMergeSnippet({
+      ...project,
+      agentId: "qoder",
+      deploymentUrl,
+    })!
+  )
+  assert.deepEqual(
+    {
+      ...existing,
+      agents: { ...existing.agents, ...qoderSnippet.agents },
+      otlpTrace: {
+        ...existing.otlpTrace,
+        ...qoderSnippet.otlpTrace,
+        headers: {
+          ...existing.otlpTrace.headers,
+          ...qoderSnippet.otlpTrace.headers,
+        },
+      },
+    },
+    {
+      ...existing,
+      agents: {
+        ...existing.agents,
+        qoder: { enabled: true, captureMessageContent: false },
+        "qoder-idea": { enabled: true, captureMessageContent: false },
+      },
+      otlpTrace: {
+        ...existing.otlpTrace,
+        headers: {
+          ...existing.otlpTrace.headers,
+          "X-AIVision-Pilot-qoder": `Basic ${Buffer.from(`${project.projectUuid}:${project.projectKey}`).toString("base64")}`,
+        },
+      },
+    }
+  )
+  assert.equal(
+    Object.hasOwn(
+      JSON.parse(
+        pilotConfigurationMergeSnippet({
+          ...project,
+          agentId: "qoder-cn",
+          deploymentUrl,
+        })!
+      ).agents,
+      "qoder-idea"
+    ),
+    false
+  )
+})
+
+test("Agent removal guidance reflects recorded onboarding sources and stays conservative for legacy records", () => {
+  assert.deepEqual(agentRemovalHints(null, "codex"), {
+    native: true,
+    pilotAppId: "codex",
+  })
+  assert.deepEqual(agentRemovalHints({}, "codex"), {
+    native: true,
+    pilotAppId: "codex",
+  })
+  assert.deepEqual(
+    agentRemovalHints(agentOnboardingMetadata("pilot"), "codex"),
+    { native: false, pilotAppId: "codex" }
+  )
+  assert.deepEqual(
+    agentRemovalHints(agentOnboardingMetadata("native"), "codex"),
+    { native: true }
+  )
+  assert.deepEqual(agentRemovalHints(null, undefined), { native: true })
+  assert.deepEqual(
+    agentRemovalHints(agentOnboardingMetadata("pilot"), undefined),
+    { native: true }
   )
 })
 

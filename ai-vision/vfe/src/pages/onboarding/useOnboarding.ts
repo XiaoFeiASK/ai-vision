@@ -26,6 +26,7 @@ import {
   expectedSpanCount,
   type TraceVerificationReport,
 } from "./traceVerificationReport"
+import { agentOnboardingMetadata } from "./pilotSetup"
 
 const SPACE_KEY_QUERY_KEY = "space-keys"
 
@@ -390,7 +391,10 @@ export function useOnboardingProjects({
         {
           agent_product: product,
           name: applicationName.trim(),
-          ...(metadata ? { metadata } : {}),
+          metadata: {
+            ...(metadata ?? {}),
+            ...agentOnboardingMetadata("native"),
+          },
         }
       )
       return throwOnApiError(response)

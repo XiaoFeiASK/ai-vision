@@ -6992,7 +6992,7 @@
     "installSelection": {
       "cursorCli": "Cursor CLI の検出と出力には cursor-cli が使われますが、収集フックは Cursor と共通です。AI Vision の接続には agents.cursor を使います。",
       "qoder": "Qoder デスクトップ版、Qoder IDE、Qoder CLI は agents.qoder を共有します。出力 ID が qoder-app や qoder-cli でも、設定キーは変更しません。",
-      "qoderJetBrains": "インストーラーでの検出 ID は qoder-jetbrains、出力 ID は qoder-idea です。収集は agents.qoder で制御します。",
+      "qoderJetBrains": "インストーラーでの検出 ID は qoder-jetbrains、出力 ID は qoder-idea です。AI Vision は agents.qoder と agents.qoder-idea を同時に書き込み、本文収集の設定を JetBrains の記録にも適用します。",
       "codeBuddy": "中国版と国際版は同じフックを共有し、インストール ID はいずれも codebuddy-ide です。設定では、このページに表示されるエディション別のキーを使います。",
       "wukong": "インストーラーで Wukong を選ぶ必要はありません。Pilot が実行時に Wukong を検出し、同梱の wukong-cli を使って収集します。"
     },
@@ -7023,6 +7023,7 @@
       "configure": "Pilot の設定",
       "captureContent": "入力と出力の本文を収集",
       "captureContentHelp": "有効にすると、新しいタスクのユーザー入力、モデルの応答、ツールの引数と結果を送信できます。以前のトレースで送信されなかった本文はここでは復元できません。",
+      "legacyConfigSummary": "以前の Pilot 設定から移行しますか？",
       "configChecks": "プロジェクト別の送信設定に切り替える際は、従来の otlpTrace.headers.Authorization を削除します。収集しないアプリには enabled: false を明示します。項目を省略しても無効にはなりません。プロジェクトの認証情報を含むため、この設定は共有しないでください。",
       "destinationHelp": "Pilot は {{space}} の Codex 収集プロジェクトにトレースを送信します。",
       "projectHelp": "プロジェクトを作成すると、ここで Agent UUID と接続設定を確認できます。「接続用の認証情報を取得」で認証情報が入力されます。有効な送信先を設定すると、設定全体をコピーできます。",
