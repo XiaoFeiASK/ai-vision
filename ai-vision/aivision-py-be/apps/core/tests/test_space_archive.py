@@ -556,6 +556,122 @@ class SpaceArchiveTests(TestCase):
         self.space.refresh_from_db()
         self.assertEqual(self.space.status, 1)
 
+    def test_direct_retry_recovers_failed_sealed_attempt_without_settings_read(self):
+        from apps.core.services.space_archive import SpaceArchiveBlocked
+
+        sealed = False
+        allow_release = False
+        seal_ids = []
+        unseal_ids = []
+        work_reads = 0
+
+        def admission(space, action, method="GET", operation_id=None):
+            nonlocal sealed, work_reads
+            if action == "work":
+                work_reads += 1
+                return {
+                    "busy": False,
+                    "archived": sealed,
+                    "active_schedules": 0,
+                    "queued": 0,
+                    "running": 0,
+                    "agents": [],
+                }
+            if action == "seal":
+                seal_ids.append(operation_id)
+                sealed = True
+                if len(seal_ids) == 1:
+                    raise SpaceArchiveBlocked(
+                        "SPACE_DIAGNOSIS_SCHEDULE_CHECK_FAILED", status=503
+                    )
+                return {
+                    "sealed": True,
+                    "active_schedules": 0,
+                    "queued": 0,
+                    "running": 0,
+                    "agents": [],
+                }
+            if action == "unseal":
+                unseal_ids.append(operation_id)
+                if not allow_release:
+                    raise SpaceArchiveBlocked(
+                        "SPACE_DIAGNOSIS_SCHEDULE_CHECK_FAILED", status=503
+                    )
+                sealed = False
+                return {"released": True, "sealed": False}
+            return {}
+
+        with patch(
+            "apps.core.services.space_archive._agentlens_admission",
+            side_effect=admission,
+        ):
+            self.client.force_authenticate(self.owner)
+            first = self.client.post(self.url, {}, format="json")
+            self.assertEqual(first.status_code, 503, first.content)
+            attempt = SpaceArchiveAttempt.objects.get(space=self.space)
+            self.assertEqual(attempt.status, "failed")
+            self.assertEqual(unseal_ids, [attempt.operation_id] * 3)
+            self.assertTrue(sealed)
+
+            allow_release = True
+            retried = self.client.post(self.url, {}, format="json")
+            self.assertEqual(retried.status_code, 200, retried.content)
+
+        self.assertEqual(unseal_ids, [attempt.operation_id] * 4)
+        self.assertEqual(len(seal_ids), 2)
+        self.assertNotEqual(seal_ids[0], seal_ids[1])
+        self.assertEqual(work_reads, 2)
+        self.assertTrue(sealed)
+        self.assertFalse(
+            SpaceArchiveAttempt.objects.filter(space=self.space).exists()
+        )
+        self.space.refresh_from_db()
+        self.assertEqual(self.space.status, 2)
+
+    def test_direct_archive_does_not_bypass_an_active_attempt(self):
+        SpaceArchiveAttempt.objects.create(
+            space=self.space,
+            operation_id="active-attempt",
+            status="active",
+            lease_until=timezone.now() + timedelta(minutes=5),
+        )
+        calls = []
+
+        def admission(space, action, method="GET", operation_id=None):
+            calls.append((action, operation_id))
+            if action == "work":
+                return {
+                    "busy": False,
+                    "archived": False,
+                    "active_schedules": 0,
+                    "queued": 0,
+                    "running": 0,
+                    "agents": [],
+                }
+            return {}
+
+        with patch(
+            "apps.core.services.space_archive._agentlens_admission",
+            side_effect=admission,
+        ):
+            self.client.force_authenticate(self.owner)
+            response = self.client.post(self.url, {}, format="json")
+
+        self.assertEqual(response.status_code, 409, response.content)
+        self.assertEqual(
+            response.json()["message"], "SPACE_WRITE_IN_PROGRESS"
+        )
+        self.assertEqual(calls, [("work", None)])
+        self.assertTrue(
+            SpaceArchiveAttempt.objects.filter(
+                space=self.space,
+                operation_id="active-attempt",
+                status="active",
+            ).exists()
+        )
+        self.space.refresh_from_db()
+        self.assertEqual(self.space.status, 1)
+
     def test_active_attempt_blocks_settings_before_and_after_agentlens_seal(self):
         SpaceArchiveAttempt.objects.create(
             space=self.space,
