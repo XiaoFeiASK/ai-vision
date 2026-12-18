@@ -386,14 +386,25 @@ def _log_record(
     _attributes(record.attributes, fields)
 
 
+def _record_identity(entry, *, topic):
+    return ("topic", _json(entry)) if topic else ("event", entry["event.id"])
+
+
 def _record_uid(entry, *, agent_id, topic):
-    raw = _json(entry) if topic else None
-    seed = (
-        [str(agent_id), "topic", raw]
-        if topic
-        else [str(agent_id), "event", entry["event.id"]]
-    )
-    return hashlib.sha256(_json(seed).encode()).hexdigest()
+    kind, value = _record_identity(entry, topic=topic)
+    return hashlib.sha256(_json([str(agent_id), kind, value]).encode()).hexdigest()
+
+
+def _unique_entries(entries, *, topic):
+    seen = set()
+    unique = []
+    for entry in entries:
+        identity = _record_identity(entry, topic=topic)
+        if identity in seen:
+            continue
+        seen.add(identity)
+        unique.append(entry)
+    return unique
 
 
 def _export_batch(entries, *, agent_id, product_filter, app, topic, call_attributes):
@@ -722,6 +733,11 @@ class PilotHttpIngestView(APIView):
                 rejected["", "invalid_application"] += 1
                 continue
             groups[_PILOT_APP_ALIASES.get(app, app)].append(entry)
+
+        groups = {
+            app: _unique_entries(group, topic=topic)
+            for app, group in groups.items()
+        }
 
         endpoint = _upstream_endpoint("logs")
         if not endpoint:

@@ -1430,6 +1430,82 @@ class LangfuseOtelCompatibilityTests(SpaceKeyTestCase):
                     self._pilot_http_log_uids(post.call_args.kwargs["data"])
                 )
 
+    def test_pilot_http_deduplicates_uids_within_a_chunk(self):
+        events = self._pilot_http_events(3, prefix="duplicate-chunk")
+        entries = [events[0], events[1], events[0]]
+        expected_uids = [
+            pilot_ingest_views._record_uid(
+                entry, agent_id=self.agent.uuid, topic=None
+            )
+            for entry in (events[0], events[1])
+        ]
+        with patch(
+            "apps.core.views.pilot_ingest._FORWARD_MAX_RECORDS", 3
+        ), patch("apps.core.views.pilot_ingest.requests.post") as post:
+            post.return_value = SimpleNamespace(
+                status_code=200, content=b"", headers={}
+            )
+            response = self.client.post(
+                "/api/public/pilot/v1/events",
+                {"entries": entries},
+                format="json",
+                HTTP_X_AIVISION_PILOT_CODEX=self.authorization,
+            )
+            self.assertEqual(response.status_code, 200, response.content)
+            self.assertEqual(response.json(), {"accepted": 2})
+            post.assert_called_once()
+            self.assertEqual(
+                self._pilot_http_log_uids(post.call_args.kwargs["data"]),
+                expected_uids,
+            )
+        self._assert_settled_receipts(expected_uids)
+        self.assertEqual(PilotForwardReceipt.objects.count(), 2)
+
+    def test_pilot_http_deduplicates_uids_across_a_chunk_boundary(self):
+        events = self._pilot_http_events(3, prefix="duplicate-boundary")
+        entries = [events[0], events[1], events[2], events[0]]
+        expected_uids = [
+            pilot_ingest_views._record_uid(
+                entry, agent_id=self.agent.uuid, topic=None
+            )
+            for entry in events
+        ]
+        with patch(
+            "apps.core.views.pilot_ingest._FORWARD_MAX_RECORDS", 2
+        ), patch("apps.core.views.pilot_ingest.requests.post") as post:
+            post.return_value = SimpleNamespace(
+                status_code=200, content=b"", headers={}
+            )
+            response = self.client.post(
+                "/api/public/pilot/v1/events",
+                {"entries": entries},
+                format="json",
+                HTTP_X_AIVISION_PILOT_CODEX=self.authorization,
+            )
+            self.assertEqual(response.status_code, 200, response.content)
+            self.assertEqual(response.json(), {"accepted": 3})
+            self.assertEqual(post.call_count, 2)
+            self.assertEqual(
+                [
+                    self._pilot_http_log_uids(call.kwargs["data"])
+                    for call in post.call_args_list
+                ],
+                [expected_uids[:2], expected_uids[2:]],
+            )
+
+            post.reset_mock()
+            replay = self.client.post(
+                "/api/public/pilot/v1/events",
+                {"entries": entries},
+                format="json",
+                HTTP_X_AIVISION_PILOT_CODEX=self.authorization,
+            )
+            self.assertEqual(replay.status_code, 200, replay.content)
+            self.assertEqual(replay.json(), {"accepted": 0})
+            post.assert_not_called()
+        self._assert_settled_receipts(expected_uids)
+        self.assertEqual(PilotForwardReceipt.objects.count(), 3)
+
     def test_pilot_http_splits_large_uploads_and_only_times_matched_model_calls(self):
         self.agent_type.config_guide = {"pilot": {"agent_id": "opencode"}}
         self.agent_type.save(update_fields=["config_guide"])
@@ -1470,8 +1546,15 @@ class LangfuseOtelCompatibilityTests(SpaceKeyTestCase):
                 "/api/public/pilot/v1/events", {"entries": events}, format="json",
                 HTTP_X_AIVISION_PILOT_OPENCODE=self.authorization,
             )
-        self.assertEqual(result.json(), {"accepted": 1033})
+        self.assertEqual(result.json(), {"accepted": 1032})
         self.assertEqual(post.call_count, 11)
+        forwarded_uids = [
+            uid
+            for call in post.call_args_list
+            for uid in self._pilot_http_log_uids(call.kwargs["data"])
+        ]
+        self.assertEqual(len(forwarded_uids), 1032)
+        self.assertEqual(len(set(forwarded_uids)), 1032)
         first = ExportLogsServiceRequest.FromString(post.call_args_list[0].kwargs["data"])
         records = first.resource_logs[0].scope_logs[0].log_records
         self.assertEqual(len(records), 100)
