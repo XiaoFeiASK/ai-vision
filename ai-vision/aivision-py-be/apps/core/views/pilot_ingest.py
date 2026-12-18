@@ -586,16 +586,6 @@ def _store_forward_receipts(record_uids):
         logger.exception("Could not store Pilot HTTP replay receipts")
 
 
-def _clear_forward_receipts(record_uids):
-    if not record_uids:
-        return
-    try:
-        for batch in _receipt_batches(record_uids):
-            PilotForwardReceipt.objects.filter(record_uid__in=batch).delete()
-    except DatabaseError:
-        logger.exception("Could not clear Pilot HTTP replay receipts")
-
-
 class PilotHttpIngestView(APIView):
     authentication_classes = []
     permission_classes = [AllowAny]
@@ -642,7 +632,7 @@ class PilotHttpIngestView(APIView):
         accepted = 0
         retryable = 0
         settled = set()
-        previously_settled = set()
+        replayed_settled = set()
         deadline = time.monotonic() + _FORWARD_BUDGET_SECONDS
         for app, group in groups.items():
             route_app, authorization = pilot_project_route(request.headers, app)
@@ -670,7 +660,7 @@ class PilotHttpIngestView(APIView):
                 for entry in group
             ]
             guarded = _load_forward_receipts(group_uids)
-            previously_settled.update(guarded)
+            replayed_settled.update(guarded)
             pending = []
             for entry, record_uid in zip(group, group_uids, strict=True):
                 if record_uid in guarded:
@@ -756,9 +746,10 @@ class PilotHttpIngestView(APIView):
                 "Pilot HTTP rejected route or events: %s", receipt["rejected"]
             )
         if retryable:
-            _store_forward_receipts(settled)
+            _store_forward_receipts(settled - replayed_settled)
             receipt["retryable"] = retryable
             logger.warning("Pilot HTTP collector did not confirm %s records", retryable)
             return JsonResponse(receipt, status=503, headers={"Retry-After": "5"})
-        _clear_forward_receipts(previously_settled)
+        if replayed_settled:
+            _store_forward_receipts(settled - replayed_settled)
         return JsonResponse(receipt)

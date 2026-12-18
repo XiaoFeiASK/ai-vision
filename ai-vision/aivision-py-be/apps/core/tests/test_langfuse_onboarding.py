@@ -1,6 +1,7 @@
 import base64
 import gzip
 import json
+from datetime import timedelta
 from secrets import token_hex, token_urlsafe
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -785,7 +786,7 @@ class LangfuseOtelCompatibilityTests(SpaceKeyTestCase):
             for record in scope.log_records
         ]
 
-    def test_pilot_http_replay_skips_settled_chunks_after_mixed_partial_success(self):
+    def test_pilot_http_replay_skips_settled_chunks_and_retains_receipts(self):
         events = self._pilot_http_events(3)
         partial = SimpleNamespace(
             status_code=200,
@@ -838,6 +839,9 @@ class LangfuseOtelCompatibilityTests(SpaceKeyTestCase):
             self.assertTrue(
                 all(receipt.expires_at > timezone.now() for receipt in receipts)
             )
+            settled_expiries = {
+                receipt.record_uid: receipt.expires_at for receipt in receipts
+            }
 
             post.reset_mock()
             post.side_effect = None
@@ -857,7 +861,65 @@ class LangfuseOtelCompatibilityTests(SpaceKeyTestCase):
                 self._pilot_http_log_uids(post.call_args.kwargs["data"]),
                 pending_uids,
             )
-            self.assertFalse(PilotForwardReceipt.objects.exists())
+            receipts = list(PilotForwardReceipt.objects.all())
+            self.assertEqual(
+                {receipt.record_uid for receipt in receipts},
+                set(settled_uids + pending_uids),
+            )
+            self.assertTrue(
+                all(receipt.expires_at > timezone.now() for receipt in receipts)
+            )
+            self.assertEqual(
+                {
+                    receipt.record_uid: receipt.expires_at
+                    for receipt in receipts
+                    if receipt.record_uid in settled_expiries
+                },
+                settled_expiries,
+            )
+
+            post.reset_mock()
+            repeated = self.client.post(
+                "/api/public/pilot/v1/events",
+                {"entries": events},
+                format="json",
+                HTTP_X_AIVISION_PILOT_CODEX=self.authorization,
+            )
+            self.assertEqual(repeated.status_code, 200, repeated.content)
+            self.assertEqual(repeated.json(), {"accepted": 0})
+            post.assert_not_called()
+            self.assertEqual(PilotForwardReceipt.objects.count(), 3)
+
+    def test_pilot_http_replay_ignores_expired_receipts(self):
+        events = self._pilot_http_events(1)
+        with patch("apps.core.views.pilot_ingest.requests.post") as post:
+            post.return_value = SimpleNamespace(
+                status_code=200, content=b"", headers={}
+            )
+            first = self.client.post(
+                "/api/public/pilot/v1/events",
+                {"entries": events},
+                format="json",
+                HTTP_X_AIVISION_PILOT_CODEX=self.authorization,
+            )
+            self.assertEqual(first.status_code, 200, first.content)
+            uids = self._pilot_http_log_uids(post.call_args.kwargs["data"])
+            self.assertEqual(len(uids), 1)
+            PilotForwardReceipt.objects.create(
+                record_uid=uids[0],
+                expires_at=timezone.now() - timedelta(seconds=1),
+            )
+
+            post.reset_mock()
+            replay = self.client.post(
+                "/api/public/pilot/v1/events",
+                {"entries": events},
+                format="json",
+                HTTP_X_AIVISION_PILOT_CODEX=self.authorization,
+            )
+            self.assertEqual(replay.status_code, 200, replay.content)
+            self.assertEqual(replay.json(), {"accepted": 1})
+            post.assert_called_once()
 
     def test_pilot_http_warns_and_clamps_out_of_range_collector_rejections(self):
         events = self._pilot_http_events(2)
