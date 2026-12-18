@@ -5224,6 +5224,8 @@
     "childSpansNotLoaded": "尚未加载子 Span",
     "childToolErrorsUnavailable": "无法获取子级工具错误",
     "traceLoadFailed": "未能获取轨迹数据",
+    "traceLoadRetryHelp": "当前轨迹选择已保留。请重试；如果仍失败，请检查 Langfuse 连接和所选时间范围。",
+    "traceLoadNoRetryHelp": "此错误无法直接重试。请检查 Langfuse 连接、空间权限和所选时间范围；如问题持续，请联系管理员。",
     "relatedSkillTotals": "{{skills}} 个 Skill · {{calls}} 次关联操作",
     "relatedActions": "关联操作",
     "relatedSkillOnly": "这些工具操作关联了 Skill，不能据此确定调用次数。",
@@ -5328,6 +5330,8 @@
     "loadingLargeSession": "会话数据较多，仍在加载，请稍候…",
     "traceNotFound": "未找到对应轨迹数据",
     "traceOutOfRange": "该轨迹可能不存在或已超出查询时间范围",
+    "traceIdLabel": "轨迹 ID",
+    "errorCode": "错误码 {{code}}",
     "emptySessionCollectionHelp": "会话可能被提前终止、采集 CLI 未正确配置，或 Agent 暂不支持轨迹采集。请在 Agent 接入页面确认配置。",
     "role": {
       "system": "系统",

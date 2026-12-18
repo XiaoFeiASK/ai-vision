@@ -279,6 +279,7 @@ function loadPanel(family: "traces-lf" | "traces-otel") {
     "@/agents/traces/traceContentFilter": load(
       "agents/traces/traceContentFilter.ts"
     ),
+    "@/agents/traces/traceRetryAfter": load("agents/traces/traceRetryAfter.ts"),
     "@/components/traces-otel/TraceContentIndex": shells,
     "@/components/traces-otel/traceContentIndexData": load(
       "components/traces-otel/traceContentIndexData.ts"

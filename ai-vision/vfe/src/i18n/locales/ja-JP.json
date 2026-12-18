@@ -5237,6 +5237,8 @@
     "childSpansNotLoaded": "子 Span はまだ読み込まれていません",
     "childToolErrorsUnavailable": "子のツールエラーを取得できません",
     "traceLoadFailed": "トレースデータを取得できません",
+    "traceLoadRetryHelp": "選択したトレースは保持されています。再試行し、失敗が続く場合は Langfuse の接続と選択した期間を確認してください。",
+    "traceLoadNoRetryHelp": "このエラーは自動で再試行できません。Langfuse の接続、スペースへのアクセス、選択した期間を確認し、問題が続く場合は管理者に連絡してください。",
     "relatedSkillTotals": "Skill {{skills}} 件 · 関連操作 {{calls}} 件",
     "relatedActions": "関連操作",
     "relatedSkillOnly": "これらのツールは Skill に関連しますが、呼び出し回数は確定できません。",
@@ -5341,6 +5343,8 @@
     "loadingLargeSession": "セッションのデータ量が多いため、読み込みに時間がかかっています…",
     "traceNotFound": "トレースが見つかりません",
     "traceOutOfRange": "このトレースが存在しないか、選択した時間範囲外の可能性があります。",
+    "traceIdLabel": "トレース ID",
+    "errorCode": "エラーコード {{code}}",
     "emptySessionCollectionHelp": "セッションが早期終了したか、収集 CLI の設定不備、または Agent がトレース未対応の可能性があります。Agent 接続ページで設定を確認してください。",
     "role": {
       "system": "システム",

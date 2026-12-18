@@ -5237,6 +5237,8 @@
     "childSpansNotLoaded": "Child spans have not been loaded",
     "childToolErrorsUnavailable": "Child tool errors unavailable",
     "traceLoadFailed": "Unable to load trace data",
+    "traceLoadRetryHelp": "The selected trace is unchanged. Retry now; if the error continues, check the Langfuse connection and selected time range.",
+    "traceLoadNoRetryHelp": "This error cannot be retried automatically. Check the Langfuse connection, Space access, and selected time range; contact an administrator if it persists.",
     "relatedSkillTotals": "Skills: {{skills}} · Related actions: {{calls}}",
     "relatedActions": "Related",
     "relatedSkillOnly": "These tools reference a Skill but do not establish a call count.",
@@ -5341,6 +5343,8 @@
     "loadingLargeSession": "This session has a lot of data and is still loading. Please wait…",
     "traceNotFound": "Trace not found",
     "traceOutOfRange": "This trace may not exist or may be outside the selected time range.",
+    "traceIdLabel": "Trace ID",
+    "errorCode": "Error code {{code}}",
     "emptySessionCollectionHelp": "The session may have ended early, the collection CLI may be misconfigured, or the Agent may not support tracing. Check the configuration in Agent onboarding.",
     "role": {
       "system": "System",
