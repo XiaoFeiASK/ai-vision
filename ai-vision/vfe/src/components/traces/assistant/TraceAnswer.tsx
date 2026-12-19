@@ -1,3 +1,4 @@
+import { useState } from "react"
 import { useTranslation } from "react-i18next"
 import { ArrowUpRight, CircleAlert, Workflow } from "lucide-react"
 import { formatDurationMs } from "@/components/traces-otel/format"
@@ -6,6 +7,8 @@ import { AssistantPlot } from "./AssistantPlot"
 import {
   localTopic,
   matchesCallType,
+  matchingRefs,
+  type CallFilters,
   requestedCallType,
   type Scope,
 } from "./analysis"
@@ -13,24 +16,31 @@ import type { EvidenceRow } from "./evidence"
 import type { Answer } from "./answers"
 import { InsightResults } from "./InsightResults"
 import { ExecutionLink } from "./ExecutionLink"
+import { CallFilterBar } from "./CallFilters"
 
 export function TraceAnswer({
   answer,
   rows,
   scope,
   onInspect,
+  onFilter,
 }: {
   answer: Answer
   rows: EvidenceRow[]
   scope: Scope
   onInspect: (id: string) => void
+  onFilter?: (filters: CallFilters) => void
 }) {
   const { t, i18n } = useTranslation()
-  const { topic, refs } = answer
+  const { topic, selection } = answer
+  // Do not enlarge journal entries or model context when browsing more calls.
+  const [expanded, setExpanded] = useState<{ answer: Answer; refs: number[] }>()
+  const refs = expanded?.answer === answer ? expanded.refs : answer.refs
   // A model may choose citations but never supplies chart values. References
   // were intersected with the submitted sample when parsing the answer.
   const intent = answer.model ? localTopic(answer.question, scope) : topic
-  const metric = intent === "tokens" ? "tokens" : "durationMs"
+  const metric =
+    selection?.filters.order ?? (intent === "tokens" ? "tokens" : "durationMs")
   const firstStart =
     topic === "sequence" ? (rows[refs[0] - 1]?.startMs ?? null) : null
   const ranked = topic === "tokens" || topic === "latency"
@@ -77,6 +87,13 @@ export function TraceAnswer({
           </span>
         )}
       </div>
+      {selection && (
+        <CallFilterBar
+          rows={rows}
+          filters={selection.filters}
+          onChange={onFilter}
+        />
+      )}
       {answer.supported === false && (
         <p className="font-medium">{t("traceAssistant.insufficient")}</p>
       )}
@@ -110,9 +127,14 @@ export function TraceAnswer({
       {refs.length > 0 && (
         <div className="space-y-1">
           <p className="text-xs font-medium text-muted-foreground">
-            {t(ranked ? "traceAssistant.ranked" : "traceAssistant.sources", {
-              shown: refs.length,
-            })}
+            {selection
+              ? t("traceAssistant.filters.shown", {
+                  shown: refs.length,
+                  total: selection.total,
+                })
+              : t(ranked ? "traceAssistant.ranked" : "traceAssistant.sources", {
+                  shown: refs.length,
+                })}
           </p>
           {refs.map((ref) => {
             const row = rows[ref - 1]
@@ -153,13 +175,14 @@ export function TraceAnswer({
                   {row.model && row.model !== label && (
                     <ModelBadge model={row.model} />
                   )}
-                  {(row.skill || row.media?.length) && (
-                    <span className="block truncate text-xs text-muted-foreground">
+                  {(row.skill || row.media?.length || selection) && (
+                    <span className="block text-xs text-muted-foreground">
                       {[
                         row.skill,
                         ...(row.media ?? []).map((type) =>
                           t("traceAssistant.kinds." + type)
                         ),
+                        selection && t("traceAssistant.status." + row.status),
                       ]
                         .filter(Boolean)
                         .join(" · ")}
@@ -178,6 +201,22 @@ export function TraceAnswer({
               </button>
             )
           })}
+          {selection && refs.length < selection.total && (
+            <button
+              type="button"
+              className="min-h-8 rounded-md px-2 text-xs font-medium text-primary hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring"
+              onClick={() =>
+                setExpanded({
+                  answer,
+                  refs: matchingRefs(rows, selection.filters, refs.length + 5),
+                })
+              }
+            >
+              {t("traceAssistant.filters.more", {
+                n: Math.min(5, selection.total - refs.length),
+              })}
+            </button>
+          )}
           {ranked && scope === "spans" && (
             <p className="text-xs text-muted-foreground">
               {t("traceAssistant.nested")}

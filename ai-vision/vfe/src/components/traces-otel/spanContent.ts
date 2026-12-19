@@ -253,6 +253,39 @@ function transportArrayText(value: unknown): string | null {
   return text
 }
 
+// Codex exec puts command metadata in the second block. Never interpret
+// arbitrary stdout or a JSON fragment inside the command's output as status.
+function codexExecOutcome(
+  blocks: unknown,
+  text: string | null
+): "error" | "ok" | "unknown" {
+  if (text === null || !Array.isArray(blocks) || blocks.length !== 2)
+    return "unknown"
+  const header = blocks[0].content ?? blocks[0].text
+  if (
+    typeof header !== "string" ||
+    SCRIPT_OUTPUT_HEADER.exec(header)?.[0] !== header
+  )
+    return "unknown"
+
+  let command: unknown
+  try {
+    command = JSON.parse(text)
+  } catch {
+    return "unknown"
+  }
+  if (
+    !record(command) ||
+    typeof command.chunk_id !== "string" ||
+    !command.chunk_id ||
+    !Number.isFinite(command.wall_time_seconds) ||
+    !Number.isSafeInteger(command.exit_code) ||
+    typeof command.output !== "string"
+  )
+    return "unknown"
+  return structuredToolOutcome(command, true)
+}
+
 export function resolveToolOutcome(
   output: unknown,
   requireExitForSuccess = false
@@ -276,6 +309,7 @@ export function resolveToolOutcome(
     direct,
     message,
     transport,
+    codexExecOutcome(result, wrappedText),
     transportFailure ? "error" : "unknown",
   ]
   return outcomes.includes("error")

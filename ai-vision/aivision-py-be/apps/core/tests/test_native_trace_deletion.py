@@ -19,8 +19,10 @@ from apps.core.models import (
     SpaceKey,
     TraceDeletionCommand,
 )
+from apps.core.models.observation import DeletedPilotTrace, PilotToolEvidence
 from apps.core.services import diagnosis_trace_index
 from apps.core.services.diagnosis_quick_input import QuickRunError
+from apps.core.services.pilot_evidence import _trace_key
 from apps.core.services.trace_deletion import (
     TraceDeletionError,
     drive_native_trace_deletion,
@@ -256,6 +258,12 @@ class NativeTraceDeletionTests(SpaceKeyTestCase):
     )
     def test_restarts_after_lost_commit_response_and_redacts_cross_user_receipt(self):
         self.grant()
+        trace_key = _trace_key(
+            (str(self.space.uuid), str(self.agent.uuid)), bytes.fromhex(self.trace_id)
+        )
+        PilotToolEvidence.objects.create(
+            pk="a" * 64, trace_key=trace_key, value="blocked", observed_ns=1
+        )
         reader = create_local_user("other-diagnosis-user")
         owned_session = Session.objects.create(
             agent=self.agent, trace_id=self.trace_id, error_message="owned evidence"
@@ -352,7 +360,11 @@ class NativeTraceDeletionTests(SpaceKeyTestCase):
             command = TraceDeletionCommand.objects.get()
             self.assertEqual(command.phase, "prepared")
             self.assertEqual(response["X-Request-ID"], command.request_id.hex)
+            self.assertTrue(PilotToolEvidence.objects.filter(trace_key=trace_key).exists())
+            self.assertFalse(DeletedPilotTrace.objects.filter(pk=trace_key).exists())
             drive_native_trace_deletion(command.pk)
+        self.assertFalse(PilotToolEvidence.objects.filter(trace_key=trace_key).exists())
+        self.assertTrue(DeletedPilotTrace.objects.filter(pk=trace_key).exists())
         command.refresh_from_db()
         receipt.refresh_from_db()
         self.assertEqual(len(request_ids), 1)

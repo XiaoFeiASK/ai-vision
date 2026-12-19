@@ -103,6 +103,7 @@ function TraceContent() {
   const {
     timeRange,
     isCustom,
+    setCustomTime,
     fromTimestamp: customFrom,
     toTimestamp: customTo,
     queryRefreshTick: requestedTick,
@@ -657,6 +658,7 @@ function TraceContent() {
             <NativeTracePage
               key={`${spaceId}:${agentProduct}:${currentAgent?.uuid ?? ""}:${source}`}
               {...tracePageProps}
+              onAssistantRange={setCustomTime}
               onTraceTimeRangeChange={onTraceTimeRangeChange}
               sourceSystem="signoz"
               demoCost={isOnboardingDemoAgent(currentAgent)}

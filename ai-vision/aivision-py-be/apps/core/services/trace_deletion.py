@@ -23,6 +23,7 @@ from apps.core.models import (
 )
 
 from .agent_installation import active_ingest_agents
+from .pilot_evidence import retire_pilot_traces
 from .signoz_integration import current_ingest_org_id
 
 Phase = TraceDeletionCommand.Phase
@@ -439,7 +440,12 @@ def _record_source_commit(command, token, result):
         return False
     if command.receipt_ids is None or _sources(result, command) != command.sources:
         raise TraceDeletionError("deletion_unavailable")
-    _checkpoint(command, token, Phase.COMMITTED)
+    with transaction.atomic():
+        _checkpoint(command, token, Phase.COMMITTED)
+        retire_pilot_traces(
+            (command.space_uuid, command.agent_uuid),
+            [source["trace_id"] for source in command.sources],
+        )
     return True
 
 

@@ -129,7 +129,7 @@ def diagnosis_archive_work(space) -> dict:
     """Read active schedules and live tasks from one AgentLens snapshot."""
     payload = _agentlens_admission(space, "work")
     work = _admission_work(payload, space)
-    work["write_in_progress"] = bool(payload.get("busy"))
+    work["write_in_progress"] = bool(payload.get("busy") or payload.get("archived"))
     return work
 
 
@@ -246,15 +246,7 @@ def discard_archive_attempt(operation_id: str) -> None:
 
 
 def has_unresolved_archive_attempts(space) -> bool:
-    return (
-        SpaceArchiveAttempt.objects.filter(space=space)
-        .filter(
-            Q(status="failed")
-            | Q(lease_until__lt=timezone.now())
-            | Q(lease_until__isnull=True)
-        )
-        .exists()
-    )
+    return SpaceArchiveAttempt.objects.filter(space=space).exists()
 
 
 def _release_under_space_lock(space, operation_id: str) -> bool:

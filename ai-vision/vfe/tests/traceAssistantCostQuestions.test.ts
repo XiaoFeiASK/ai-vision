@@ -428,3 +428,39 @@ test("only an explicit relative usage reduction can produce a savings chart", as
     )
   }
 })
+
+test("resolve short IDs only within the requested period and distinguish unrecognized units", async () => {
+  const result = await windowCosts(false, "vendorA/o3")
+  const { ask } = await conversation(result)
+  const current = ask("o3 花了多少？")
+  assert.equal(current.model, "vendorA/o3")
+  assert.match(current.text, /2\.88/)
+  assert.equal(ask("它上个时段花了多少？", current).period, "previous")
+  for (const q of ["vendorA/o3 花了多少时间？", "vendorA/o3 花了多少积分？"]) {
+    assert.equal(ask(q).supported, false)
+  }
+  result.periods[0].models[0].label = "vendorB/o3"
+  assert.equal(ask("What did o3 cost?").model, "vendorA/o3")
+  const ambiguous = ask("o3 上个时段花了多少？", current)
+  assert.equal(ambiguous.supported, false)
+  assert.deepEqual(ambiguous.choices?.map((c) => c.label).sort(), [
+    "vendorA/o3",
+    "vendorB/o3",
+  ])
+  assert.equal(
+    ask("vendorB/o3 上个时段花了多少？", current).model,
+    "vendorB/o3"
+  )
+})
+
+test("short names do not select prefixes and explicit targets override earlier turns", async () => {
+  const result = await windowCosts(false, "vendorA/o3-mini")
+  const { ask } = await conversation(result)
+  const prior = ask("vendorA/o3-mini 花了多少钱？")
+  assert.equal(ask("o3 花了多少？", prior).supported, false)
+  result.periods[1].models[0].label = "vendorB/o3"
+  result.periods[1].models[1].label = "o3"
+  for (const q of ["o3 花了多少钱？", "What did o3 cost?", "o3 の費用は？"]) {
+    assert.equal(ask(q, prior).model, "o3")
+  }
+})

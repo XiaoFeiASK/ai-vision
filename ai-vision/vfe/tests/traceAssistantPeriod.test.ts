@@ -120,3 +120,48 @@ test("changing scope or receiving the wrong page prevents stale comparisons", as
   controller.abort()
   await assert.rejects(pending, { name: "AbortError" })
 })
+
+test("calendar selections use the displayed zone, relative durations use fixed instants", async () => {
+  const { questionTime } =
+    await import("../src/components/traces/assistant/questionTime.ts")
+  const range = { from: "2026-12-17T06:00:00Z", to: "2026-12-17T09:00:00Z" }
+  const now = Date.parse("2026-12-18T10:00:00Z")
+  const parse = (q: string) => questionTime(q, range, now, "Asia/Shanghai")
+  const november = {
+    from: "2026-10-31T16:00:00.000Z",
+    to: "2026-11-30T16:00:00.000Z",
+  }
+  for (const q of [
+    "11 月 o3 的费用",
+    "How much in November?",
+    "2026年十一月",
+    "先月の料金",
+    "上个月",
+    "last month",
+    "November 2026",
+  ])
+    assert.deepEqual(parse(q)?.options, [november], q)
+  const dated = "api/test-2026-10-17"
+  assert.equal(parse(dated), null)
+  assert.equal(parse("11月 " + dated)?.question, dated)
+  for (const q of ["过去24h", "直近24時間", "last 24 hours", "最近一天"]) {
+    assert.deepEqual(
+      parse(q)?.options.map((x) => x.from),
+      ["2026-12-17T10:00:00.000Z", "2026-12-16T09:00:00.000Z"],
+      q
+    )
+  }
+  for (const q of ["0月", "13月", "11月和12月", "November 15", "近0天"])
+    assert.deepEqual(parse(q)?.options, [], q)
+  const ny = (date: string, q: string) =>
+    questionTime(q, range, Date.parse(date), "America/New_York")!.options[0]
+  const hours = (x: typeof range) =>
+    (Date.parse(x.to) - Date.parse(x.from)) / 3600000
+  assert.equal(hours(ny("2026-03-09T12:00Z", "yesterday")), 23)
+  assert.equal(hours(ny("2026-11-02T12:00Z", "昨日")), 25)
+  assert.equal(hours(ny("2026-01-01T12:00Z", "2024年2月")), 29 * 24)
+  assert.equal(
+    ny("2026-01-01T12:00Z", "上个月").from,
+    "2025-12-01T05:00:00.000Z"
+  )
+})

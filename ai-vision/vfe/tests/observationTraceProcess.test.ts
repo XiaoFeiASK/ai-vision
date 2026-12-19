@@ -258,7 +258,11 @@ function loadPanel(family: "traces-lf" | "traces-otel") {
     "react-router-dom": { useSearchParams: () => [new URLSearchParams()] },
     "@tanstack/react-query": { useQuery: () => ({ isLoading: false }) },
     "lucide-react": new Proxy({}, { get: () => () => null }),
-    "@/lib/api": { api: {} },
+    "@/lib/api": {
+      api: {},
+      ApiBusinessError: class extends Error {},
+      throwOnApiError: (value: unknown) => value,
+    },
     "@/lib/documentation": {
       documentationUrl: (path: string) => `/en/${path}`,
     },
@@ -279,6 +283,7 @@ function loadPanel(family: "traces-lf" | "traces-otel") {
     "@/agents/traces/traceContentFilter": load(
       "agents/traces/traceContentFilter.ts"
     ),
+    "@/agents/traces/traceRetryAfter": load("agents/traces/traceRetryAfter.ts"),
     "@/components/traces-otel/TraceContentIndex": shells,
     "@/components/traces-otel/traceContentIndexData": load(
       "components/traces-otel/traceContentIndexData.ts"

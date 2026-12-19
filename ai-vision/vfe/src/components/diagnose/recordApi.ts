@@ -25,7 +25,7 @@ const base = (spaceId: string) => `/spaces/${spaceId}/diagnose`
 export async function listRecords(
   spaceId: string,
   params?: {
-    verdict?: DiagnosisVerdict
+    verdict?: DiagnosisVerdict | DiagnosisVerdict[]
     review_status?: string
     job_uuid?: string | string[]
     owner_id?: string
@@ -44,7 +44,10 @@ export async function listRecords(
   signal?: AbortSignal
 ): Promise<{ items: DiagnosisRecordListItemDTO[]; total: number }> {
   const qs = new URLSearchParams()
-  if (params?.verdict) qs.set("verdict", params.verdict)
+  const verdict = params?.verdict
+  if (verdict?.length) {
+    qs.set("verdict", Array.isArray(verdict) ? verdict.join(",") : verdict)
+  }
   if (params?.review_status) qs.set("review_status", params.review_status)
   const jobUuids = Array.isArray(params?.job_uuid)
     ? params.job_uuid

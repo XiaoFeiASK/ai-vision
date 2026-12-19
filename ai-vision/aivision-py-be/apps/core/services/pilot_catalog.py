@@ -35,20 +35,8 @@ def catalog_state():
 
 
 def latest_release():
-    try:
-        response = requests.get(RELEASE_API_URL, timeout=(5, 10))
-        response.raise_for_status()
-    except requests.RequestException:
-        # The public releases page can still resolve the latest stable tag
-        # when the REST API's shared anonymous quota is exhausted.
-        response = requests.get(f"{RELEASES_URL}/latest", timeout=(5, 10), allow_redirects=False)
-        response.raise_for_status()
-        location = response.headers.get("Location", "")
-        prefix = f"{RELEASES_URL}/tag/"
-        if not response.is_redirect or not location.startswith(prefix):
-            raise ValueError("GitHub did not redirect to the latest Pilot release tag")
-        return location.removeprefix(prefix), None
-
+    response = requests.get(RELEASE_API_URL, timeout=(5, 10))
+    response.raise_for_status()
     release = response.json()
     if release.get("draft") or release.get("prerelease"):
         raise ValueError("GitHub returned a non-stable Pilot release")
@@ -83,7 +71,7 @@ def download_package(url, version, expected_digest):
                 raise ValueError("Pilot release package is too large")
             package.write(chunk)
             digest.update(chunk)
-    if expected_digest and digest.hexdigest() != expected_digest:
+    if digest.hexdigest() != expected_digest:
         raise ValueError("Pilot package SHA-256 does not match the GitHub release")
     package.seek(0)
     package_version, definitions = read_package(package)

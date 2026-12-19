@@ -9,6 +9,7 @@ import {
   type AggregateRequest,
   type InitialTurn,
 } from "./AggregateChat"
+import { initialAggregateTurn } from "./aggregateTypes"
 import { answerCost } from "./costQuestions"
 import { AssistantPlot } from "./AssistantPlot"
 import { WindowChart } from "./WindowChart"
@@ -260,17 +261,18 @@ export default function CostInsights(props: Props) {
     (data: CostAnalysis): InitialTurn | undefined => {
       const initial = question
       if (!initial) return
-      return {
-        question: initial.text,
-        reply: answerCost(
+      if (initial.confirmedText)
+        props.onValidated(initial, data.currentTraceCount === 0)
+      return initialAggregateTurn(initial, data.currentTraceCount, t, () =>
+        answerCost(
           data,
           initial.text,
           initial.context,
           t,
           i18n.language,
           pricing.format
-        ),
-      }
+        )
+      )
     }
   )
   useEffect(() => {
@@ -313,13 +315,17 @@ export default function CostInsights(props: Props) {
     return (
       <AggregateChat
         scope="cost"
+        route={props.route}
         total={data.totalRows}
         receipt={outcome.receipt}
         initialTurn={outcome.initialTurn}
         startQuestion={props.startQuestion}
         draft={props.draft}
         setDraft={props.setDraft}
-        onReset={props.onReset}
+        onReset={() => {
+          setQuestion(undefined)
+          props.onReset()
+        }}
         prompts={prompts.map((key) => t("traceAssistant.costQA." + key))}
         answer={(text, context) =>
           answerCost(data, text, context, t, i18n.language, pricing.format)
@@ -330,7 +336,7 @@ export default function CostInsights(props: Props) {
             {...request}
             result={data}
             refresh={() => {
-              setQuestion(undefined)
+              if (!outcome.initialTurn?.unanswered) setQuestion(undefined)
               retry()
             }}
           />

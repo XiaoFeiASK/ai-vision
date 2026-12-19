@@ -5,6 +5,236 @@ import { trace, uiText } from "./traceLabs.fixtures"
 const sessionId = "checkout-conversation"
 const traceTime = trace.spans[0].start_time_unix_nano
 
+const passingRecord = {
+  uuid: "record-pass",
+  job_uuid: "job",
+  task_uuid: "batch",
+  target_type: "trace",
+  target_id: trace.traceId,
+  target_created_at: traceTime,
+  verdict: "good",
+  review_status: "pending",
+  metrics: [],
+  execution: { status: "succeeded" },
+  trace_snapshot: {},
+}
+
+for (const [language, verdict, review, status] of [
+  ["zh-CN", "good", "pending", "statusNoAction"],
+  ["en-US", "good", "skipped", "statusSkipped"],
+  ["ja-JP", "good", "confirmed", "statusConfirmedGood"],
+  ["ja-JP", "bad", "pending", "statusPending"],
+  ["en-US", "failed", "pending", "statusPending"],
+] as const) {
+  test(`Quality Board keeps the verdict and review status distinct (${verdict}, ${review})`, async ({
+    page,
+  }, info) => {
+    await qualityPage(page, language, "list")
+    const record = {
+      ...passingRecord,
+      verdict,
+      review_status: review,
+      can_feedback: review !== "confirmed",
+      diagnoser_uuid: "response-check",
+      diagnosed_at: traceTime,
+      metrics: [{ name: "response", verdict }],
+      execution: { status: verdict === "failed" ? "failed" : "succeeded" },
+      trace_snapshot: { user_query: "Review checkout", agent_output: "Done" },
+    }
+    await page.route("**/diagnose/records?*", (route) =>
+      route.fulfill({ json: { code: 0, data: { items: [record], total: 1 } } })
+    )
+    await page.route(`**/diagnose/records/${record.uuid}`, (route) =>
+      route.fulfill({ json: { code: 0, data: record } })
+    )
+    const url = new URL(page.url())
+    url.searchParams.set("verdict", verdict)
+    await page.goto(url.href)
+
+    const row = page.getByRole("row").filter({ hasText: trace.traceId })
+    const statusText = uiText(language, `diagnose.badcase.${status}`)
+    await expect(row.getByText(statusText, { exact: true })).toBeVisible()
+    await row.click()
+    const drawer = page.getByRole("dialog", {
+      name: uiText(language, "diagnose.detail.title"),
+    })
+    await expect(drawer.getByText(statusText, { exact: true })).toBeVisible()
+    const outcome = uiText(
+      language,
+      `traceDetail.diagnosisHistory.outcomes.${verdict}`
+    )
+    await expect(drawer.getByText(outcome, { exact: true })).toHaveCount(2)
+    const action = (key: string) =>
+      drawer.getByRole("button", {
+        name: uiText(language, `diagnose.badcase.${key}`),
+        exact: true,
+      })
+    if (review === "confirmed") {
+      await expect(action("feedbackConfirmGood")).toHaveCount(0)
+    } else if (verdict === "good") {
+      await expect(action("feedbackConfirmGood")).toBeEnabled()
+      await expect(action("feedbackFalseNegative")).toBeEnabled()
+      await expect(action("feedbackFalsePositive")).toHaveCount(0)
+      await expect(action("feedbackConfirm")).toHaveCount(0)
+    } else if (verdict === "bad") {
+      await expect(action("feedbackConfirm")).toBeEnabled()
+      await expect(action("feedbackFalsePositive")).toBeEnabled()
+      await expect(action("feedbackFalseNegative")).toHaveCount(0)
+    }
+
+    await page.screenshot({
+      path: info.outputPath("diagnosis-review.png"),
+      animations: "disabled",
+    })
+  })
+}
+
+test("a missed issue stays a false negative after submitting and reopening a pass", async ({
+  page,
+}, info) => {
+  const language = "zh-CN"
+  const label = (key: string) => uiText(language, `diagnose.badcase.${key}`)
+  await qualityPage(page, language, "list")
+  const record = {
+    ...passingRecord,
+    can_feedback: true,
+    diagnoser_uuid: "response-check",
+    diagnosed_at: traceTime,
+    summary: "The response contains text.",
+    trace_snapshot: { user_query: "Review checkout", agent_output: " " },
+    feedback: { remark: "" },
+  }
+  await page.route("**/diagnose/records?*", (route) =>
+    route.fulfill({ json: { code: 0, data: { items: [record], total: 1 } } })
+  )
+  const path = `**/diagnose/records/${record.uuid}`
+  await page.route(path, (route) =>
+    route.fulfill({ json: { code: 0, data: record } })
+  )
+  await page.route(`${path}/feedback`, (route) => {
+    Object.assign(record, route.request().postDataJSON(), {
+      can_feedback: false,
+    })
+    return route.fulfill({ json: { code: 0, data: record } })
+  })
+  const url = new URL(page.url())
+  url.searchParams.set("verdict", "good")
+  await page.goto(url.href)
+  const row = page.getByRole("row").filter({ hasText: trace.traceId })
+  await row.click()
+  const drawer = page.getByRole("dialog")
+  await drawer
+    .getByRole("button", { name: label("feedbackFalseNegative") })
+    .click()
+  const remark = "Only whitespace was returned."
+  await drawer.getByPlaceholder(label("fnRemarkPlaceholder")).fill(remark)
+  await drawer.getByRole("button", { name: label("feedbackSubmit") }).click()
+  await expect(
+    drawer.getByText(label("statusFalseNegative"), { exact: true })
+  ).toBeVisible()
+  expect(record.review_status).toBe("falsePositive")
+  await page.goto(url.href)
+  await expect(
+    row.getByText(label("statusFalseNegative"), { exact: true })
+  ).toBeVisible()
+  await row.click()
+  await expect(drawer.getByText(remark)).toBeVisible()
+  await expect(
+    drawer.getByText(label("statusFalseNegative"), { exact: true })
+  ).toBeVisible()
+  await expect(
+    drawer.getByText(label("statusFalsePositive"), { exact: true })
+  ).toHaveCount(0)
+  await page.screenshot({
+    path: info.outputPath("reviewed-pass.png"),
+    animations: "disabled",
+  })
+})
+
+for (const [review, issueLabel, passLabel] of [
+  ["falsePositive", "statusFalsePositive", "statusFalseNegative"],
+  ["confirmed", "statusConfirmed", "statusConfirmedGood"],
+] as const) {
+  test(`All verdicts include reviewed execution failures across pages (${review})`, async ({
+    page,
+  }) => {
+    await qualityPage(page, "en-US", "list")
+    const records = ["falsePositive", "confirmed", "pending"].flatMap(
+      (status) =>
+        ["bad", "failed", "good"].map((verdict) => ({
+          ...passingRecord,
+          uuid: `${status}-${verdict}`,
+          target_id: `trace-${status}-${verdict}`,
+          verdict,
+          review_status: status,
+          execution: { status: verdict === "failed" ? "failed" : "succeeded" },
+        }))
+    )
+    await page.route("**/diagnose/records?*", (route) => {
+      const params = new URL(route.request().url()).searchParams
+      const verdicts = params.get("verdict")?.split(",")
+      const status = params.get("review_status")
+      const matches = records.filter(
+        (r) =>
+          (!verdicts || verdicts.includes(r.verdict)) &&
+          (!status || r.review_status === status)
+      )
+      const offset = Number(params.get("offset"))
+      const items = matches.slice(offset, offset + Number(params.get("limit")))
+      return route.fulfill({
+        json: { code: 0, data: { items, total: matches.length } },
+      })
+    })
+    const url = new URL(page.url())
+    url.searchParams.set("verdict", "__all__")
+    url.searchParams.set("limit", "1")
+    await page.goto(url.href)
+
+    const label = (key: string) => uiText("en-US", `diagnose.badcase.${key}`)
+    const filter = (key: string) =>
+      page.getByRole("combobox").filter({ hasText: label(key) })
+    const select = async (key: string, option: string) => {
+      await filter(key).click()
+      await page
+        .getByRole("option", { name: label(option), exact: true })
+        .click()
+      await expect(filter(key)).toContainText(label(option))
+    }
+    const expectPage = async (verdict: string, total: number) => {
+      const rows = page.locator("tbody tr")
+      await expect(rows).toHaveCount(1)
+      await expect(
+        rows.getByText(`trace-${review}-${verdict}`, { exact: true })
+      ).toBeVisible()
+      const count = uiText("en-US", "common.total").replace(
+        "{{count}}",
+        String(total)
+      )
+      await expect(page.getByText(count, { exact: true })).toBeVisible()
+    }
+
+    await select("statusLabel", issueLabel)
+    await expectPage("bad", 2)
+    await expect(filter("verdictLabel")).toContainText(label("verdictAll"))
+    await page
+      .getByRole("link", { name: uiText("en-US", "common.next"), exact: true })
+      .click()
+    await expectPage("failed", 2)
+    await expect(filter("verdictLabel")).toContainText(label("verdictAll"))
+
+    await select("statusLabel", passLabel)
+    await expectPage("good", 1)
+    for (const [option, verdict] of [
+      ["verdictFailed", "failed"],
+      ["verdictBad", "bad"],
+    ]) {
+      await select("verdictLabel", option)
+      await select("statusLabel", issueLabel)
+      await expectPage(verdict, 1)
+    }
+  })
+}
+
 for (const period of [
   "in range",
   "historical",
@@ -15,19 +245,7 @@ for (const period of [
     page,
   }, info) => {
     await qualityPage(page, "en-US", "list")
-    const record = {
-      uuid: "record-pass",
-      job_uuid: "job",
-      task_uuid: "batch",
-      target_type: "trace",
-      target_id: trace.traceId,
-      target_created_at: traceTime,
-      verdict: "good",
-      review_status: "pending",
-      metrics: [],
-      execution: { status: "succeeded" },
-      trace_snapshot: {},
-    }
+    const record = passingRecord
     await page.route("**/diagnose/records/record-pass", (route) =>
       route.fulfill({ json: { code: 0, data: record } })
     )

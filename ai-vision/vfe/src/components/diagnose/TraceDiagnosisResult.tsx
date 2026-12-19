@@ -1,6 +1,7 @@
 import { useTranslation } from "react-i18next"
 import type { ReactNode } from "react"
 import { scopeFromTask, skipReasonLabelKey } from "./diagnosisScope"
+import { BadCaseStatusBadge } from "./badcase/BadCaseStatusBadge"
 import { quickOutcome, sourceSpanId } from "./quickDiagnosis"
 import { diagnosisExecutionMessage } from "./executionMessage"
 import type { DiagnosisRecordDTO, TaskDTO } from "./types"
@@ -153,12 +154,10 @@ export function TraceDiagnosisResult({
                   {t("diagnose.run.recordDetails")}
                 </button>
                 {record.review_status !== "pending" ? (
-                  <span>
-                    {t(
-                      `diagnose.badcase.status${record.review_status[0].toUpperCase()}${record.review_status.slice(1)}`,
-                      { defaultValue: record.review_status }
-                    )}
-                  </span>
+                  <BadCaseStatusBadge
+                    status={record.review_status}
+                    verdict={record.verdict}
+                  />
                 ) : null}
               </div>
             </article>

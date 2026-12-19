@@ -12,6 +12,37 @@ export type AggregateReply = {
   period?: "current" | "previous"
   chart?: { title: string; kind: ChartKind; rows: Datum[]; initial?: number }
   followUps?: string[]
+  choices?: { label: string; question: string; reset?: boolean }[]
+}
+
+export type AggregateQuestion = {
+  text: string
+  context?: AggregateReply
+  confirmedText?: string
+}
+
+// Parse the time-stripped question, but show what the user confirmed.
+// Only the validated target window can establish that there are no matches.
+export function initialAggregateTurn(
+  initial: AggregateQuestion,
+  currentTraceCount: number | undefined,
+  t: Translate,
+  answer: () => AggregateReply
+) {
+  if (initial.confirmedText && currentTraceCount === 0) {
+    return {
+      question: initial.confirmedText,
+      // Keep the range-independent request, never a result or model list.
+      // A different month must be evaluated against its own verified groups.
+      unanswered: { text: initial.text, context: initial.context },
+      reply: {
+        topic: "unsupported",
+        supported: false,
+        text: t("traceAssistant.clarify.noMatches"),
+      },
+    }
+  }
+  return { question: initial.confirmedText ?? initial.text, reply: answer() }
 }
 
 // The database read covers only the selected and preceding equal windows.
@@ -88,15 +119,13 @@ export const relativeRank =
 // Match IDs literally (never as user-supplied regular expressions). Prefer
 // the longest overlapping ID. Null means a target was ambiguous or absent
 // from the data, undefined means the question does not name a model.
-export function modelMention(question: string, labels: (string | null)[]) {
+function modelMention(question: string, labels: string[]) {
   const input = question.toLowerCase()
   const matches = new Set<string>()
+  const positions: number[] = []
   const idChar = /[a-z0-9_/@:+-]/
   let rest = input
-  for (const label of labels
-    .filter((s): s is string => !!s)
-    .sort((a, b) => b.length - a.length)) {
-    const id = label.toLowerCase()
+  for (const id of labels.sort((a, b) => b.length - a.length)) {
     let start = rest.indexOf(id)
     while (start >= 0) {
       const end = start + id.length
@@ -105,11 +134,8 @@ export function modelMention(question: string, labels: (string | null)[]) {
         !idChar.test(rest[end] ?? "") &&
         !(rest[end] === "." && idChar.test(rest[end + 1] ?? ""))
       ) {
-        if (
-          labels.some((other) => other !== label && other?.toLowerCase() === id)
-        )
-          return null
-        matches.add(label)
+        matches.add(id)
+        positions.push(start)
         rest = rest.slice(0, start) + " ".repeat(id.length) + rest.slice(end)
       }
       start = rest.indexOf(id, end)
@@ -140,5 +166,48 @@ export function modelMention(question: string, labels: (string | null)[]) {
     )
   )
     return null
-  return matches.values().next().value
+  const token = matches.values().next().value
+  return token
+    ? { token, positions: positions.sort((a, b) => b - a) }
+    : undefined
+}
+
+// Resolve aliases against one authorized population. Only exact suffixes qualify.
+// Reuse the literal matcher for boundaries, overlapping IDs and unknown targets.
+export function resolveModel(
+  question: string,
+  labels: (string | null)[],
+  t: Translate
+) {
+  const ids = [...new Set(labels.filter((s): s is string => !!s))]
+  const tails = ids
+    .map((id) => id.slice(id.lastIndexOf("/") + 1))
+    .filter(Boolean)
+  const mention = modelMention(question, [
+    ...new Set([...ids, ...tails].map((id) => id.toLowerCase())),
+  ])
+  if (!mention) return { model: mention, masked: question }
+  const { token, positions } = mention
+  const key = token
+  const exact = ids.filter((id) => id.toLowerCase() === key)
+  const matches = exact.length
+    ? exact
+    : ids.filter((id) => id.toLowerCase().endsWith("/" + key))
+  const replace = (value: string) =>
+    positions.reduce(
+      (text, start) =>
+        text.slice(0, start) + value + text.slice(start + token.length),
+      question
+    )
+  const masked = replace(" ")
+  const literal = question.slice(positions[0], positions[0] + token.length)
+  if (exact.includes(literal)) return { model: literal, masked }
+  if (matches.length === 1) return { model: matches[0], masked }
+  const clarification: AggregateReply = {
+    topic: "unsupported",
+    supported: false,
+    text: t("traceAssistant.clarify.model", { model: token }),
+    choices: matches.map((label) => ({ label, question: replace(label) })),
+  }
+  return { model: null, masked, clarification }
 }

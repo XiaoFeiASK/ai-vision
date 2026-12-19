@@ -14,13 +14,12 @@ import {
   type AggregateRequest,
   type InitialTurn,
 } from "./AggregateChat"
-import type { AggregateReply } from "./aggregateTypes"
+import { initialAggregateTurn } from "./aggregateTypes"
 import { answerWindow } from "./windowQuestions"
 import { AssistantPlot } from "./AssistantPlot"
 import { WindowChart } from "./WindowChart"
 
 type Props = AggregateRequest & {
-  route: (question: string, context?: AggregateReply) => boolean
   range: { from: string; to: string }
   metrics: WindowMetrics
   startTrace: (signal: AbortSignal) => AssistantTrace | undefined
@@ -345,16 +344,11 @@ export default function WindowInsights(props: Props) {
     (data: WindowAnalysis): InitialTurn | undefined => {
       const initial = request.initialQuestion
       if (!initial) return
-      return {
-        question: initial.text,
-        reply: answerWindow(
-          data,
-          initial.text,
-          initial.context,
-          t,
-          i18n.language
-        ),
-      }
+      if (initial.confirmedText)
+        props.onValidated(initial, data.current.traceCount === 0)
+      return initialAggregateTurn(initial, data.current.traceCount, t, () =>
+        answerWindow(data, initial.text, initial.context, t, i18n.language)
+      )
     }
   )
   useEffect(() => {

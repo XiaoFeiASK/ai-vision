@@ -7,7 +7,8 @@ class PilotToolEvidence(models.Model):
     fingerprint = models.CharField(primary_key=True, max_length=64)
     value = models.CharField(max_length=256, null=True)
     observed_ns = models.PositiveBigIntegerField()
-    expires_at = models.DateTimeField(db_index=True)
+    expires_at = models.DateTimeField(db_index=True, null=True)
+    trace_key = models.CharField(max_length=64, null=True, db_index=True)
 
     class Meta:
         db_table = "aivision_pilot_tool_evidence"
@@ -29,6 +30,13 @@ class PilotForwardReceipt(models.Model):
 
     class Meta:
         db_table = "aivision_pilot_forward_receipt"
+
+
+class DeletedPilotTrace(models.Model):
+    trace_key = models.CharField(primary_key=True, max_length=64)
+
+    class Meta:
+        db_table = "aivision_deleted_pilot_trace"
 
 
 class ObservationEndpointConfig(models.Model):

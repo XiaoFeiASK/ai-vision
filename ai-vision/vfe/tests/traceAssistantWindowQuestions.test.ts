@@ -360,3 +360,43 @@ test("page and window latency answers never substitute P95 for a requested perce
     }
   }
 })
+
+test("preserve the last measured period through a percentile clarification", async () => {
+  const { ask } = chat(await analyze())
+  const previous = ask("上个时段的错误率？")
+  const unavailable = ask("99パーセンタイルの所要時間は？", previous)
+  assert.equal(unavailable.supported, false)
+  assert.match(unavailable.text, /99/)
+  assert.equal(unavailable.period, "previous")
+  const selected = ask("What about P95?", unavailable)
+  assert.equal(selected.period, "previous")
+  assert.match(selected.text, /800 ms/)
+  assert.match(selected.text, /80/)
+})
+
+test("only offer an alternative with evidence and keep dates inside model IDs", async () => {
+  const { ask } = chat(await analyze())
+  for (const q of [
+    "99th percentile latency",
+    "第99百分位耗时",
+    "99パーセンタイルの所要時間",
+  ]) {
+    const reply = ask(q)
+    assert.equal(reply.supported, false)
+    assert.match(reply.text, /P99/)
+    assert.equal(reply.choices?.length, 1)
+    assert.match(reply.choices![0].label, /P95/)
+  }
+  assert.equal(ask("test-2026-10-17 调用多少次？").model, "api/test-2026-10-17")
+  const empty = chat(
+    await analyze((data) => {
+      data.latencyMs = { count: 0, p95: null }
+    })
+  )
+  for (const q of ["P99", "P95"]) {
+    const missing = empty.ask(q)
+    assert.equal(missing.supported, false)
+    assert.equal(missing.choices?.length, 0)
+    assert.equal(missing.chart, undefined)
+  }
+})

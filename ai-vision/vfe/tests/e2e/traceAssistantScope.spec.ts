@@ -124,6 +124,17 @@ for (const access of ["authorized", "masked", "restricted", "redacted"]) {
     tool.status = { code: "OK", message: "" }
     tool.attributes = {
       ...tool.attributes,
+      "gen_ai.input.messages": [
+        {
+          role: "user",
+          content: [
+            {
+              type: "input_audio",
+              input_audio: { format: "wav", data: "AAAA" },
+            },
+          ],
+        },
+      ],
       "gen_ai.tool.call.result": JSON.stringify({
         status: "error",
         message: "private-tool-failure",
@@ -166,13 +177,28 @@ for (const access of ["authorized", "masked", "restricted", "redacted"]) {
     const evidence = panel.getByTestId("trace-evidence")
     if (visible) await expect(evidence).toContainText("github.search")
     else await expect(evidence).toHaveCount(0)
+    const filters = panel.getByTestId("call-filters")
+    await filters.getByRole("combobox", { name: "Status" }).selectOption("")
+    await filters
+      .getByRole("combobox", {
+        name: uiText("en-US", "traceAssistant.insights.kind.media"),
+      })
+      .selectOption("audio")
+    await expect(evidence).toHaveCount(visible ? 1 : 0)
+    if (visible) await expect(evidence).toContainText("github.search")
+    await expect(panel.getByRole("log")).not.toContainText(
+      /private-tool-failure|AAAA/
+    )
+    expect(requests).toEqual([])
     await panel.getByTestId("trace-assistant-model").selectOption(model.uuid)
+    await expect(filters).toHaveCount(0)
     await expect(panel.getByTestId("trace-excerpts")).toHaveCount(0)
     const input = panel.locator("textarea")
     await input.fill("Which tool failed?")
     await input.press("Enter")
     await expect.poll(() => requests.length).toBe(1)
     expect(requests[0]).toMatchObject({
+      history: [],
       summary: { error_count: visible ? 1 : 0 },
       rows: expect.arrayContaining([
         expect.objectContaining({
@@ -183,7 +209,7 @@ for (const access of ["authorized", "masked", "restricted", "redacted"]) {
     })
     expect(requests[0]).not.toHaveProperty("excerpts")
     expect(JSON.stringify(requests)).not.toMatch(
-      /private-tool-failure|Find the issue|Verified answer|gen_ai\.tool\.call\.result/
+      /private-tool-failure|Find the issue|Verified answer|gen_ai\.tool\.call\.result|AAAA/
     )
   })
 }

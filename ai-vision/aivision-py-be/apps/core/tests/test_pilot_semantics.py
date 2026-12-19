@@ -1,16 +1,33 @@
 import json
+from datetime import timedelta
+from io import StringIO
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from django.core.management import call_command
+from django.db import connection
 from django.test import SimpleTestCase, TestCase
+from django.test.utils import CaptureQueriesContext
+from django.utils import timezone
 from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import (
     ExportTraceServiceRequest,
 )
 
 from apps.core.models.observation import PilotToolEvidence
+from apps.core.services.pilot_evidence import (
+    _key,
+    prefetch_tool_evidence,
+    reconcile_tool_outcome,
+    retire_pilot_traces,
+    stored_tool_evidence,
+)
 from apps.core.trace_query.semantics.pilot import PilotTool, pilot_tool_fields
 from apps.core.trace_query.semantics.usage import normalize_usage
-from apps.core.views.labs_mcp import _mcp_call, _mcp_span_info
+from apps.core.views.labs_mcp import (
+    _mcp_call,
+    _mcp_span_info,
+    _serialize_scanned_observations,
+)
 from apps.core.views.labs_memory import _scan_memory_window
 from apps.core.views.langfuse_ingest import _attribute_values, _normalize_otlp_request
 from apps.core.views.pilot_ingest import (
@@ -62,6 +79,106 @@ def result_blocks(message):
 
 
 class PilotDeliveryTests(TestCase):
+    project = ("space", "agent")
+    trace_hex = "ab" * 16
+    call_id = "call"
+
+    def http_tool_result(
+        self, outcome, *, call_id=None, tool_name="mcp__notes__lookup"
+    ):
+        call_id = call_id or self.call_id
+        entry = {
+            **tool(
+                tool_name,
+                **{
+                    "gen_ai.tool.call.id": call_id,
+                    "gen_ai.tool.call.duration": 250,
+                },
+            ),
+            "trace_id": self.trace_hex,
+            "time_unix_nano": "1250000000",
+            "event.id": call_id,
+            "event.name": "tool.result",
+            "tool.result.status": outcome,
+        }
+        return _tool_call_attributes([entry], project=self.project)
+
+    def normalize_pilot_tool(
+        self,
+        *,
+        status_code=0,
+        call_id=None,
+        end_ns=1_250_000_000,
+        tool_name="mcp__notes__lookup",
+    ):
+        call_id = call_id or self.call_id
+        request = ExportTraceServiceRequest()
+        resource_spans = request.resource_spans.add()
+        attributes = resource_spans.resource.attributes
+        attributes.add(key="service.namespace").value.string_value = "loongsuite-pilot"
+        span = resource_spans.scope_spans.add().spans.add(
+            trace_id=bytes.fromhex(self.trace_hex),
+            span_id=(1).to_bytes(8),
+            start_time_unix_nano=1_000_000_000,
+            end_time_unix_nano=end_ns,
+        )
+        span.status.code = status_code
+        for key, value in {
+            **tool(
+                tool_name,
+                **{
+                    "gen_ai.tool.call.id": call_id,
+                    "gen_ai.tool.call.duration": 250,
+                },
+            ),
+            "gen_ai.operation.name": "execute_tool",
+        }.items():
+            attribute = span.attributes.add(key=key).value
+            if type(value) is int:
+                attribute.int_value = value
+            else:
+                attribute.string_value = value
+        agent = SimpleNamespace(
+            agent_product="Codex",
+            space=SimpleNamespace(uuid=self.project[0]),
+            uuid=self.project[1],
+        )
+        with patch(
+            "apps.core.views.langfuse_ingest.native_agent_product_filter",
+            return_value="Codex",
+        ):
+            payload = _normalize_otlp_request(request, "", agent=agent)
+        normalized = ExportTraceServiceRequest.FromString(payload)
+        resource_spans = normalized.resource_spans[0]
+        span = resource_spans.scope_spans[0].spans[0]
+        resource = _attribute_values(resource_spans.resource.attributes)
+        # Stored spans carry the authenticated project identity stamped by the
+        # ingest gateway from the token envelope.
+        resource["aivision.space.id"] = self.project[0]
+        resource["aivision.agent.id"] = self.project[1]
+        return {
+            "span_id": span.span_id.hex(),
+            "trace_id": span.trace_id.hex(),
+            "attributes": _attribute_values(span.attributes),
+            "resource": resource,
+            "status": {"code": span.status.code, "message": span.status.message},
+            "start_time_unix_nano": span.start_time_unix_nano,
+            "end_time_unix_nano": span.end_time_unix_nano,
+        }
+
+    def unresolved_span(self, span):
+        attributes = {
+            key: value
+            for key, value in span["attributes"].items()
+            if key not in ("pilot.tool.outcome", "error.type")
+        }
+        return {**span, "attributes": attributes}
+
+    def mcp_call_count(self, span):
+        return _serialize_scanned_observations(
+            [{"spans": [span]}], frozenset(), summary=True
+        )["overview"]["calls"]
+
     def test_split_delivery_is_project_scoped_and_ambiguous_names_are_not_reused(self):
         project = (1, "project")
         other = (2, "project")
@@ -119,6 +236,530 @@ class PilotDeliveryTests(TestCase):
                 ),
                 expected,
             )
+
+    def test_late_terminal_mcp_outcomes_survive_reordering_replay_and_expiry(self):
+        now = timezone.now()
+
+        def clock():
+            return now
+
+        for outcome in ("cancelled", "blocked"):
+            for sequence in ("http-otlp", "otlp-http", "otlp-http-otlp"):
+                with self.subTest(outcome=outcome, sequence=sequence):
+                    PilotToolEvidence.objects.all().delete()
+                    now = timezone.now()
+                    with patch(
+                        "apps.core.services.pilot_evidence.timezone.now",
+                        side_effect=clock,
+                    ):
+                        spans = []
+                        if sequence == "http-otlp":
+                            http_fields = self.http_tool_result(outcome)
+                            self.assertEqual(
+                                http_fields[self.call_id]["pilot.tool.outcome"],
+                                outcome,
+                            )
+                            span = self.normalize_pilot_tool()
+                            self.assertEqual(
+                                span["attributes"]["pilot.tool.outcome"], outcome
+                            )
+                            spans.append(span)
+                        else:
+                            initial = self.normalize_pilot_tool()
+                            self.assertNotIn(
+                                "pilot.tool.outcome", initial["attributes"]
+                            )
+                            self.assertEqual(
+                                _mcp_call(initial, "Codex")["status"], "unknown"
+                            )
+                            spans.append(initial)
+                            http_fields = self.http_tool_result(outcome)
+                            self.assertEqual(
+                                http_fields[self.call_id]["pilot.tool.outcome"],
+                                outcome,
+                            )
+                            self.assertIsNone(_mcp_call(initial, "Codex"))
+                            if sequence == "otlp-http-otlp":
+                                replayed = self.normalize_pilot_tool()
+                                self.assertEqual(
+                                    replayed["attributes"]["pilot.tool.outcome"],
+                                    outcome,
+                                )
+                                spans.append(replayed)
+                        unresolved = self.unresolved_span(spans[-1])
+                        for span in (*spans, unresolved):
+                            self.assertIsNone(_mcp_call(span, "Codex"))
+                            self.assertEqual(self.mcp_call_count(span), 0)
+
+                        row = PilotToolEvidence.objects.get()
+                        self.assertEqual(row.value, outcome)
+                        self.assertIsNone(row.expires_at)
+                        expires_before_replay = row.expires_at
+
+                        now += timedelta(minutes=31)
+                        for span in (*spans, unresolved):
+                            self.assertIsNone(_mcp_call(span, "Codex"))
+                            self.assertEqual(self.mcp_call_count(span), 0)
+                        replayed = self.normalize_pilot_tool()
+                        self.assertEqual(
+                            replayed["attributes"]["pilot.tool.outcome"], outcome
+                        )
+                        self.assertIsNone(_mcp_call(replayed, "Codex"))
+                        self.http_tool_result(outcome)
+                        self.assertEqual(
+                            PilotToolEvidence.objects.get().expires_at,
+                            expires_before_replay,
+                        )
+
+    def test_normal_mcp_outcomes_duration_and_evidence_ttl_are_stable(self):
+        now = timezone.now()
+
+        def clock():
+            return now
+
+        for outcome, status_code, delivered in (
+            ("ok", 1, "success"),
+            ("error", 2, "error"),
+        ):
+            for sequence in ("http-otlp", "otlp-http"):
+                with self.subTest(outcome=outcome, sequence=sequence):
+                    PilotToolEvidence.objects.all().delete()
+                    now = timezone.now()
+                    with patch(
+                        "apps.core.services.pilot_evidence.timezone.now",
+                        side_effect=clock,
+                    ):
+                        if sequence == "http-otlp":
+                            self.http_tool_result(delivered)
+                            span = self.normalize_pilot_tool(status_code=status_code)
+                        else:
+                            span = self.normalize_pilot_tool(status_code=status_code)
+                            self.http_tool_result(delivered)
+                        self.assertEqual(
+                            span["attributes"]["pilot.tool.outcome"], outcome
+                        )
+                        call = _mcp_call(span, "Codex")
+                        self.assertIsNotNone(call)
+                        self.assertEqual(call["status"], outcome)
+                        self.assertEqual(call["durationMs"], 250)
+                        self.assertEqual(self.mcp_call_count(span), 1)
+                        row = PilotToolEvidence.objects.get()
+                        self.assertLessEqual(
+                            row.expires_at, now + timedelta(minutes=30)
+                        )
+                        self.assertGreater(row.expires_at, now)
+
+                        now += timedelta(minutes=31)
+                        call = _mcp_call(span, "Codex")
+                        self.assertIsNotNone(call)
+                        self.assertEqual(call["status"], outcome)
+                        self.assertEqual(call["durationMs"], 250)
+                        self.assertEqual(self.mcp_call_count(span), 1)
+
+    def test_terminal_outcome_dominates_conflicting_span_status(self):
+        now = timezone.now()
+
+        def clock():
+            return now
+
+        for outcome in ("cancelled", "blocked"):
+            for sequence in ("http-otlp", "otlp-http"):
+                with self.subTest(outcome=outcome, sequence=sequence):
+                    PilotToolEvidence.objects.all().delete()
+                    now = timezone.now()
+                    with patch(
+                        "apps.core.services.pilot_evidence.timezone.now",
+                        side_effect=clock,
+                    ):
+                        if sequence == "http-otlp":
+                            self.http_tool_result(outcome)
+                            span = self.normalize_pilot_tool(
+                                status_code=2, end_ns=1_500_000_000
+                            )
+                        else:
+                            span = self.normalize_pilot_tool(
+                                status_code=2, end_ns=1_500_000_000
+                            )
+                            self.http_tool_result(outcome)
+                        expected_span_outcome = (
+                            outcome if sequence == "http-otlp" else "error"
+                        )
+                        self.assertEqual(
+                            span["attributes"]["pilot.tool.outcome"],
+                            expected_span_outcome,
+                        )
+                        self.assertIsNone(_mcp_call(span, "Codex"))
+                        self.assertEqual(self.mcp_call_count(span), 0)
+                        row = PilotToolEvidence.objects.get()
+                        self.assertEqual(row.value, outcome)
+                        self.assertIsNone(row.expires_at)
+
+                        replayed = self.normalize_pilot_tool(
+                            status_code=2, end_ns=1_500_000_000
+                        )
+                        self.assertEqual(
+                            replayed["attributes"]["pilot.tool.outcome"], outcome
+                        )
+                        self.assertIsNone(_mcp_call(replayed, "Codex"))
+                        now += timedelta(minutes=31)
+                        self.assertIsNone(_mcp_call(span, "Codex"))
+                        self.assertEqual(self.mcp_call_count(span), 0)
+
+    def test_retained_trace_after_pruning_and_replay(self):
+        for outcome in ("cancelled", "blocked"):
+            for http_first in (True, False):
+                with self.subTest(outcome=outcome, http_first=http_first):
+                    PilotToolEvidence.objects.all().delete()
+                    if http_first:
+                        self.http_tool_result(outcome)
+                    span = self.unresolved_span(self.normalize_pilot_tool())
+                    if not http_first:
+                        self.http_tool_result(outcome)
+                    with patch(
+                        "apps.core.services.pilot_evidence.timezone.now",
+                        return_value=timezone.now() + timedelta(days=16),
+                    ):
+                        call_command("prune_pilot_tool_evidence", stdout=StringIO())
+                        for replay in (False, True):
+                            if replay:
+                                replayed = self.normalize_pilot_tool()
+                                self.assertEqual(
+                                    replayed["attributes"]["pilot.tool.outcome"], outcome
+                                )
+                            for code in (0, 2):
+                                projected = {**span, "status": {"code": code}}
+                                self.assertEqual(self.mcp_call_count(projected), 0)
+                                result = _scan_memory_window([projected], {"notes": {}})
+                                self.assertEqual(result["overview"]["calls"], 0)
+
+    def test_retirement_is_scoped_idempotent_and_fences_replay(self):
+        self.http_tool_result("cancelled")
+        self.http_tool_result("success", call_id="normal")
+        with patch.object(self, "trace_hex", "cd" * 16):
+            self.http_tool_result("blocked")
+        with patch.object(self, "project", ("space", "other")):
+            self.http_tool_result("cancelled")
+        for _ in range(2):
+            retire_pilot_traces(self.project, [self.trace_hex])
+        self.http_tool_result("blocked")
+        self.assertNotIn("pilot.tool.outcome", self.normalize_pilot_tool()["attributes"])
+        self.assertCountEqual(
+            PilotToolEvidence.objects.values_list("value", flat=True),
+            ["blocked", "cancelled"],
+        )
+
+    def test_terminal_retention_boundary_and_bounded_pruning(self):
+        start = timezone.now()
+        now = start
+
+        def clock():
+            return now
+
+        scope = (bytes.fromhex(self.trace_hex), "session", "turn", "instance")
+        name = "mcp__notes__lookup"
+        with patch(
+            "apps.core.services.pilot_evidence.timezone.now",
+            side_effect=clock,
+        ):
+            self.http_tool_result("cancelled", call_id="terminal")
+            self.http_tool_result("success", call_id="normal")
+            self.http_tool_result("success", call_id="upgraded")
+            self.http_tool_result("cancelled", call_id="upgraded")
+            terminal_key = _key(self.project, scope, "outcome", name, "terminal")
+            terminal = PilotToolEvidence.objects.get(pk=terminal_key)
+            upgraded = PilotToolEvidence.objects.get(
+                pk=_key(self.project, scope, "outcome", name, "upgraded")
+            )
+            normal = PilotToolEvidence.objects.get(value="ok")
+            self.assertIsNone(terminal.expires_at)
+            self.assertEqual(upgraded.value, "cancelled")
+            self.assertIsNone(upgraded.expires_at)
+            self.assertAlmostEqual(
+                (normal.expires_at - (start + timedelta(minutes=30))).total_seconds(),
+                0,
+                delta=1,
+            )
+            self.assertEqual(
+                stored_tool_evidence(self.project, scope, name, "terminal"),
+                ("cancelled", 1250000000),
+            )
+
+            now += timedelta(minutes=31)
+            self.http_tool_result("cancelled", call_id="terminal")
+            self.assertEqual(
+                PilotToolEvidence.objects.get(pk=terminal_key).expires_at,
+                terminal.expires_at,
+            )
+
+            now = start + timedelta(days=365)
+            self.assertEqual(
+                stored_tool_evidence(self.project, scope, name, "terminal"),
+                ("cancelled", 1250000000),
+            )
+            self.http_tool_result("blocked", call_id="live")
+            self.assertTrue(
+                PilotToolEvidence.objects.filter(
+                    pk=_key(self.project, scope, "outcome", name, "live")
+                ).exists()
+            )
+            self.assertEqual(PilotToolEvidence.objects.count(), 3)
+
+            for index in range(3):
+                PilotToolEvidence.objects.create(
+                    pk=f"{index:064x}",
+                    value="ok",
+                    observed_ns=1,
+                    expires_at=now - timedelta(minutes=1),
+                )
+            output = StringIO()
+            call_command(
+                "prune_pilot_tool_evidence",
+                batch_size=2,
+                max_batches=1,
+                stdout=output,
+            )
+            self.assertIn("Deleted 2", output.getvalue())
+            self.assertEqual(
+                PilotToolEvidence.objects.filter(expires_at__lte=now).count(), 1
+            )
+            output = StringIO()
+            call_command(
+                "prune_pilot_tool_evidence",
+                batch_size=2,
+                max_batches=10,
+                stdout=output,
+            )
+            self.assertIn("Deleted 1", output.getvalue())
+            self.assertEqual(PilotToolEvidence.objects.count(), 3)
+
+    def test_memory_observation_reconciles_late_terminal_mcp_outcomes(self):
+        declared = {"powercontext": {"searchTools": ["search_memory"]}}
+        tool_name = "mcp__powercontext__search_memory"
+        now = timezone.now()
+
+        def clock():
+            return now
+
+        for outcome in ("cancelled", "blocked"):
+            for sequence in ("http-otlp", "otlp-http", "otlp-http-otlp"):
+                with self.subTest(outcome=outcome, sequence=sequence):
+                    PilotToolEvidence.objects.all().delete()
+                    now = timezone.now()
+                    with patch(
+                        "apps.core.services.pilot_evidence.timezone.now",
+                        side_effect=clock,
+                    ):
+                        spans = []
+                        if sequence == "http-otlp":
+                            self.http_tool_result(outcome, tool_name=tool_name)
+                            spans.append(
+                                self.normalize_pilot_tool(tool_name=tool_name)
+                            )
+                            self.assertEqual(
+                                _scan_memory_window(spans, declared)["overview"][
+                                    "calls"
+                                ],
+                                0,
+                            )
+                        else:
+                            initial = self.normalize_pilot_tool(tool_name=tool_name)
+                            spans.append(initial)
+                            self.assertEqual(
+                                _scan_memory_window(spans, declared)["overview"][
+                                    "calls"
+                                ],
+                                1,
+                            )
+                            self.http_tool_result(outcome, tool_name=tool_name)
+                            self.assertEqual(
+                                _scan_memory_window(spans, declared)["overview"][
+                                    "calls"
+                                ],
+                                0,
+                            )
+                            if sequence == "otlp-http-otlp":
+                                spans.append(
+                                    self.normalize_pilot_tool(tool_name=tool_name)
+                                )
+                                self.assertEqual(
+                                    _scan_memory_window(spans, declared)["overview"][
+                                        "calls"
+                                    ],
+                                    0,
+                                )
+
+                        unresolved = self.unresolved_span(spans[-1])
+                        for span in (*spans, unresolved):
+                            self.assertEqual(
+                                _scan_memory_window([span], declared)["overview"][
+                                    "calls"
+                                ],
+                                0,
+                            )
+                        expires_before_replay = (
+                            PilotToolEvidence.objects.get().expires_at
+                        )
+
+                        now += timedelta(minutes=31)
+                        for span in (*spans, unresolved):
+                            self.assertEqual(
+                                _scan_memory_window([span], declared)["overview"][
+                                    "calls"
+                                ],
+                                0,
+                            )
+                        replayed = self.normalize_pilot_tool(tool_name=tool_name)
+                        self.assertEqual(
+                            _scan_memory_window([replayed], declared)["overview"][
+                                "calls"
+                            ],
+                            0,
+                        )
+                        self.http_tool_result(outcome, tool_name=tool_name)
+                        self.assertEqual(
+                            PilotToolEvidence.objects.get().expires_at,
+                            expires_before_replay,
+                        )
+
+    def test_memory_observation_keeps_normal_mcp_outcomes_and_durations(self):
+        declared = {"powercontext": {"searchTools": ["search_memory"]}}
+        tool_name = "mcp__powercontext__search_memory"
+        now = timezone.now()
+
+        def clock():
+            return now
+
+        for outcome, status_code, delivered in (
+            ("ok", 1, "success"),
+            ("error", 2, "error"),
+        ):
+            for sequence in ("http-otlp", "otlp-http"):
+                with self.subTest(outcome=outcome, sequence=sequence):
+                    PilotToolEvidence.objects.all().delete()
+                    now = timezone.now()
+                    with patch(
+                        "apps.core.services.pilot_evidence.timezone.now",
+                        side_effect=clock,
+                    ):
+                        if sequence == "http-otlp":
+                            self.http_tool_result(delivered, tool_name=tool_name)
+                            span = self.normalize_pilot_tool(
+                                status_code=status_code, tool_name=tool_name
+                            )
+                        else:
+                            span = self.normalize_pilot_tool(
+                                status_code=status_code, tool_name=tool_name
+                            )
+                            self.http_tool_result(delivered, tool_name=tool_name)
+
+                        for elapsed in (0, 31, 16 * 24 * 60):
+                            if elapsed:
+                                now += timedelta(minutes=elapsed)
+                            result = _scan_memory_window([span], declared)
+                            self.assertEqual(result["overview"]["calls"], 1)
+                            self.assertEqual(
+                                result["overview"]["errors"],
+                                1 if outcome == "error" else 0,
+                            )
+                            recent = result["servers"][0]["recentCalls"][0]
+                            self.assertEqual(recent["status"], outcome)
+                            self.assertEqual(recent["durationMs"], 250)
+
+    def test_read_time_reconciliation_accepts_flattened_resource_attributes(self):
+        declared = {"notes": {"searchTools": ["lookup"]}}
+        for outcome in ("cancelled", "blocked"):
+            with self.subTest(outcome=outcome):
+                PilotToolEvidence.objects.all().delete()
+                self.http_tool_result(outcome)
+                span = self.unresolved_span(self.normalize_pilot_tool())
+                flat = {
+                    key: value
+                    for key, value in span.items()
+                    if key not in ("resource", "resource_attributes")
+                }
+                flat["resource.attributes.aivision.space.id"] = self.project[0]
+                flat["resource.attributes.aivision.agent.id"] = self.project[1]
+                self.assertIsNone(_mcp_call(flat, "Codex"))
+                self.assertEqual(
+                    _scan_memory_window([flat], declared)["overview"]["calls"], 0
+                )
+
+    def test_memory_scan_batches_evidence_reads_and_preserves_isolation(self):
+        declared = {"powercontext": {"searchTools": ["search_memory"]}}
+        tool_name = "mcp__powercontext__search_memory"
+        self.http_tool_result("cancelled", call_id="hit", tool_name=tool_name)
+        hit = self.unresolved_span(
+            self.normalize_pilot_tool(call_id="hit", tool_name=tool_name)
+        )
+        miss = self.unresolved_span(
+            self.normalize_pilot_tool(call_id="miss", tool_name=tool_name)
+        )
+        foreign_space = {
+            **hit,
+            "resource": {
+                **hit["resource"],
+                "aivision.space.id": "other-space",
+            },
+        }
+        foreign_agent = {
+            **hit,
+            "resource": {
+                **hit["resource"],
+                "aivision.agent.id": "other-agent",
+            },
+        }
+        spans = [hit, miss, foreign_space, foreign_agent]
+        with CaptureQueriesContext(connection) as queries:
+            result = _scan_memory_window(spans, declared)
+        evidence_queries = [
+            entry["sql"]
+            for entry in queries
+            if "aivision_pilot_tool_evidence" in entry["sql"].lower()
+        ]
+        self.assertEqual(len(evidence_queries), 1, evidence_queries)
+        self.assertIn(" IN ", evidence_queries[0].upper())
+        self.assertEqual(result["overview"]["calls"], 3)
+        self.assertEqual(result["overview"]["reportedStatusCalls"], 0)
+        self.assertEqual(result["overview"]["unknownStatusCalls"], 3)
+
+    def test_prefetch_tool_evidence_batches_reads_and_caches_misses(self):
+        tool_name = "mcp__powercontext__search_memory"
+        self.http_tool_result("cancelled", call_id="hit-1", tool_name=tool_name)
+        self.http_tool_result("blocked", call_id="hit-2", tool_name=tool_name)
+        call_ids = ["hit-1", "hit-2", "miss-1", "miss-2", "miss-3"]
+        spans = [
+            self.unresolved_span(
+                self.normalize_pilot_tool(call_id=call_id, tool_name=tool_name)
+            )
+            for call_id in call_ids
+        ]
+        with CaptureQueriesContext(connection) as queries:
+            cache = prefetch_tool_evidence(spans, batch_size=2)
+        evidence_queries = [
+            entry["sql"]
+            for entry in queries
+            if "aivision_pilot_tool_evidence" in entry["sql"].lower()
+        ]
+        self.assertEqual(len(evidence_queries), 3, evidence_queries)
+        self.assertIn(" IN ", evidence_queries[0].upper())
+        self.assertEqual(len(cache), len(call_ids))
+        self.assertEqual(sum(value is not None for value in cache.values()), 2)
+
+        with CaptureQueriesContext(connection) as queries:
+            outcomes = [
+                reconcile_tool_outcome(span, "unknown", evidence_cache=cache)
+                for span in spans
+            ]
+        evidence_queries = [
+            entry["sql"]
+            for entry in queries
+            if "aivision_pilot_tool_evidence" in entry["sql"].lower()
+        ]
+        self.assertEqual(evidence_queries, [])
+        self.assertEqual(
+            outcomes,
+            ["cancelled", "blocked", "unknown", "unknown", "unknown"],
+        )
 
 
 class PilotSemanticsTests(SimpleTestCase):

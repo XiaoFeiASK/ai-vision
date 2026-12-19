@@ -327,6 +327,7 @@ function nativeListNotice(
 type NativeTracePageProps = TracePageContext & {
   sourceSystem: NativeTraceSourceSystem
   demoCost?: boolean
+  onAssistantRange?: (from: string, to: string) => void
   listRefresh?: TraceListRefresh
   onTraceTimeRangeChange?: (timeRange: TraceQueryTimeRange) => void
 }
@@ -347,6 +348,7 @@ export default function NativeTracePage({
   onTraceSelect,
   onTraceDeselect,
   onTraceTimeRangeChange,
+  onAssistantRange,
   sourceSystem,
   demoCost,
 }: NativeTracePageProps) {
@@ -1734,6 +1736,21 @@ export default function NativeTracePage({
               traceReadAt,
             ])}
             source="nativeTraces"
+            selection={
+              onAssistantRange && {
+                apply: onAssistantRange,
+                scope: JSON.stringify([
+                  agentUuid,
+                  agentProduct,
+                  sourceSystem,
+                  traceSearch,
+                  listFilters,
+                ]),
+                from: fromTimestamp,
+                to: toTimestamp,
+                failed: !!tracesError,
+              }
+            }
             demoCost={demoCost}
             items={listEnabled && !isLoading && !tracesError ? rawTraces : []}
             period={

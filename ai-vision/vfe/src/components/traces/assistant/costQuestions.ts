@@ -6,7 +6,7 @@ import { pricingFailureReasons } from "../../../features/model-pricing/presentat
 import {
   byModel,
   callWords,
-  modelMention,
+  resolveModel,
   outOfRange,
   relativeRank,
   superlative,
@@ -179,13 +179,26 @@ export function answerCost(
   })
   const { periods } = result
   const window = result.kind === "window"
-  const labels = periods.flatMap((p) => p.models.map((m) => m.label))
-  const mentioned = modelMention(question, labels)
-  const q = (
-    mentioned
-      ? question.toLowerCase().replaceAll(mentioned.toLowerCase(), " ")
-      : question
-  ).replaceAll("％", "%")
+  const comparePeriods =
+    change.test(question) || why.test(question) || down.test(question)
+  const usePrevious =
+    prior.test(question) ||
+    (!current.test(question) &&
+      refers.test(question) &&
+      previous?.period === "previous")
+  const targets = comparePeriods
+    ? periods
+    : [periods[usePrevious ? 0 : periods.length - 1]]
+  const {
+    model: mentioned,
+    masked,
+    clarification,
+  } = resolveModel(
+    question,
+    targets.flatMap((p) => p.models.map((m) => m.label)),
+    t
+  )
+  const q = masked.replaceAll("％", "%")
   const refuse = (key: string): AggregateReply => ({
     topic: "unsupported",
     supported: false,
@@ -207,8 +220,22 @@ export function answerCost(
     )
   )
     return refuse("unsupported")
+  if (clarification) return clarification
+  // Only a bare identifier (possibly a follow-up) implies its cost.
+  // An unrecognized unit or explicitly different measure must never become money.
+  if (
+    /花(?:了|费)\s*(?:多少|几)\s*(?!钱|元|块)[^\s？?。.！!，,]/.test(
+      q.trim()
+    ) &&
+    !asksCost(q.replace(/花(?:了|费)\s*(?:多少|几)/, ""))
+  )
+    return refuse("unsupported")
+  const bare =
+    /^(?:那|那么|では|じゃあ|what about|how about)?[\s的は呢？?。]*$/i.test(
+      q.trim()
+    )
   const topic =
-    intent(q, ranked, previous) ?? (mentioned ? "total" : "unsupported")
+    intent(q, ranked, previous) ?? (mentioned && bare ? "total" : "unsupported")
   if (topic === "unsupported" || (topic !== "coverage" && /占比|割合/.test(q)))
     return refuse("unsupported")
   if (

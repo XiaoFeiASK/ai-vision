@@ -131,6 +131,32 @@ MCP 配置导入会在后端再次脱敏；密钥通过同步请求中的 `heade
 
 stdio 配置仍可导入和查看，但默认不启动命令。确需在可信单机部署中同步时，设置 `MCP_STDIO_SYNC_ENABLED=true` 并重启后端。进程只继承 PATH、HOME、locale 等基础环境，不继承后端密钥；此开关**不提供进程或文件系统沙箱**，命令仍以后端 OS 账号执行。需要密钥的 stdio 配置不能从已脱敏的配置中恢复凭据，应改用带临时请求头的 HTTP/SSE 服务。
 
+## Pilot MCP tool outcome evidence
+
+Pilot HTTP `tool.result` events and OTLP `execute_tool` spans may arrive in
+any order or be replayed. `PilotToolEvidence` correlates them by project,
+trace, session, turn, agent instance, tool name, and call ID. Normal
+`ok`/`error` outcomes and server declarations remain for 30 minutes of delivery
+skew. Explicit `cancelled` and `blocked` outcomes have no time cutoff. When
+native storage confirms deletion, Django removes evidence for the confirmed
+Space/Agent/trace keys and keeps a hashed deletion marker to prevent replay.
+Absent IDs are not marked. Out-of-band storage expiry does not notify Django;
+budget for retained evidence until coordinated deletion, and for one persistent
+marker per deleted trace.
+
+Drain Pilot writers and pending deletions before applying `core.0056`, then
+upgrade all readers and writers before resuming. Older fingerprints cannot
+be mapped back to traces; untouched legacy rows retain their original expiry.
+Replay available terminal events for retained traces to populate scoped rows.
+Do not roll back to readers that require a non-null expiry with durable rows.
+
+Expired temporary rows are removed in bounded batches during correlation
+writes. Operators can also drain them with:
+
+```bash
+python manage.py prune_pilot_tool_evidence --batch-size 1000 --max-batches 10
+```
+
 ## Native Trace deletion
 
 The native API accepts `DELETE /api/public/traces` with a JSON body containing

@@ -312,15 +312,7 @@ export function asksForComparison(question: string) {
   )
 }
 
-// Asking about the status of the top call is different from ranking
-// an outcome cohort. Both use the same measured, type-filtered AVA order.
-export function statusRanking(question: string) {
-  if (
-    !errorTerms.test(question) &&
-    !successTerms.test(question) &&
-    !/\bstatus\b|状态|状態/i.test(question)
-  )
-    return
+export function requestedOrder(question: string) {
   const latency =
     /\b(?:slowest|longest|(?:highest|max(?:imum)?) (?:latency|duration))\b|最慢|(?:耗时|时长|用时)最长|延迟最高|最も遅|一番遅|最長/i.test(
       question
@@ -330,7 +322,22 @@ export function statusRanking(question: string) {
     /\b(?:most|highest|max(?:imum)?|largest)\b|最多|最高|最も多|一番多|最大/i.test(
       question
     )
-  if (!latency && !tokens) return
+  if (tokens) return "tokens"
+  if (latency) return "durationMs"
+}
+
+// Asking about the status of the top call is different from ranking
+// an outcome cohort. Both use the same measured, type-filtered AVA order.
+export function statusRanking(question: string) {
+  if (
+    !errorTerms.test(question) &&
+    !successTerms.test(question) &&
+    !/\bstatus\b|状态|状態/i.test(question)
+  )
+    return
+  const order = requestedOrder(question)
+  if (!order) return
+  const tokens = order === "tokens"
   const failuresOnly =
     /\b(?:failed|failing|unsuccessful)\s+(?:tools?|models?|llms?|calls?|spans?|records?|traces?|turns?)\b|\b(?:that|which) failed\b|(?:失败|出错|报错)的|失敗した(?:ツール|モデル|呼び出し)/i.test(
       question
@@ -355,22 +362,41 @@ export function mediaOutcome(question: string) {
   if (success) return "ok"
 }
 
-// Intersect the call type, reported status and media kinds before capping
-// either the visible citations or the examples reserved for a model.
-export function mediaRefs(
+export type CallFilters = {
+  type: ReturnType<typeof requestedCallType>
+  tool?: string
+  outcome?: EvidenceRow["status"]
+  // Undefined includes calls without attachments; [] requires any attachment.
+  media?: ReturnType<typeof requestedMedia>
+  order?: "durationMs" | "tokens"
+}
+
+// Keep the original, one-based reference through filtering and ranking.
+// A call carrying several matching media types is still one citation.
+export function matchingRefs(
   rows: EvidenceRow[],
-  type: ReturnType<typeof requestedCallType>,
-  kinds: ReturnType<typeof requestedMedia>,
-  outcome: ReturnType<typeof mediaOutcome>,
+  { type, tool, outcome, media, order }: CallFilters,
   limit = Infinity
 ) {
   const refs: number[] = []
-  for (let i = 0; i < rows.length && refs.length < limit; i++) {
+  if (limit <= 0) return refs
+  for (let i = 0; i < rows.length; i++) {
     const row = rows[i]
-    if (!row.media?.length || !matchesCallType(row, type)) continue
+    if (!matchesCallType(row, type)) continue
+    if (tool && row.tool !== tool) continue
     if (outcome && row.status !== outcome) continue
-    if (!kinds.length || row.media.some((kind) => kinds.includes(kind)))
-      refs.push(i + 1)
+    if (
+      media &&
+      !row.media?.some((kind) => !media.length || media.includes(kind))
+    )
+      continue
+    if (order && row[order] === null) continue
+    refs.push(i + 1)
+    if (!order && refs.length >= limit) break
+  }
+  if (order) {
+    refs.sort((a, b) => rows[b - 1][order]! - rows[a - 1][order]!)
+    if (refs.length > limit) return refs.slice(0, limit)
   }
   return refs
 }
@@ -463,11 +489,16 @@ export function modelRows(
     const kinds = requestedMedia(question)
     const outcome = mediaOutcome(question)
     for (const kind of kinds) {
-      for (const ref of mediaRefs(rows, type, [kind], outcome, 5))
+      for (const ref of matchingRefs(
+        rows,
+        { type, media: [kind], outcome: outcome ?? undefined },
+        5
+      ))
         priority.add(ref)
     }
     if (!kinds.length && topic === "media" && outcome) {
-      for (const ref of mediaRefs(rows, type, [], outcome, 5)) priority.add(ref)
+      for (const ref of matchingRefs(rows, { type, media: [], outcome }, 5))
+        priority.add(ref)
     }
     if (type) {
       // A busy model must not crowd the only failed tool out of a mixed request.

@@ -11,13 +11,14 @@ from django.core.management import CommandError, call_command
 from django.db import connection
 from django.db.migrations.executor import MigrationExecutor
 from django.test import override_settings
+from requests import Response, Timeout
 from rest_framework.test import APIClient
 
 from apps.core.models import (
-    Agent, AgentTypeConfig, DataSource, ObservationSubjectBinding, Space, SpaceKey,
+    Agent, AgentTypeConfig, DataSource, ObservationSubjectBinding, PlatformConfig, Space, SpaceKey,
 )
 from apps.core.services.plugin_artifacts import plugin_catalog
-from apps.core.services.pilot_catalog import RELEASE_API_URL, RELEASES_URL, catalog_state
+from apps.core.services.pilot_catalog import PACKAGE_NAME, RELEASE_API_URL, RELEASES_URL, STATE_CODE, catalog_state
 from apps.core.tests.helpers import (
     SpaceKeyTestCase,
     create_local_user,
@@ -52,6 +53,35 @@ class ThirdPartyOnboardingTests(SpaceKeyTestCase):
             name="Codex",
             status=2,
         )
+
+    def test_pilot_release_errors_preserve_last_good_catalog_before_download(self):
+        previous = {"version": "1.0.0", "sha256": "a" * 64, "definitions": {"kimi": {"id": "kimi"}}}
+        PlatformConfig.objects.create(platform_code=STATE_CODE, platform_name="Pilot", config=previous)
+
+        def assert_rejected(result, message):
+            with patch("apps.core.services.pilot_catalog.requests.get", side_effect=[result]) as download, \
+                    patch("apps.core.services.pilot_catalog.read_package") as parse:
+                with self.assertRaisesMessage(CommandError, message):
+                    call_command("sync_pilot_catalog", endpoint="http://query.test")
+            self.assertEqual([call.args[0] for call in download.call_args_list], [RELEASE_API_URL])
+            parse.assert_not_called()
+            self.assertEqual(catalog_state(), previous)
+
+        for status in (403, 429):
+            with self.subTest(status=status):
+                response = Response()
+                response.status_code = status
+                assert_rejected(response, str(status))
+        with self.subTest(error="timeout"):
+            assert_rejected(Timeout("release request timed out"), "release request timed out")
+        for fields in ({}, {"digest": "sha256:abc"}, {"digest": "sha512:" + "a" * 64}):
+            with self.subTest(fields=fields):
+                response = Response()
+                response.status_code = 200
+                response._content = json.dumps({
+                    "tag_name": "v2.0.0", "assets": [{"name": PACKAGE_NAME, **fields}],
+                }).encode()
+                assert_rejected(response, "SHA-256 digest")
 
     @patch.dict("os.environ", {"SIGNOZ_API_KEY": "test-placeholder"})
     def test_latest_pilot_package_adds_new_market_agent_and_reuses_last_good_catalog(self):
@@ -116,13 +146,21 @@ class ThirdPartyOnboardingTests(SpaceKeyTestCase):
         agent = Agent.objects.get(uuid=response.data["data"]["agent_uuid"])
         self.assertEqual(get_trace_datasource(self.space, agent_product=agent.agent_product).config["agent_product_filter"], "aaaa")
 
+        self.assertEqual(catalog_state()["sha256"], digest)
         release_response.json.return_value["tag_name"] = "v99.1.0"
-        package_response.iter_content.return_value = [b"invalid archive"]
+        updated = BytesIO()
+        with tarfile.open(fileobj=updated, mode="w:gz") as archive:
+            manifest = b'{"name":"loongsuite-pilot","version":"99.1.0"}'
+            member = tarfile.TarInfo("loongsuite-pilot/package.json")
+            member.size = len(manifest)
+            archive.addfile(member, BytesIO(manifest))
+        package_response.iter_content.return_value = [updated.getvalue()]
         with patch(
             "apps.core.services.pilot_catalog.requests.get", side_effect=[release_response, package_response],
-        ):
+        ), patch("apps.core.services.pilot_catalog.read_package") as parse:
             with self.assertRaisesMessage(CommandError, "SHA-256 does not match the GitHub release"):
                 call_command("sync_pilot_catalog", **args)
+        parse.assert_not_called()
         self.assertEqual(catalog_state()["sha256"], digest)
         self.assertTrue(AgentTypeConfig.objects.active_shared_runtime().filter(agent_product="aaaa", display_scope="ALL").exists())
 

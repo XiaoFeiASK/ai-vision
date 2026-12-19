@@ -17,12 +17,17 @@ import {
 } from "@/components/ui/tooltip"
 import { cn } from "@/lib/utils"
 import { formatDateTime } from "@/lib/formatters"
-import type { DiagnosisFeedback, ReviewStatus } from "../types"
+import type {
+  DiagnosisFeedback,
+  DiagnosisVerdict,
+  ReviewStatus,
+} from "../types"
 
 type FeedbackResult = Exclude<ReviewStatus, "pending">
 
 interface FeedbackBarProps {
   canSubmit?: boolean
+  verdict: DiagnosisVerdict
   status: ReviewStatus
   feedback?: DiagnosisFeedback | null
   onSubmit: (result: FeedbackResult, remark: string) => Promise<boolean>
@@ -35,16 +40,19 @@ interface FeedbackBarProps {
 const CONCLUSIONS: {
   key: FeedbackResult
   labelKey: string
+  passingLabelKey?: string
   icon: typeof CheckCircle2
 }[] = [
   {
     key: "confirmed",
     labelKey: "diagnose.badcase.feedbackConfirm",
+    passingLabelKey: "diagnose.badcase.feedbackConfirmGood",
     icon: CheckCircle2,
   },
   {
     key: "falsePositive",
     labelKey: "diagnose.badcase.feedbackFalsePositive",
+    passingLabelKey: "diagnose.badcase.feedbackFalseNegative",
     icon: XCircle,
   },
   {
@@ -145,6 +153,7 @@ function ResolvedFooter({
 }
 
 export function FeedbackBar({
+  verdict,
   status,
   feedback,
   onSubmit,
@@ -246,7 +255,11 @@ export function FeedbackBar({
                 onClick={() => onBtnClick(c.key)}
               >
                 <Icon className="size-3.5" />
-                {t(c.labelKey)}
+                {t(
+                  verdict === "good" && c.passingLabelKey
+                    ? c.passingLabelKey
+                    : c.labelKey
+                )}
               </Button>
             )
           })}
@@ -262,7 +275,11 @@ export function FeedbackBar({
               <Input
                 placeholder={
                   active === "falsePositive"
-                    ? t("diagnose.badcase.fpRemarkPlaceholder")
+                    ? t(
+                        verdict === "good"
+                          ? "diagnose.badcase.fnRemarkPlaceholder"
+                          : "diagnose.badcase.fpRemarkPlaceholder"
+                      )
                     : active === "cannotJudge"
                       ? t("diagnose.badcase.cjRemarkPlaceholder")
                       : t("diagnose.badcase.remarkPlaceholder")

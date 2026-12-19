@@ -255,6 +255,7 @@ export interface BadCaseResult {
 
 export interface BadCaseDetail {
   uuid: string
+  verdict: DiagnosisVerdict
   reviewStatus: ReviewStatus
   diagnoserUuid: string
   diagnoserName: string

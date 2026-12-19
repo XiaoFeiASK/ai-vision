@@ -532,3 +532,713 @@ test("typed questions chart measured citations, never model text, and open the s
   )
   expect(fixture.unexpected).toEqual([])
 })
+
+test("local call filters expand, refine and open original calls without loading attachments", async ({
+  page,
+}, info) => {
+  const audio = {
+    type: "input_audio",
+    input_audio: { format: "wav", data: "AAAA" },
+  }
+  const calls = [
+    call("root", undefined, "Visual report", 0, 11000, {
+      "gen_ai.span.kind": "AGENT",
+    }),
+    ...[
+      "inspect",
+      "crop",
+      "resize",
+      "rotate",
+      "render",
+      "publish",
+      "outline",
+    ].map((tool, i) =>
+      call(
+        tool,
+        "root",
+        "image." + tool,
+        100 + i * 1000,
+        100 + i * 1000 + (i === 5 ? 2100 : 100 * (i + 1)),
+        {
+          "gen_ai.span.kind": "TOOL",
+          "gen_ai.tool.name": "image." + tool,
+          "gen_ai.input.messages": [
+            { role: "user", content: i === 1 ? [image, audio] : [image] },
+          ],
+        },
+        i === 5 ? "ERROR" : i === 6 ? "UNSET" : "OK"
+      )
+    ),
+  ]
+  const { ask, panel, citations, detail, requests, remote, fixture } =
+    await openAssistant(page, calls, "", "en-US")
+  await ask("Which tool calls contained images?")
+  const filters = panel.getByTestId("call-filters")
+  const field = (key: string) =>
+    filters.getByRole("combobox", {
+      name: uiText("en-US", "traceAssistant." + key),
+    })
+  const type = field("filters.callType")
+  const outcome = field("insights.field.status")
+  const media = field("insights.kind.media")
+  const order = field("filters.sort")
+  await expect(type).toHaveValue("tool")
+  await expect(media).toHaveValue("image")
+  await expect(citations).toHaveCount(5)
+  await expect(panel).toContainText("Showing 5 of 7 matches")
+  await panel.screenshot({
+    path: info.outputPath("filter-matches.png"),
+    animations: "disabled",
+  })
+  await panel.getByRole("button", { name: "Show 2 more" }).click()
+  await expect(citations).toHaveCount(7)
+  await expect(citations.last()).toContainText("Status unknown")
+  await order.selectOption("durationMs")
+  await expect(citations).toHaveCount(5)
+  await expect(citations.first()).toContainText(/\[7\].*image\.publish/)
+  await order.selectOption("")
+  await outcome.selectOption("error")
+  await expect(citations).toHaveText([/\[7\].*image\.publish/])
+  await outcome.selectOption("unknown")
+  await expect(citations).toHaveText([/\[8\].*image\.outline/])
+  await outcome.selectOption("")
+  await type.selectOption("tool:image.crop")
+  await expect(citations).toHaveText([/\[3\].*Image.*Audio/])
+  await media.selectOption("")
+  await expect(type).toHaveValue("tool:image.crop")
+  await type.selectOption("")
+  await expect(panel).toContainText("Showing 5 of 8 matches")
+  await type.selectOption("tool")
+  await media.selectOption("image")
+  await outcome.selectOption("error")
+  await ask("What about successful audio?")
+  await expect(media).toHaveValue("audio")
+  await expect(type).toHaveValue("tool")
+  await expect(outcome).toHaveValue("ok")
+  await expect(citations).toHaveText([
+    /\[7\].*image\.publish/,
+    /\[3\].*image\.crop/,
+  ])
+  await expect(panel.getByRole("log")).not.toContainText(
+    /media\.invalid|private-token|AAAA/
+  )
+  await citations.last().click()
+  await expect(detail).toHaveAttribute("data-guide-selected", "crop")
+  expect(requests).toEqual([])
+  expect(remote).toEqual([])
+  expect(fixture.unexpected).toEqual([])
+})
+
+const reviewSpans = [
+  call(
+    "root",
+    undefined,
+    "Visual report",
+    0,
+    13000,
+    {
+      "gen_ai.span.kind": "AGENT",
+    },
+    "UNSET"
+  ),
+  ...(
+    [
+      ["image.inspect", "TOOL", "OK", 100, null],
+      ["image.publish", "TOOL", "ERROR", 2100, 80],
+      ["image.outline", "TOOL", "UNSET", 700, 10],
+      ["vision", "LLM", "OK", 4000, 900],
+      ["audio.play", "TOOL", "OK", 3000, 400],
+    ] as const
+  ).map(([name, kind, status, duration, tokens], index) =>
+    call(
+      name,
+      "root",
+      name,
+      (index + 1) * 1000,
+      (index + 1) * 1000 + duration,
+      {
+        "gen_ai.span.kind": kind,
+        ...(kind === "TOOL"
+          ? { "gen_ai.tool.name": name }
+          : { "gen_ai.request.model": "vision" }),
+        "gen_ai.input.messages": [
+          {
+            role: "user",
+            content: [
+              name === "audio.play"
+                ? {
+                    type: "input_audio",
+                    input_audio: { format: "wav", data: "AAAA" },
+                  }
+                : image,
+            ],
+          },
+        ],
+        ...(tokens === null ? {} : { "gen_ai.usage.total_tokens": tokens }),
+      },
+      status
+    )
+  ),
+]
+
+test("local review: status of the slowest image tool differs from the slowest success", async ({
+  page,
+}) => {
+  const { ask, panel, citations, detail, requests, remote, fixture } =
+    await openAssistant(page, reviewSpans, "", "en-US")
+  await ask("Which image tool was the slowest, was it successful?")
+  await expect(citations).toHaveText([/\[3\].*image\.publish/])
+  await expect(panel.getByRole("log")).toContainText("Failure reported")
+  await expect(panel.getByTestId("call-filters")).toHaveCount(0)
+  await panel
+    .getByRole("button", {
+      name: uiText("en-US", "traceAssistant.clear"),
+    })
+    .click()
+  await ask("Which successful image tool was slowest?")
+  await expect(citations).toHaveText([/\[2\].*image\.inspect/])
+  await expect(panel.getByRole("combobox", { name: "Status" })).toHaveValue(
+    "ok"
+  )
+  await citations.first().click()
+  await expect(detail).toHaveAttribute("data-guide-selected", "image.inspect")
+  expect(requests).toEqual([])
+  expect(remote).toEqual([])
+  expect(fixture.unexpected).toEqual([])
+})
+
+test("local review: an unreported token count is not an unknown outcome", async ({
+  page,
+}) => {
+  const { ask, panel, citations, requests, remote, fixture } =
+    await openAssistant(page, reviewSpans, "", "en-US")
+  await ask("Which image tools have unknown token usage?")
+  await expect(panel.getByRole("log")).toContainText(
+    "Local analysis cannot filter for unreported token usage."
+  )
+  await expect(citations).toHaveCount(0)
+  await expect(panel.getByTestId("call-filters")).toHaveCount(0)
+  await ask("Which image tools have unknown status?")
+  await expect(citations).toHaveText([/\[4\].*image\.outline/])
+  await expect(panel.getByRole("combobox", { name: "Status" })).toHaveValue(
+    "unknown"
+  )
+  await ask("How many tokens did [4] use?")
+  await expect(panel.getByRole("log")).toContainText("Tokens 10.")
+  expect(requests).toEqual([])
+  expect(remote).toEqual([])
+  expect(fixture.unexpected).toEqual([])
+})
+
+test("local review: all calls in a follow-up also shows the matching model", async ({
+  page,
+}) => {
+  const { ask, panel, citations, requests, remote, fixture } =
+    await openAssistant(page, reviewSpans, "", "en-US")
+  await ask("Which tool calls contained images?")
+  const filters = panel.getByTestId("call-filters")
+  const type = filters.getByRole("combobox", { name: "Call type or tool" })
+  await expect(type).toHaveValue("tool")
+  await expect(citations).toHaveCount(3)
+  await ask("What about all calls with images?")
+  await expect(type).toHaveValue("")
+  await expect(filters.getByRole("combobox", { name: "Media" })).toHaveValue(
+    "image"
+  )
+  await expect(panel.getByRole("log")).toContainText("Showing 4 of 4 matches")
+  await expect(citations).toHaveText([
+    /\[2\].*image\.inspect/,
+    /\[3\].*image\.publish/,
+    /\[4\].*image\.outline/,
+    /\[2\].*image\.inspect/,
+    /\[3\].*image\.publish/,
+    /\[4\].*image\.outline/,
+    /\[5\].*vision/,
+  ])
+  expect(requests).toEqual([])
+  expect(remote).toEqual([])
+  expect(fixture.unexpected).toEqual([])
+})
+
+test("local review: regardless of status clears outcome without clearing tool and media", async ({
+  page,
+}) => {
+  const { ask, panel, citations, requests, remote, fixture } =
+    await openAssistant(page, reviewSpans, "", "en-US")
+  await ask("Which tool calls with images failed?")
+  const filters = panel.getByTestId("call-filters")
+  const status = filters.getByRole("combobox", { name: "Status" })
+  await expect(status).toHaveValue("error")
+  await expect(citations).toHaveText([/\[3\].*image\.publish/])
+  await ask("What about image tools regardless of status?")
+  await expect(status).toHaveValue("")
+  await expect(
+    filters.getByRole("combobox", { name: "Call type or tool" })
+  ).toHaveValue("tool")
+  await expect(filters.getByRole("combobox", { name: "Media" })).toHaveValue(
+    "image"
+  )
+  await expect(panel.getByRole("log")).toContainText("Showing 3 of 3 matches")
+  await expect(citations).toHaveText([
+    /\[3\].*image\.publish/,
+    /\[2\].*image\.inspect/,
+    /\[3\].*image\.publish/,
+    /\[4\].*image\.outline/,
+  ])
+  expect(requests).toEqual([])
+  expect(remote).toEqual([])
+  expect(fixture.unexpected).toEqual([])
+})
+
+const reviewedQuestions = [
+  {
+    name: "status question succeeds-first",
+    question: "Did the slowest image tool succeed or fail?",
+    refs: [3],
+    outcome: "Failure reported",
+  },
+  {
+    name: "status question fails-first",
+    question: "Did the slowest image tool fail or succeed?",
+    refs: [3],
+    outcome: "Failure reported",
+  },
+  {
+    name: "success qualifier after ranking words",
+    question: "哪个图片工具耗时最长且状态为成功？",
+    refs: [2],
+    language: "zh-CN",
+    filteredOutcome: "ok",
+  },
+  {
+    name: "success qualifier before ranking words",
+    question: "状态为成功且耗时最长的图片工具是哪一个？",
+    refs: [2],
+    language: "zh-CN",
+    filteredOutcome: "ok",
+  },
+  {
+    name: "holdout asks about a winner from an explicitly successful cohort",
+    question: "Did the slowest successful image tool succeed, or fail?",
+    refs: [2],
+    outcome: "Success reported",
+  },
+  {
+    name: "holdout asks about a paired outcome with a reported result",
+    question: "Did the slowest image tool succeed or did it report a failure?",
+    refs: [3],
+    outcome: "Failure reported",
+  },
+  {
+    name: "holdout asks about paired noun outcomes",
+    question: "Was the slowest image tool a success or a failure?",
+    refs: [3],
+    outcome: "Failure reported",
+  },
+]
+
+function refsAre(refs: number[]) {
+  return refs.map((ref) => new RegExp("\\[" + ref + "\\]"))
+}
+
+for (const {
+  name,
+  question,
+  refs,
+  outcome,
+  language = "en-US",
+  filteredOutcome,
+} of reviewedQuestions) {
+  test("local re-review: " + name, async ({ page }) => {
+    const { ask, panel, citations, remote, requests, fixture } =
+      await openAssistant(page, reviewSpans, "", language)
+    await ask(question)
+    await expect(citations).toHaveText(refsAre(refs))
+    const filters = panel.getByTestId("call-filters")
+    if (filteredOutcome) {
+      for (const [key, value] of [
+        ["traceAssistant.filters.callType", "tool"],
+        ["traceAssistant.insights.field.status", filteredOutcome],
+        ["traceAssistant.filters.sort", "durationMs"],
+      ])
+        await expect(
+          filters.getByRole("combobox", {
+            name: uiText(language, key),
+          })
+        ).toHaveValue(value)
+    } else {
+      await expect(filters).toHaveCount(0)
+      await expect(panel.getByRole("log")).toContainText(outcome!)
+    }
+    expect(requests).toEqual([])
+    expect(remote).toEqual([])
+    expect(fixture.unexpected).toEqual([])
+  })
+}
+
+for (const question of [
+  "Which image tools have token usage marked as unknown?",
+  "Which image tools have token usage that is unknown?",
+  "Which image tools have token counts recorded as missing?",
+  "Which image tools have token usage status marked as unknown?",
+]) {
+  test(
+    "local re-review: no status citations for " + question,
+    async ({ page }) => {
+      const { ask, panel, citations, remote, requests, fixture } =
+        await openAssistant(page, reviewSpans, "", "en-US")
+      const log = panel.getByRole("log")
+      await ask(question)
+      await expect(log).toContainText(
+        uiText("en-US", "traceAssistant.filters.unreportedTokens")
+      )
+      await expect(citations).toHaveCount(0)
+      const filters = panel.getByTestId("call-filters")
+      await expect(filters).toHaveCount(0)
+      await ask("Which image tools have status marked as unknown?")
+      await expect(citations).toHaveText(refsAre([4]))
+      await expect(
+        filters.getByRole("combobox", { name: "Status" })
+      ).toHaveValue("unknown")
+      await ask("How many tokens did [4] use?")
+      await expect(log).toContainText("Tokens 10.")
+      expect(requests).toEqual([])
+      expect(remote).toEqual([])
+      expect(fixture.unexpected).toEqual([])
+    }
+  )
+}
+
+for (const question of [
+  "What about all successful calls with images?",
+  "What about all calls with images that succeeded?",
+  "What about all successful image calls?",
+]) {
+  test(
+    "local re-review: expand the call type for " + question,
+    async ({ page }) => {
+      const { ask, panel, citations, remote, requests, fixture } =
+        await openAssistant(page, reviewSpans, "", "en-US")
+      await ask("Which tool calls with images failed?")
+      await expect(citations).toHaveText(refsAre([3]))
+      await ask(question)
+      const log = panel.getByRole("log")
+      await expect(log).toContainText("Showing 2 of 2 matches")
+      const filters = panel.getByTestId("call-filters")
+      await expect(
+        filters.getByRole("combobox", { name: "Call type or tool" })
+      ).toHaveValue("")
+      await expect(
+        filters.getByRole("combobox", { name: "Status" })
+      ).toHaveValue("ok")
+      await expect(citations).toHaveText(refsAre([3, 2, 5]))
+      expect(requests).toEqual([])
+      expect(remote).toEqual([])
+      expect(fixture.unexpected).toEqual([])
+    }
+  )
+}
+
+for (const [name, prior, order, matches] of [
+  ["fresh all-matches request drops old rank", true, "", [2, 3, 4, 5]],
+  ["standalone all-matches control", false, "", [2, 3, 4, 5]],
+  [
+    "holdout preserves an explicitly requested metric",
+    true,
+    "tokens",
+    [5, 3, 4],
+  ],
+] as const) {
+  test("local re-review: " + name, async ({ page }) => {
+    const { ask, panel, citations, remote, requests, fixture } =
+      await openAssistant(page, reviewSpans, "", "en-US")
+    const filters = panel.getByTestId("call-filters")
+    const sort = filters.getByRole("combobox", { name: "Order by" })
+    if (prior) {
+      await ask("Which image tool used the most tokens?")
+      await expect(sort).toHaveValue("tokens")
+      await expect(citations).toHaveText(refsAre([3, 4]))
+    }
+    await ask(
+      order
+        ? "Show all calls with images regardless of status, sorted by tokens."
+        : "Show all calls with images regardless of status."
+    )
+    await expect(sort).toHaveValue(order)
+    await expect(
+      filters.getByRole("combobox", { name: "Call type or tool" })
+    ).toHaveValue("")
+    await expect(filters.getByRole("combobox", { name: "Status" })).toHaveValue(
+      ""
+    )
+    await expect(panel.getByRole("log")).toContainText(
+      "Showing " + matches.length + " of " + matches.length + " matches"
+    )
+    await expect(citations).toHaveText(
+      refsAre(prior ? [3, 4, ...matches] : [...matches])
+    )
+    expect(requests).toEqual([])
+    expect(remote).toEqual([])
+    expect(fixture.unexpected).toEqual([])
+  })
+}
+
+for (const particle of ["", "吗"]) {
+  const question = "最慢的图片工具真的成功了" + particle + "？"
+  test(
+    "local final review: Chinese ranked outcome " + question,
+    async ({ page }) => {
+      const { ask, panel, citations, remote, requests, fixture } =
+        await openAssistant(page, reviewSpans, "", "zh-CN")
+      await ask(question)
+      await expect(citations).toHaveText([/\[3\].*image\.publish/])
+      await expect(panel.getByRole("log")).toContainText(
+        "状态为失败，耗时 2.10s"
+      )
+      await expect(panel.getByTestId("call-filters")).toHaveCount(0)
+      expect(requests).toEqual([])
+      expect(remote).toEqual([])
+      expect(fixture.unexpected).toEqual([])
+    }
+  )
+}
+
+for (const [language, ranking, fullScope] of [
+  [
+    "zh-CN",
+    "哪些图片工具的 Token 用量最多？",
+    "显示所有带图片的调用，不限状态。",
+  ],
+  [
+    "en-US",
+    "Which image tool used the most tokens?",
+    "Show all the calls with images regardless of status.",
+  ],
+] as const) {
+  for (const prior of [false, true]) {
+    test(
+      "local final review: " +
+        language +
+        " complete scope " +
+        (prior ? "after ranking" : "on its own"),
+      async ({ page }) => {
+        const { ask, panel, citations, remote, requests, fixture } =
+          await openAssistant(page, reviewSpans, "", language)
+        const filters = panel.getByTestId("call-filters")
+        const type = filters.getByRole("combobox", {
+          name: uiText(language, "traceAssistant.filters.callType"),
+        })
+        const order = filters.getByRole("combobox", {
+          name: uiText(language, "traceAssistant.filters.sort"),
+        })
+        if (prior) {
+          await ask(ranking)
+          await expect(type).toHaveValue("tool")
+          await expect(order).toHaveValue("tokens")
+          await expect(citations).toHaveText(refsAre([3, 4]))
+        }
+        await ask(fullScope)
+        await expect(citations).toHaveText(
+          refsAre(prior ? [3, 4, 2, 3, 4, 5] : [2, 3, 4, 5])
+        )
+        await expect(type).toHaveValue("")
+        await expect(order).toHaveValue("")
+        await expect(
+          filters.getByRole("combobox", {
+            name: uiText(language, "traceAssistant.insights.field.status"),
+          })
+        ).toHaveValue("")
+        await expect(
+          filters.getByRole("combobox", {
+            name: uiText(language, "traceAssistant.insights.kind.media"),
+          })
+        ).toHaveValue("image")
+        await expect(panel.getByRole("log")).toContainText(
+          uiText(language, "traceAssistant.filters.shown")
+            .replace("{{shown}}", "4")
+            .replace("{{total}}", "4")
+        )
+        expect(requests).toEqual([])
+        expect(remote).toEqual([])
+        expect(fixture.unexpected).toEqual([])
+      }
+    )
+  }
+}
+
+test("local final review: a Chinese question clause does not filter by success", async ({
+  page,
+}) => {
+  const { ask, panel, citations, remote, requests, fixture } =
+    await openAssistant(page, reviewSpans, "", "zh-CN")
+  await ask("哪个图片工具耗时最长，那个真的成功了？")
+  await expect(citations).toHaveText([/\[3\].*image\.publish/])
+  await expect(panel.getByRole("log")).toContainText("状态为失败，耗时 2.10s")
+  await expect(panel.getByTestId("call-filters")).toHaveCount(0)
+  expect(requests).toEqual([])
+  expect(remote).toEqual([])
+  expect(fixture.unexpected).toEqual([])
+})
+
+test("local final review: a reset with two media types does not inherit an old tool ranking", async ({
+  page,
+}) => {
+  const { ask, panel, citations, remote, requests, fixture } =
+    await openAssistant(page, reviewSpans, "", "en-US")
+  await ask("Which image tool used the most tokens?")
+  await expect(citations).toHaveText(refsAre([3, 4]))
+  await ask("Show all the image and audio calls regardless of status.")
+  await expect(citations).toHaveText(refsAre([3, 4, 2, 3, 4, 5, 6]))
+  const filters = panel.getByTestId("call-filters")
+  await expect(
+    filters.getByRole("combobox", { name: "Call type or tool" })
+  ).toHaveValue("")
+  await expect(
+    filters.getByRole("combobox", {
+      name: uiText("en-US", "traceAssistant.filters.sort"),
+    })
+  ).toHaveValue("")
+  await expect(panel.getByRole("log")).toContainText("Showing 5 of 5 matches")
+  expect(requests).toEqual([])
+  expect(remote).toEqual([])
+  expect(fixture.unexpected).toEqual([])
+})
+
+for (const [question, expected, outcome] of [
+  ["哪个图片工具耗时最长且调用成功？", [2], "ok"],
+  ["哪个图片工具调用成功且耗时最长？", [2], "ok"],
+  ["哪个音频工具耗时最长且调用失败？", [], "error"],
+  ["哪个音频工具既耗时最长又调用失败？", [], "error"],
+  ["哪个音频工具既调用失败又耗时最长？", [], "error"],
+] as const) {
+  test(
+    "local intent review: rank an outcome cohort " + question,
+    async ({ page }) => {
+      const language = "zh-CN"
+      const { ask, panel, citations, requests, remote, fixture } =
+        await openAssistant(page, reviewSpans, "", language)
+      await ask(question)
+      await expect(citations).toHaveCount(expected.length)
+      if (expected.length)
+        await expect(citations).toHaveText(refsAre([...expected]))
+      const filters = panel.getByTestId("call-filters")
+      for (const [key, value] of [
+        ["traceAssistant.filters.callType", "tool"],
+        ["traceAssistant.insights.field.status", outcome],
+        ["traceAssistant.filters.sort", "durationMs"],
+      ])
+        await expect(
+          filters.getByRole("combobox", { name: uiText(language, key) })
+        ).toHaveValue(value)
+      expect(requests).toEqual([])
+      expect(remote).toEqual([])
+      expect(fixture.unexpected).toEqual([])
+    }
+  )
+}
+
+for (const [language, ranking, request] of [
+  [
+    "zh-CN",
+    "哪些图片工具的 Token 用量最多？",
+    "显示所有携带图片的调用，不限状态。",
+  ],
+  [
+    "zh-CN",
+    "哪些图片工具的 Token 用量最多？",
+    "显示所有内嵌图片的调用，不限状态。",
+  ],
+  [
+    "en-US",
+    "Which image tool used the most tokens?",
+    "Show all of the image-bearing calls regardless of status.",
+  ],
+] as const) {
+  test(
+    "local intent review: complete scope is invariant to history " + request,
+    async ({ page }) => {
+      const { ask, panel, citations, requests, remote, fixture } =
+        await openAssistant(page, reviewSpans, "", language)
+      const filters = panel.getByTestId("call-filters")
+      async function expectComplete(history: number[]) {
+        await expect(citations).toHaveText(refsAre([...history, 2, 3, 4, 5]))
+        for (const [key, value] of [
+          ["traceAssistant.filters.callType", ""],
+          ["traceAssistant.insights.field.status", ""],
+          ["traceAssistant.insights.kind.media", "image"],
+          ["traceAssistant.filters.sort", ""],
+        ])
+          await expect(
+            filters.getByRole("combobox", { name: uiText(language, key) })
+          ).toHaveValue(value)
+        await expect(panel.getByRole("log")).toContainText(
+          uiText(language, "traceAssistant.filters.shown")
+            .replace("{{shown}}", "4")
+            .replace("{{total}}", "4")
+        )
+      }
+      await ask(request)
+      await expectComplete([])
+      await panel
+        .getByRole("button", { name: uiText(language, "traceAssistant.clear") })
+        .click()
+      await ask(ranking)
+      await expect(citations).toHaveText(refsAre([3, 4]))
+      await expect(
+        filters.getByRole("combobox", {
+          name: uiText(language, "traceAssistant.filters.sort"),
+        })
+      ).toHaveValue("tokens")
+      await ask(request)
+      await expectComplete([3, 4])
+      expect(requests).toEqual([])
+      expect(remote).toEqual([])
+      expect(fixture.unexpected).toEqual([])
+    }
+  )
+}
+
+for (const [language, ranking, request] of [
+  [
+    "zh-CN",
+    "哪些图片工具的 Token 用量最多？",
+    "显示所有这些带图片的调用，不限状态。",
+  ],
+  [
+    "en-US",
+    "Which image tool used the most tokens?",
+    "Show all those calls with images regardless of status.",
+  ],
+] as const) {
+  test(
+    "local intent review: quantified reference keeps the selected scope " +
+      language,
+    async ({ page }) => {
+      const { ask, panel, citations, requests, remote, fixture } =
+        await openAssistant(page, reviewSpans, "", language)
+      const filters = panel.getByTestId("call-filters")
+      const type = filters.getByRole("combobox", {
+        name: uiText(language, "traceAssistant.filters.callType"),
+      })
+      const status = filters.getByRole("combobox", {
+        name: uiText(language, "traceAssistant.insights.field.status"),
+      })
+      const order = filters.getByRole("combobox", {
+        name: uiText(language, "traceAssistant.filters.sort"),
+      })
+      await ask(ranking)
+      await expect(citations).toHaveText(refsAre([3, 4]))
+      await type.selectOption("tool:image.publish")
+      await status.selectOption("error")
+      await expect(citations).toHaveText(refsAre([3]))
+      await ask(request)
+      await expect(citations).toHaveText(refsAre([3, 3]))
+      await expect(type).toHaveValue("tool:image.publish")
+      await expect(status).toHaveValue("")
+      await expect(order).toHaveValue("tokens")
+      expect(requests).toEqual([])
+      expect(remote).toEqual([])
+      expect(fixture.unexpected).toEqual([])
+    }
+  )
+}

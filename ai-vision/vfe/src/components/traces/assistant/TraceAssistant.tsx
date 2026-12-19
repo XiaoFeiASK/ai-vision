@@ -69,16 +69,24 @@ import {
 import { TraceExcerpts } from "./TraceExcerpts"
 import { askModel, type Answer, type Excerpts } from "./answers"
 import { nativeSpans, langfuseSpans } from "./signals"
-import { topics, answerLocally } from "./local"
+import { topics, answerLocally, filteredAnswer } from "./local"
 import { recordQuestion, useQuestionRuns } from "./runs"
 import { PeriodComparison, type PeriodRequest } from "./PeriodComparison"
 import { QuestionHistory } from "./QuestionHistory"
 import { LocalSuggestions } from "./LocalSuggestions"
 import { archivedMeasures } from "./insights"
+import { RangePreview } from "./RangePreview"
+import { questionTime, type Bounds, type Proposal } from "./questionTime"
+import {
+  modelCorrection,
+  requestedPercentiles,
+  windowMeasures,
+} from "./questionParts"
+import { periodWindow } from "./period"
 import { asksCost } from "./costIntent"
 import { AggregateComposer, type AggregateDraft } from "./AggregateComposer"
 import type { AggregateRequest } from "./AggregateChat"
-import type { AggregateReply } from "./aggregateTypes"
+import type { AggregateQuestion, AggregateReply } from "./aggregateTypes"
 import type { CostEvidence, CostSource } from "./costAnalysis"
 import { TraceAnswer } from "./TraceAnswer"
 
@@ -163,7 +171,21 @@ type Source =
     }
   | { source: "langfuseSpans"; items: LangfuseObservation[] }
 
+type Query = AggregateQuestion & { tab: "cost" | "window" }
+type Transfer = {
+  query?: Query
+  empty?: boolean
+  target: Bounds
+  scope: string
+  source: string
+  delivered?: string
+}
 type Actions = {
+  selection?: Bounds & {
+    scope: string
+    failed: boolean
+    apply: (from: string, to: string) => void
+  }
   period?: PeriodRequest
   costEvidence?: CostEvidence
   demoCost?: boolean
@@ -268,6 +290,10 @@ function AssistantSession({
   ...props
 }: Omit<
   ComponentProps<typeof Conversation>,
+  | "transfer"
+  | "resume"
+  | "onValidated"
+  | "clearTransfer"
   | "draft"
   | "setDraft"
   | "selected"
@@ -283,11 +309,58 @@ function AssistantSession({
   const [aggregateDraft, setAggregateDraft] = useState<AggregateDraft>()
   const [selected, setSelected] = useState("")
   const panel = usePanelState()
+  // A confirmed selection is the only question allowed to cross a snapshot.
+  // Never transfer amounts, charts, raw rows or old model candidates.
+  const [transfer, setTransfer] = useState<Transfer>()
+  const selection = props.selection
+  const key = selection && JSON.stringify(periodWindow(selection))
+  const arrived = transfer && key === JSON.stringify(transfer.target)
+  const ready =
+    arrived && props.period?.source === "signoz" && !!props.period.metrics
+  if (transfer) {
+    if (
+      !selection ||
+      selection.failed ||
+      selection.scope !== transfer.scope ||
+      (!arrived && (transfer.delivered || key !== transfer.source)) ||
+      (transfer.delivered &&
+        transfer.delivered !== snapshotKey &&
+        !transfer.empty)
+    ) {
+      setTransfer(undefined)
+    } else if (ready && transfer.delivered !== snapshotKey) {
+      setTransfer({ ...transfer, delivered: snapshotKey })
+    }
+  }
+  // Keep the mounted conversation stable when a confirmed request is
+  // consumed. Only an empty, validated request may survive a list refresh.
+  const delivered = transfer?.delivered === snapshotKey
+  function clearTransfer() {
+    setTransfer((current) =>
+      current?.delivered
+        ? { ...current, query: undefined, empty: false }
+        : undefined
+    )
+  }
   return (
     <ExecutionPanel.Provider value={props.traceSource ? panel : null}>
       <Conversation
-        key={snapshotKey}
+        key={snapshotKey + (delivered ? "-confirmed" : "")}
         {...props}
+        resume={delivered ? transfer.query : undefined}
+        clearTransfer={clearTransfer}
+        onValidated={(question, empty) => {
+          setTransfer((current) =>
+            current?.query === question
+              ? { ...current, empty, query: empty ? current.query : undefined }
+              : current
+          )
+        }}
+        transfer={(query, target) => {
+          if (!selection || !key || (transfer && !transfer.delivered)) return
+          setTransfer({ query, target, scope: selection.scope, source: key })
+          selection.apply(target.from, target.to)
+        }}
         selected={selected}
         setSelected={setSelected}
         aggregateDraft={aggregateDraft}
@@ -300,6 +373,11 @@ function AssistantSession({
 }
 
 function Conversation({
+  selection,
+  resume,
+  clearTransfer,
+  onValidated,
+  transfer,
   selected,
   setSelected,
   draft,
@@ -320,6 +398,10 @@ function Conversation({
   onInspect,
   onClose,
 }: Actions & {
+  resume?: Query
+  clearTransfer: () => void
+  onValidated: AggregateRequest["onValidated"]
+  transfer: (query: Query, target: Bounds) => void
   selected: string
   setSelected: (uuid: string) => void
   aggregateDraft?: AggregateDraft
@@ -352,11 +434,22 @@ function Conversation({
   // On a new snapshot keep only the unsent text and its destination. Do
   // not query the new range or record a turn just for opening an inspection.
   const [view, setView] = useState<"page" | "window" | "cost">(
-    aggregateDraft?.scope ?? "page"
+    resume?.tab ?? aggregateDraft?.scope ?? "page"
   )
   const [restored, setRestored] = useState(!!aggregateDraft)
   const [aggregateQuestion, setAggregateQuestion] =
-    useState<AggregateRequest["initialQuestion"]>()
+    useState<AggregateRequest["initialQuestion"]>(resume)
+  const [previewRange, setPreviewRange] = useState<{
+    proposal: Proposal
+    query: Query
+    display: string
+    alternative?: string
+    canUseCurrent: boolean
+  }>()
+  const [queryId, setQueryId] = useState(0)
+  const [rangeNotice, setRangeNotice] = useState<
+    "unavailable" | "askRange" | "askMetric"
+  >()
   const [notice, setNotice] = useState<
     "cost.unsupported" | "callScope" | "sessionScope"
   >()
@@ -427,7 +520,11 @@ function Conversation({
     const el = scroll.current
     if (!el) return
     const latest = answers.at(-1)
-    if (!pending && !problem && (latest?.breakdown || latest?.coverage)) {
+    if (
+      !pending &&
+      !problem &&
+      (latest?.breakdown || latest?.coverage || latest?.selection)
+    ) {
       // Long result sets should start at the question, even on a short drawer.
       const turn = el.querySelector('[role="log"]')?.lastElementChild
       if (turn) {
@@ -472,9 +569,11 @@ function Conversation({
     tab: typeof view,
     initial?: AggregateRequest["initialQuestion"]
   ) {
+    setPreviewRange(undefined)
+    setRangeNotice(undefined)
     setRestored(false)
     setAggregateDraft()
-    setAggregateQuestion(initial)
+    setAggregateQuestion(initial ?? (tab === resume?.tab ? resume : undefined))
     setView(tab)
   }
 
@@ -487,6 +586,127 @@ function Conversation({
     setNotice(undefined)
     selectView(tab, { text, context })
     setDraft({ text: "" })
+  }
+
+  function checkQuestion(
+    text: string,
+    context?: AggregateReply,
+    unanswered?: AggregateQuestion
+  ) {
+    if (!selection || scope !== "traces") return false
+    setRangeNotice(undefined)
+    const time = questionTime(text, selection)
+    const requested = requestedPercentiles(text)
+    const percentile = requested.length > 0
+    if (!time && !previewRange && view === "page") return false
+    if (!time && !previewRange && !metrics) return false
+    if (previewRange && !time) {
+      setDraft({ text: "" })
+      if (/^(?:算了|取消|cancel|キャンセル)$/i.test(text.trim())) {
+        setPreviewRange(undefined)
+        return true
+      }
+      const replace = modelCorrection(text)
+      if (replace && !previewRange.alternative) {
+        const query = previewRange.query
+        setPreviewRange({
+          ...previewRange,
+          display: replace(previewRange.display),
+          query: { ...query, text: replace(query.text) },
+        })
+        return true
+      }
+      setPreviewRange(undefined)
+    }
+    if (unanswered && !time) {
+      setRangeNotice("askRange")
+      return true
+    }
+    const remaining = time?.question ?? text
+    const cost = asksCost(remaining)
+    const { errors, latency, tokens, volume, ambiguous } =
+      windowMeasures(remaining)
+    if (time && !cost && ambiguous) {
+      setPreviewRange(undefined)
+      setRangeNotice("askMetric")
+      return true
+    }
+    const explicitWindow =
+      percentile || errors || (time && (latency || tokens || volume))
+    const tab = cost || (view === "cost" && !explicitWindow) ? "cost" : "window"
+    if (!time && tab === view && !restored) return false
+    if (!metrics || (tab === "cost" && !costSource)) {
+      setRangeNotice("unavailable")
+      return true
+    }
+    const previous = context?.supported || context?.period ? context : undefined
+    const topic = previous?.topic
+    const onlyRange = time?.question === ""
+    const repeat = onlyRange ? unanswered : undefined
+    // The empty reply has no measured topic. Reuse the original request
+    // verbatim (minus its date), including any resolved model reference.
+    let cleaned = repeat?.text ?? remaining
+    if (onlyRange && !repeat) {
+      if (tab === "cost" && previous?.supported) {
+        cleaned = [previous.model, t("traceAssistant.costQA.askTotal")]
+          .filter(Boolean)
+          .join(" ")
+      } else if (
+        topic &&
+        ["errors", "volume", "tokens", "latency"].includes(topic)
+      ) {
+        cleaned = t("traceAssistant.clarify." + topic)
+      } else if (topic === "model" && previous?.model) {
+        cleaned = previous.model
+      } else {
+        setRangeNotice("askMetric")
+        return true
+      }
+    }
+    const query: Query = {
+      tab,
+      text: cleaned,
+      context:
+        repeat?.context ??
+        (previous && {
+          topic: previous.topic,
+          model: previous.model,
+          period: time ? "current" : previous.period,
+          text: "",
+          supported: true,
+        }),
+    }
+    if (time) {
+      const bounds = time.options[0]
+      const current = periodWindow(selection)
+      if (
+        time.options.length !== 1 ||
+        Date.parse(bounds.from) !== Date.parse(current.from) ||
+        Date.parse(bounds.to) !== Date.parse(current.to)
+      ) {
+        // A known unsupported percentile must not trigger a silent metric change.
+        const alternative = requested.some((p) => p !== "95")
+          ? requested.map((p) => "P" + p).join(", ")
+          : undefined
+        setPreviewRange({
+          proposal: time,
+          query: alternative ? { tab: "window", text: "P95" } : query,
+          display: text,
+          canUseCurrent: !unanswered,
+          alternative,
+        })
+        setRangeNotice(undefined)
+        setDraft({ text: "" })
+        return true
+      }
+    }
+    if (unanswered) {
+      setRangeNotice("askRange")
+      return true
+    }
+    setQueryId((id) => id + 1)
+    openAggregate(tab, query.text, query.context)
+    return true
   }
 
   async function ask(text: string, requested?: Topic) {
@@ -507,6 +727,7 @@ function Conversation({
       setNotice(needsSession ? "sessionScope" : "callScope")
       return
     }
+    if (!suggestion && checkQuestion(question)) return
     if (!suggestion && asksCost(question)) {
       if (costSource) openAggregate("cost", question)
       else {
@@ -673,6 +894,10 @@ function Conversation({
     )
   }
   function resetConversation() {
+    clearTransfer()
+    setAggregateQuestion(undefined)
+    setPreviewRange(undefined)
+    setRangeNotice(undefined)
     setAnswers([])
     setConversation(createConversation())
     setExcerpts({})
@@ -687,6 +912,8 @@ function Conversation({
         text && view !== "page" ? { scope: view, text } : undefined
       ),
     onReset: resetConversation,
+    onValidated,
+    route: checkQuestion,
   }
   const welcome = !answers.length && !pending && !problem
   return (
@@ -801,6 +1028,37 @@ function Conversation({
           })}
         </div>
       )}
+      {rangeNotice && (
+        <p role="status" className="p-3 text-sm">
+          {t("traceAssistant.clarify." + rangeNotice)}
+        </p>
+      )}
+      {previewRange && !inspecting && !browsing && (
+        <RangePreview
+          proposal={previewRange.proposal}
+          question={previewRange.display}
+          alternative={previewRange.alternative}
+          onCancel={() => setPreviewRange(undefined)}
+          onCurrent={
+            !previewRange.canUseCurrent
+              ? undefined
+              : () => {
+                  const { tab, text, context } = previewRange.query
+                  setQueryId((id) => id + 1)
+                  openAggregate(tab, text, context)
+                }
+          }
+          onChoose={(target) => {
+            setPreviewRange(undefined)
+            setAggregateDraft()
+            const { query, display, alternative } = previewRange
+            transfer(
+              { ...query, confirmedText: alternative ? query.text : display },
+              target
+            )
+          }}
+        />
+      )}
       {restored && analyzing && (
         <div hidden={browsing || inspecting} className="min-h-0 flex-1">
           <div className="flex h-full flex-col">
@@ -815,6 +1073,11 @@ function Conversation({
               text={controls.draft}
               setText={controls.setDraft}
               onSubmit={(question) =>
+                checkQuestion(
+                  question,
+                  undefined,
+                  view === resume?.tab ? resume : undefined
+                ) ||
                 openAggregate(
                   costSource && asksCost(question) ? "cost" : view,
                   question
@@ -837,6 +1100,7 @@ function Conversation({
             }
           >
             <CostInsights
+              key={queryId}
               initialQuestion={aggregateQuestion}
               {...controls}
               spaceId={spaceId}
@@ -876,13 +1140,9 @@ function Conversation({
             }
           >
             <WindowInsights
+              key={queryId}
               initialQuestion={aggregateQuestion}
               {...controls}
-              route={(question, context) => {
-                if (!costSource || !asksCost(question)) return false
-                openAggregate("cost", question, context)
-                return true
-              }}
               range={period}
               metrics={metrics}
               startTrace={startPeriod}
@@ -987,7 +1247,28 @@ function Conversation({
           </div>
           <div role="log" aria-live="polite" className="space-y-6 empty:hidden">
             {answers.map((answer, i) => (
-              <TraceAnswer key={i} {...{ answer, rows, scope, onInspect }} />
+              <TraceAnswer
+                key={i}
+                {...{ answer, rows, scope, onInspect }}
+                onFilter={
+                  i === answers.length - 1 && !pending && !connection
+                    ? (filters) => {
+                        // Refine the active local view only. The recorded question,
+                        // measurements and citations stay as originally answered.
+                        const next = filteredAnswer(
+                          answer.question,
+                          rows,
+                          filters,
+                          t
+                        )
+                        setAnswers([
+                          ...answers.slice(0, -1),
+                          { ...next, receipt: answer.receipt },
+                        ])
+                      }
+                    : undefined
+                }
+              />
             ))}
             {pending && (
               <div className="space-y-3 text-sm">
@@ -1003,6 +1284,21 @@ function Conversation({
           </div>
           {answers.length > 0 && !pending && !problem && !connection && (
             <div className="flex flex-wrap gap-2" data-testid="follow-ups">
+              {scope === "traces" &&
+                answers.at(-1)?.supported === false &&
+                rows.some((r) => r.durationMs !== null) &&
+                requestedPercentiles(answers.at(-1)?.question ?? "").some(
+                  (p) => p !== "95"
+                ) && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => void ask("P95")}
+                  >
+                    {t("traceAssistant.clarify.page")}
+                  </Button>
+                )}
               {previewStats && (
                 <LocalSuggestions
                   stats={previewStats}

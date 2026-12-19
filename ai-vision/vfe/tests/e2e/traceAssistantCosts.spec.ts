@@ -541,3 +541,176 @@ test("local bill questions with excerpt consent use trace pricing and restart th
   )
   expect(fixture.unexpected).toEqual([])
 })
+
+test("a pending month accepts a model follow-up before looking up the new groups", async ({
+  page,
+}) => {
+  const { panel, queries } = await setup(page)
+  const field = panel.locator("textarea")
+  const ask = async (text: string) => {
+    await field.fill(text)
+    await field.press("Enter")
+  }
+  await ask("How much did we spend in November 2026?")
+  const proposal = panel.getByTestId("assistant-range")
+  await expect(proposal).toBeVisible()
+  await ask("那 o3 呢？")
+  await expect(proposal).toContainText("o3")
+  expect(queries).toHaveLength(0)
+  await page.route("**/spaces/space-a/signoz/traces/metrics?*", (route) => {
+    const params = new URL(route.request().url()).searchParams
+    queries.push(params)
+    const data = metrics(true, reported)
+    data.meta.from = Number(params.get("from"))
+    data.meta.to = Number(params.get("to"))
+    data.groups = ["a/o3", "b/o3"].map((value) => ({
+      ...data.groups[0],
+      value,
+      callCount: 5,
+      usage: {
+        ...data.usage,
+        costCoverage: {
+          ...reported,
+          billableCalls: 5,
+          knownCostCalls: 5,
+          reportedCalls: 5,
+        },
+      },
+    }))
+    return route.fulfill({ json: { code: 0, data } })
+  })
+  await proposal.getByRole("button", { name: "Apply and query" }).click()
+  const choices = panel.getByTestId("assistant-options")
+  await expect(choices.getByRole("button")).toHaveCount(2)
+  await choices.getByText("b/o3").click()
+  await expect(panel.getByTestId("aggregate-answer").last()).toContainText(
+    "b/o3"
+  )
+  expect(queries).toHaveLength(2)
+})
+
+test("confirmed model cost survives empty periods and stays separate from window analysis", async ({
+  page,
+}) => {
+  await page.clock.setFixedTime(new Date("2026-12-18T12:00:00Z"))
+  const { panel, queries, open } = await setup(page)
+  const [sep, nov] = await page.evaluate(() =>
+    [8, 10].map((m) => new Date(2026, m, 1).getTime())
+  )
+  await page.route("**/spaces/space-a/signoz/traces/metrics?*", (route) => {
+    const params = new URL(route.request().url()).searchParams
+    queries.push(params)
+    const from = Number(params.get("from")),
+      to = Number(params.get("to"))
+    const empty = from === sep || to === sep
+    const data = metrics(
+      true,
+      empty
+        ? {
+            ...reported,
+            billableCalls: 0,
+            knownCostCalls: 0,
+            reportedCalls: 0,
+            knownSubtotal: "0",
+          }
+        : reported
+    )
+    Object.assign(data.meta, { from, to, totalItems: empty ? 0 : 1 })
+    if (empty) {
+      Object.assign(data, {
+        traceCount: 0,
+        generationCount: 0,
+        spanCount: 0,
+        errorRate: null,
+        latencyMs: { count: 0, p95: null },
+        coverage: {
+          billableCalls: 0,
+          knownUsageCalls: 0,
+          knownTokens: 0,
+          knownCostCalls: 0,
+        },
+        groups: [],
+        timeseries: [],
+      })
+      Object.assign(data.usage, { input: 0, output: 0, total: 0 })
+    } else {
+      data.groups[0].value = "vendorA/o3"
+      if (from === nov) {
+        data.groups = ["0.50", "0.75"].map((total, index) => ({
+          dimension: "model",
+          value: index ? "vendorB/o3" : "vendorA/o3",
+          callCount: 5,
+          usage: {
+            ...data.usage,
+            cost: { ...data.usage.cost, total },
+            costCoverage: {
+              ...reported,
+              billableCalls: 5,
+              knownCostCalls: 5,
+              reportedCalls: 5,
+              knownSubtotal: total,
+            },
+          },
+        }))
+      }
+    }
+    return route.fulfill({ json: { code: 0, data } })
+  })
+  const input = panel.locator("textarea"),
+    answer = panel.getByTestId("aggregate-answer"),
+    preview = panel.getByTestId("assistant-range")
+  async function ask(text: string) {
+    await input.fill(text)
+    await input.press("Enter")
+  }
+  async function confirm(text: string) {
+    const before = queries.length
+    await ask(text)
+    await expect(preview).toContainText(text)
+    expect(queries).toHaveLength(before)
+    await preview.getByRole("button", { name: "Apply and query" }).click()
+    await expect(panel.getByTestId("aggregate-turn")).toContainText(text)
+    expect(queries).toHaveLength(before + 2)
+    for (const q of queries.slice(before)) {
+      expect(q.get("include_cost")).toBe("true")
+      expect(JSON.parse(q.get("filters")!)).toEqual(filters)
+    }
+  }
+  await ask("How much did o3 cost?")
+  await expect(answer).toContainText("vendorA/o3")
+  await page.route("**/spaces/space-a/signoz/traces/list", (route) => {
+    if (Number(route.request().postDataJSON().from) !== sep)
+      return route.fallback()
+    return route.fulfill({
+      json: {
+        code: 0,
+        data: {
+          data: [],
+          meta: {
+            page: 1,
+            limit: 20,
+            totalItems: 0,
+            totalPages: 0,
+            complete: true,
+          },
+        },
+      },
+    })
+  })
+  await confirm("What about September?")
+  await expect(answer).toContainText("No matching traces")
+  await panel.getByTestId("ask-period").click()
+  await expect(panel.getByTestId("aggregate-input")).toBeDisabled()
+  await expect(answer).toHaveCount(0)
+  await open.click()
+  await expect(answer).toContainText("No matching traces")
+  await confirm("And November?")
+  await expect(answer).toContainText("vendorA/o3")
+  await expect(answer).toContainText("0.50")
+  const chart = panel.getByTestId("aggregate-turn").locator("figure")
+  await expect(chart).toContainText("vendorA/o3")
+  const result = [await answer.innerText(), await chart.innerText()]
+  await confirm("What about September?")
+  await confirm("How much did vendorA/o3 cost in November?")
+  expect([await answer.innerText(), await chart.innerText()]).toEqual(result)
+})

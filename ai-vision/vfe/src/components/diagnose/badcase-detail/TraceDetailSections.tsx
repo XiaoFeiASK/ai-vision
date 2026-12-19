@@ -6,6 +6,9 @@ import {
   ChevronRight,
   ChevronsDownUp,
   ChevronsUpDown,
+  CircleAlert,
+  CircleCheck,
+  CircleX,
   Copy,
   Loader2,
 } from "lucide-react"
@@ -53,11 +56,40 @@ export function DiagnosisInputToggle({ prompt }: { prompt?: string | null }) {
   )
 }
 
+const verdictStyles = {
+  good: { icon: CircleCheck, color: "text-[var(--color-success)]" },
+  bad: { icon: CircleAlert, color: "text-[var(--color-error)]" },
+  failed: { icon: CircleX, color: "text-[var(--color-warning)]" },
+}
+
+export function DiagnosisVerdictBadge({
+  verdict,
+}: {
+  verdict: DiagnosisVerdict
+}) {
+  const { t } = useTranslation()
+  const { icon: Icon, color } = verdictStyles[verdict]
+
+  return (
+    <span
+      className={cn(
+        "inline-flex items-center gap-1 text-xs font-medium",
+        color
+      )}
+    >
+      <Icon className="size-3.5" aria-hidden />
+      {t(`traceDetail.diagnosisHistory.outcomes.${verdict}`)}
+    </span>
+  )
+}
+
 export function DiagnosisConclusionSection({
+  verdict,
   summary,
   metrics,
   diagnosisInput,
 }: {
+  verdict?: DiagnosisVerdict
   summary?: string | null
   metrics: DiagnosisMetricConclusion[]
   diagnosisInput?: string | null
@@ -69,6 +101,7 @@ export function DiagnosisConclusionSection({
       title={t("diagnose.detail.conclusion", {
         defaultValue: "诊断依据",
       })}
+      action={verdict && <DiagnosisVerdictBadge verdict={verdict} />}
     >
       <div className="flex flex-col gap-3 pt-1">
         {summary ? (
@@ -286,6 +319,7 @@ export function SnapshotOnlySections({
   return (
     <div className="flex flex-col gap-4">
       <DiagnosisConclusionSection
+        verdict={detail.verdict}
         summary={evidenceOverview || detail.summary}
         metrics={diagnosisMetrics}
         diagnosisInput={diagnosisInput}

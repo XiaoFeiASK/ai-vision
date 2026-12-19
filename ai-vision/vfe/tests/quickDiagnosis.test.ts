@@ -471,6 +471,9 @@ test("actual budget view keeps unknown totals and partial coverage, with errors 
 })
 test("actual result exposes SIGNAL boundary, frozen evidence source and immutable reviewed feedback", () => {
   const { TraceDiagnosisResult } = nativeUiHarness({
+    "./badcase/BadCaseStatusBadge": nativeUiHarness().load(
+      "components/diagnose/badcase/BadCaseStatusBadge.tsx"
+    ),
     "./quickDiagnosis": model(),
     "./DiagnosisScopeSummary": {
       DiagnosisScopeSummary: "DiagnosisScopeSummary",

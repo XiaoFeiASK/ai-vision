@@ -460,10 +460,13 @@ class SpaceArchiveView(APIView):
             space=ctx.space, status=SpaceInvitation.STATUS_PENDING
         ).exists():
             return _error("SPACE_PENDING_INVITATIONS", status=409)
+        reconcile_archive_attempts(ctx.space)
         try:
             ensure_no_enabled_diagnosis_schedules(ctx.space)
         except SpaceArchiveBlocked as exc:
             return _error(exc.error_key, status=exc.status, data=exc.details)
+        if has_unresolved_archive_attempts(ctx.space):
+            return _error("SPACE_WRITE_IN_PROGRESS", status=409)
         operation_id = register_archive_attempt(ctx.space)
         seal_attempted = False
         sealed = False

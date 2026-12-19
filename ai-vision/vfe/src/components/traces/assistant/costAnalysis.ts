@@ -219,6 +219,7 @@ export async function analyzeCosts(
     const current = analyzed[analyzed.length - 1]
     return {
       kind: source.kind,
+      currentTraceCount: pair?.current.count,
       totalRows: pair
         ? pair.previous.count + pair.current.count
         : periods[0].coverage.billableCalls,

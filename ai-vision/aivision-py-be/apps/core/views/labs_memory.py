@@ -19,6 +19,10 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.views import APIView
 
 from ..models import McpServerConfig, Space
+from ..services.pilot_evidence import (
+    prefetch_tool_evidence,
+    reconcile_tool_outcome,
+)
 from ..services.trace_query_service import (
     TraceQueryServiceError,
     get_default_trace_query_service,
@@ -388,7 +392,12 @@ def _declared_category(declared: object, tool_name: str) -> str | None:
 
 
 def _memory_call(
-    span: dict, agent_product: str, declared_by_server: dict | None = None
+    span: dict,
+    agent_product: str,
+    declared_by_server: dict | None = None,
+    *,
+    outcome: str | None = None,
+    evidence_cache: dict | None = None,
 ) -> dict | None:
     """One MCP span as a memory-candidate call, mirroring the MCP parser but
     keeping the argument/result payload the memory metrics need."""
@@ -404,7 +413,14 @@ def _memory_call(
     end = end_time.timestamp() * 1_000 if end_time else 0.0
     attributes = span.get("attributes") or {}
     result_error = _mcp_result_error(attributes.get("gen_ai.tool.call.result"))
-    outcome = tool_span_outcome(span)
+    if outcome is None:
+        outcome = reconcile_tool_outcome(
+            span,
+            tool_span_outcome(span),
+            evidence_cache=evidence_cache,
+        )
+    if outcome in ("cancelled", "blocked"):
+        return None
     failed = outcome == "error"
     reported_duration = attributes.get("agentic.tool.duration_ms")
     try:
@@ -504,7 +520,11 @@ def _has_known_native_search_outcome(call: dict) -> bool:
 
 
 def _scan_memory_window(
-    spans: list[dict], declared_by_server: dict[str, dict], agent_product: str = ""
+    spans: list[dict],
+    declared_by_server: dict[str, dict],
+    agent_product: str = "",
+    *,
+    evidence_cache: dict | None = None,
 ) -> dict:
     """Aggregate one complete span window into the memory observability scan.
 
@@ -516,9 +536,17 @@ def _scan_memory_window(
     memory_servers: dict[str, dict | None] = {}
     calls: list[dict] = []
     from .native_memory import native_memory_calls
+
     native_calls = native_memory_calls(spans, agent_product)
+    if evidence_cache is None:
+        evidence_cache = prefetch_tool_evidence(spans)
     for span in spans:
-        call = _memory_call(span, agent_product, declared_by_server)
+        call = _memory_call(
+            span,
+            agent_product,
+            declared_by_server,
+            evidence_cache=evidence_cache,
+        )
         if call is None or not call["isMemory"]:
             continue
         calls.append(call)
@@ -997,10 +1025,12 @@ class MemoryObservationView(APIView):
             logger.warning("Memory trace scan request failed", exc_info=True)
             return error_response("Failed to scan memory traces", 3203)
 
+        evidence_cache = prefetch_tool_evidence(scan["spans"])
         result = _scan_memory_window(
             scan["spans"],
             declared_by_server,
             agent_product,
+            evidence_cache=evidence_cache,
         )
         for server in result["servers"]:
             server["description"] = server_descriptions.get(server["serverId"], "")

@@ -250,6 +250,7 @@ export async function mcpPage(
   page: Page,
   {
     traceDetail = false,
+    multipleScopes = false,
     spaceRole = 1,
     spaceType = 2,
     spacePermissions = [],
@@ -257,6 +258,7 @@ export async function mcpPage(
   }: {
     traceDetail?: boolean
     spaceType?: 1 | 2
+    multipleScopes?: boolean
     spaceRole?: number
     spacePermissions?: string[]
     navigate?: boolean
@@ -345,43 +347,54 @@ export async function mcpPage(
         scope: "global",
         canManage: true,
       })
-    if (path === "/api/v1/spaces")
-      return ok({
-        items: [
-          {
-            space_id: "space-a",
-            name: "Review space",
-            type: spaceType,
-            scope: 1,
-            description: null,
-            creator_name: "Reviewer",
-            owner_uuid: "reviewer",
-            is_owner: true,
-            can_manage_admins: true,
-            can_transfer_ownership: true,
-            member_count: 1,
-            agent_count: 1,
-            status: 1,
-            gmt_create: time(0),
-            role: spaceRole,
-            permissions: spacePermissions,
-            collaboration_enabled: true,
-          },
-        ],
-      })
-    if (path === "/api/v2/spaces/space-a/agents")
-      return ok({
-        agents: [
-          {
-            uuid: "agent",
-            agent_product: "Codex",
-            agent_name: "Codex",
-            runtime_type: "codex",
-            category: "agent",
-          },
-        ],
-        agent_types: [],
-      })
+    if (path === "/api/v1/spaces") {
+      const space = {
+        space_id: "space-a",
+        name: "Review space",
+        type: spaceType,
+        scope: 1,
+        description: null,
+        creator_name: "Reviewer",
+        owner_uuid: "reviewer",
+        is_owner: true,
+        can_manage_admins: true,
+        can_transfer_ownership: true,
+        member_count: 1,
+        agent_count: 1,
+        status: 1,
+        gmt_create: time(0),
+        role: spaceRole,
+        permissions: spacePermissions,
+        collaboration_enabled: true,
+      }
+      const items = [space]
+      if (multipleScopes)
+        items.push({ ...space, space_id: "space-b", name: "Other space" })
+      return ok({ items })
+    }
+    if (
+      path === "/api/v2/spaces/space-a/agents" ||
+      (multipleScopes && path === "/api/v2/spaces/space-b/agents")
+    ) {
+      const agents = [
+        {
+          uuid: "agent",
+          agent_product: "Codex",
+          agent_name: "Codex",
+          runtime_type: "codex",
+          category: "agent",
+        },
+      ]
+      if (multipleScopes)
+        agents.push({
+          uuid: "claude",
+          agent_product: "ClaudeCode",
+          agent_name: "Claude Code",
+          runtime_type: "claudecode",
+          category: "agent",
+        })
+      return ok({ agents, agent_types: [] })
+    }
     if (path.endsWith("/datasource-config"))
       return ok({ traceSources: ["signoz"], defaultSource: "signoz" })
     if (

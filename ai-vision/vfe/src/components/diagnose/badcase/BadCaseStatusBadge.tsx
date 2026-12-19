@@ -1,8 +1,18 @@
 import { useTranslation } from "react-i18next"
 
-import type { ReviewStatus } from "../types"
+import type { DiagnosisVerdict, ReviewStatus } from "../types"
 
-/** 状态 pill 标签 — 对齐原型 demo StatusBadge:h-5 全圆角 + 底色 + 圆点 + 文字。 */
+const normal = {
+  badgeClass: "bg-[var(--color-bg-success)]",
+  textClass: "text-[var(--color-success)]",
+  dotClass: "bg-[var(--color-success)]",
+}
+const issue = {
+  badgeClass: "bg-[var(--color-bg-error)]",
+  textClass: "text-[var(--color-error)]",
+  dotClass: "bg-[var(--color-error)]",
+}
+
 const STATUS_CONFIG: Record<
   ReviewStatus,
   { badgeClass: string; dotClass: string; textClass: string; labelKey: string }
@@ -14,15 +24,11 @@ const STATUS_CONFIG: Record<
     labelKey: "diagnose.badcase.statusPending",
   },
   confirmed: {
-    badgeClass: "bg-[var(--color-bg-error)]",
-    textClass: "text-[var(--color-error)]",
-    dotClass: "bg-[var(--color-error)]",
+    ...issue,
     labelKey: "diagnose.badcase.statusConfirmed",
   },
   falsePositive: {
-    badgeClass: "bg-[var(--color-bg-success)]",
-    textClass: "text-[var(--color-success)]",
-    dotClass: "bg-[var(--color-success)]",
+    ...normal,
     labelKey: "diagnose.badcase.statusFalsePositive",
   },
   skipped: {
@@ -39,24 +45,35 @@ const STATUS_CONFIG: Record<
   },
 }
 
-const NO_ACTION_CONFIG = {
-  badgeClass: "bg-[var(--color-bg-success)]",
-  textClass: "text-[var(--color-success)]",
-  dotClass: "bg-[var(--color-success)]",
-  labelKey: "diagnose.badcase.statusNoAction",
+// The API stores agreement and disagreement under the same keys for both verdicts.
+const PASSING_STATUS_CONFIG = {
+  ...STATUS_CONFIG,
+  pending: {
+    ...normal,
+    labelKey: "diagnose.badcase.statusNoAction",
+  },
+  confirmed: {
+    ...normal,
+    labelKey: "diagnose.badcase.statusConfirmedGood",
+  },
+  falsePositive: {
+    ...issue,
+    labelKey: "diagnose.badcase.statusFalseNegative",
+  },
 }
 
 interface BadCaseStatusBadgeProps {
   status: ReviewStatus
-  tone?: "review" | "noAction"
+  verdict: DiagnosisVerdict
 }
 
 export function BadCaseStatusBadge({
   status,
-  tone = "review",
+  verdict,
 }: BadCaseStatusBadgeProps) {
   const { t } = useTranslation()
-  const config = tone === "noAction" ? NO_ACTION_CONFIG : STATUS_CONFIG[status]
+  const config =
+    verdict === "good" ? PASSING_STATUS_CONFIG[status] : STATUS_CONFIG[status]
 
   return (
     <span
