@@ -27,6 +27,7 @@ from ..serializers import (
     AgentTypeConfigSerializer,
     CreateAgentSerializer,
 )
+from ..services.agent_onboarding import reconcile_agent_onboarding_metadata
 from ..services.credential_service import project_onboarding_credential_cipher
 from ..services.observation_subject_service import require_default_subject
 from ..services.onboarding_demo import DEMO_METADATA_KEY
@@ -291,6 +292,11 @@ class SpaceAgentsCreateView(APIView):
         name = (serializer.validated_data.get("name") or "").strip()
         instance_id = serializer.validated_data.get("instance_id")
         metadata = serializer.validated_data.get("metadata")
+        incoming_metadata = (
+            {k: v for k, v in metadata.items() if k != DEMO_METADATA_KEY}
+            if isinstance(metadata, dict)
+            else None
+        )
 
         ctx = require_space_permission(
             user=request.user, space_id=space_id, permission=AGENT_MANAGE
@@ -326,14 +332,29 @@ class SpaceAgentsCreateView(APIView):
         }
         existing_agent = Agent.objects.filter(**existing_filters).first()
         if existing_agent and not _is_self_built_integration(agent_type_config):
+            merged_metadata = (
+                reconcile_agent_onboarding_metadata(
+                    existing_agent.metadata, incoming_metadata
+                )
+                if incoming_metadata is not None
+                else existing_agent.metadata
+            )
+            metadata_changed = merged_metadata != existing_agent.metadata
             if existing_agent.status == 0:
                 existing_agent.status = _initial_agent_status(agent_type_config)
-                existing_agent.save(update_fields=["status", "gmt_modified"])
+                update_fields = ["status", "gmt_modified"]
+                if metadata_changed:
+                    existing_agent.metadata = merged_metadata
+                    update_fields.append("metadata")
+                existing_agent.save(update_fields=update_fields)
                 sync_personal_diagnosis_after_commit(existing_agent)
                 return success_response(AgentSerializer(existing_agent).data)
             if _is_market_plugin(agent_type_config):
                 # Plugin registration is resumable: re-running the guide dialog
                 # must reuse the existing management record.
+                if metadata_changed:
+                    existing_agent.metadata = merged_metadata
+                    existing_agent.save(update_fields=["metadata", "gmt_modified"])
                 return success_response(AgentSerializer(existing_agent).data)
             return error_response("Agent already exists in this space", 1005)
 
@@ -354,9 +375,7 @@ class SpaceAgentsCreateView(APIView):
             name=name,
             custom_name=name,
             instance_id=instance_id,
-            metadata={k: v for k, v in metadata.items() if k != DEMO_METADATA_KEY}
-            if isinstance(metadata, dict)
-            else {},
+            metadata=reconcile_agent_onboarding_metadata(None, incoming_metadata),
             observation_subject_binding=binding,
             status=initial_status,
         )

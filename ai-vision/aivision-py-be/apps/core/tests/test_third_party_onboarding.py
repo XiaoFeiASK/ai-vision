@@ -811,6 +811,46 @@ class ThirdPartyOnboardingTests(SpaceKeyTestCase):
         self.assertEqual(agent.status, 2)
         self.assertEqual(agent.observation_subject_binding.user, developer)
 
+    def test_reusing_native_registration_records_pilot_source_and_keeps_identity(self):
+        binding_id = self.agent.observation_subject_binding_id
+        self.agent.metadata = {
+            "onboarding_source": "native",
+            "unrelated": {"preserve": True},
+        }
+        self.agent.save(update_fields=["metadata", "gmt_modified"])
+        client = APIClient()
+        client.force_authenticate(user=self.user)
+        removed = client.post(
+            f"/api/v1/spaces/{self.space.uuid}/agents/{self.agent.uuid}/disable"
+        )
+        self.assertEqual(removed.data["code"], 0, removed.data)
+        self.agent.refresh_from_db()
+        self.assertEqual(self.agent.status, 0)
+
+        response = client.post(
+            f"/api/v1/spaces/{self.space.uuid}/agents/create",
+            {
+                "agent_product": "Codex",
+                "metadata": {
+                    "onboarding_source": "pilot",
+                    "pilot_app_id": "codex",
+                },
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.data["code"], 0, response.data)
+        self.agent.refresh_from_db()
+        self.assertEqual(response.data["data"]["agent_uuid"], str(self.agent.uuid))
+        self.assertEqual(self.agent.status, 2)
+        self.assertEqual(self.agent.metadata, {
+            "onboarding_source": "pilot",
+            "pilot_app_id": "codex",
+            "unrelated": {"preserve": True},
+        })
+        self.assertEqual(self.agent.observation_subject_binding_id, binding_id)
+        self.assertEqual(Agent.objects.filter(space=self.space).count(), 1)
+
     @override_settings(AIVISION_INGEST_SECRET="test-signing-secret-at-least-32-characters")
     def test_install_confirm_and_remove_lifecycle_in_both_space_types(self):
         for space_type in (1, 2):

@@ -666,8 +666,26 @@ test("Agent removal guidance reflects recorded onboarding sources and stays cons
   )
   assert.deepEqual(agentRemovalHints(null, undefined), {
     native: true,
-    pilot: false,
+    pilot: true,
   })
+  assert.deepEqual(agentRemovalHints({}, undefined), {
+    native: true,
+    pilot: true,
+  })
+  assert.deepEqual(
+    agentRemovalHints(
+      { onboarding_source: "native", pilot_app_id: "conflicting-pilot" },
+      "codex"
+    ),
+    { native: true, pilot: true, pilotAppId: "conflicting-pilot" }
+  )
+  assert.deepEqual(
+    agentRemovalHints(
+      { onboarding_source: "unknown", pilot_app_id: "legacy-pilot" },
+      undefined
+    ),
+    { native: true, pilot: true, pilotAppId: "legacy-pilot" }
+  )
   assert.deepEqual(
     agentRemovalHints(agentOnboardingMetadata("pilot"), undefined),
     { native: false, pilot: true }

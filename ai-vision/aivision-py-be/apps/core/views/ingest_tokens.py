@@ -16,6 +16,10 @@ from apps.core.services.agent_installation import (
     ingest_credential_is_active,
     market_agents,
 )
+from apps.core.services.agent_onboarding import (
+    ONBOARDING_SOURCE_NATIVE,
+    reconcile_agent_onboarding_metadata,
+)
 from apps.core.services.ingest_token import IngestTokenError, build_ingest_token
 from apps.core.services.observation_subject_service import (
     ObservationSubjectError,
@@ -249,9 +253,18 @@ class SpaceKeyAgentInstallationView(APIView):
             return error_response("RESOURCE_NOT_IN_SPACE", 4004, status=404)
         if agent.observation_subject_binding.space_id != space.id:
             return error_response("INGEST_SCOPE_MISMATCH", 4003, status=409)
+        update_fields = []
         if agent.status == 2:
             agent.status = 1
-            agent.save(update_fields=["status", "gmt_modified"])
+            update_fields.extend(["status", "gmt_modified"])
+        metadata = reconcile_agent_onboarding_metadata(
+            agent.metadata, source=ONBOARDING_SOURCE_NATIVE
+        )
+        if metadata != agent.metadata:
+            agent.metadata = metadata
+            update_fields.extend(["metadata", "gmt_modified"])
+        if update_fields:
+            agent.save(update_fields=list(dict.fromkeys(update_fields)))
         sync_personal_diagnosis_after_commit(agent)
         return success_response(
             {"agent_uuid": agent.uuid, "space_id": space.uuid, "status": agent.status}

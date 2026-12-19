@@ -330,10 +330,33 @@ test("known Pilot installations without a current guide keep Pilot cleanup guida
         pilot_app_id: "stored-pilot-app",
       },
     },
+    {
+      id: 3,
+      uuid: "66666666-6666-4666-8666-666666666666",
+      agent_product: "UnknownOnboarding",
+      agent_name: "Unknown Onboarding",
+      category: "CUSTOM",
+      status: 1,
+      metadata: {},
+    },
+    {
+      id: 4,
+      uuid: "77777777-7777-4777-8777-777777777777",
+      agent_product: "ConflictedOnboarding",
+      agent_name: "Conflicted Onboarding",
+      category: "CUSTOM",
+      status: 1,
+      metadata: {
+        onboarding_source: "native",
+        pilot_app_id: "conflicting-pilot-app",
+      },
+    },
   ]
   const agentTypes = [
     { product: "LegacyPilot", name: "Legacy Pilot" },
     { product: "StoredPilot", name: "Stored Pilot" },
+    { product: "UnknownOnboarding", name: "Unknown Onboarding" },
+    { product: "ConflictedOnboarding", name: "Conflicted Onboarding" },
   ].map(({ product, name }) => ({
     agent_name: product,
     agent_product: product,
@@ -440,6 +463,31 @@ test("known Pilot installations without a current guide keep Pilot cleanup guida
     text("agentAccess.removeCollectionHint")
   )
   await storedPilotDialog
+    .getByRole("button", { name: text("common.cancel") })
+    .click()
+
+  const unknownDialog = await openRemoveDialog("Unknown Onboarding")
+  await expect(unknownDialog).toContainText(
+    text("agentAccess.removeCollectionHint")
+  )
+  await expect(unknownDialog).toContainText(
+    text("agentAccess.removePilotGenericCollectionHint")
+  )
+  await unknownDialog
+    .getByRole("button", { name: text("common.cancel") })
+    .click()
+
+  const conflictDialog = await openRemoveDialog("Conflicted Onboarding")
+  await expect(conflictDialog).toContainText(
+    text("agentAccess.removeCollectionHint")
+  )
+  await expect(conflictDialog).toContainText(
+    text("agentAccess.removePilotCollectionHint").replaceAll(
+      "{{appId}}",
+      "conflicting-pilot-app"
+    )
+  )
+  await conflictDialog
     .getByRole("button", { name: text("common.cancel") })
     .click()
 })

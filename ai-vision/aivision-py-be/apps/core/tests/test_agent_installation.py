@@ -5,6 +5,7 @@ from django.utils import timezone
 from rest_framework.test import APIClient
 
 from apps.core.models import (
+    Agent,
     AgentInstallation,
     AgentTypeConfig,
     Space,
@@ -272,6 +273,47 @@ class BrowserAgentInstallationTests(SpaceKeyTestCase):
         self.assertEqual(self.mint(machine).status_code, 401)
         fresh, _, _ = self.machine()
         self.assertEqual(self.mint(fresh).status_code, 200)
+
+    def test_native_installation_reconciles_reused_pilot_registration(self):
+        original_uuid = self.agent.uuid
+        binding_id = self.agent.observation_subject_binding_id
+        self.agent.metadata = {
+            "onboarding_source": "pilot",
+            "pilot_app_id": "codex",
+            "unrelated": {"preserve": True},
+        }
+        self.agent.save(update_fields=["metadata", "gmt_modified"])
+
+        removed = self.browser.post(self.path + "/disable")
+        self.assertEqual(removed.data["code"], 0, removed.data)
+        reused = self.browser.post(
+            f"/api/v1/spaces/{self.space.uuid}/agents/create",
+            {"agent_product": "Codex"},
+            format="json",
+        )
+        self.assertEqual(reused.data["code"], 0, reused.data)
+        self.assertEqual(reused.data["data"]["agent_uuid"], str(original_uuid))
+        self.agent.refresh_from_db()
+        self.assertEqual(self.agent.status, 2)
+        self.assertEqual(self.agent.metadata["onboarding_source"], "pilot")
+
+        machine, _, _ = self.machine()
+        confirm_url = (
+            f"/openapi/v1/agents/{self.agent.uuid}/installation-complete"
+        )
+        for _ in range(2):
+            response = machine.post(confirm_url, {}, format="json")
+            self.assertEqual(response.status_code, 200, response.data)
+            self.agent.refresh_from_db()
+            self.assertEqual(self.agent.status, 1)
+            self.assertEqual(self.agent.metadata, {
+                "onboarding_source": "native",
+                "unrelated": {"preserve": True},
+            })
+
+        self.assertEqual(self.agent.uuid, original_uuid)
+        self.assertEqual(self.agent.observation_subject_binding_id, binding_id)
+        self.assertEqual(Agent.objects.filter(space=self.space).count(), 1)
 
     def test_issuer_permission_changes_prevent_exchange_and_renewal(self):
         machine, _, _ = self.machine()

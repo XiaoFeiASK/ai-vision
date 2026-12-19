@@ -134,11 +134,14 @@ export function agentRemovalHints(
       : { native: false, pilot: true }
   }
   if (source === "native") {
+    if (typeof storedPilotAppId === "string" && storedPilotAppId) {
+      return { native: true, pilot: true, pilotAppId: resolvedPilotAppId }
+    }
     return { native: true, pilot: false }
   }
   return resolvedPilotAppId
     ? { native: true, pilot: true, pilotAppId: resolvedPilotAppId }
-    : { native: true, pilot: false }
+    : { native: true, pilot: true }
 }
 
 function pilotAgentPolicies(appId: string, captureMessageContent: boolean) {
