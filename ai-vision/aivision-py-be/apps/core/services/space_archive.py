@@ -3,6 +3,9 @@
 An archive is owner-only. The Space disappears from active listings and its
 credentials are revoked so new ingestion stops. Stored telemetry and the rows
 that describe it stay; restore and permanent deletion are out of scope here.
+
+Row locks follow the shared observation order:
+Space -> SpaceObservationCredential -> DataSource(pk) -> ObservationUpstreamKeyCleanup.
 """
 
 import logging
@@ -317,37 +320,62 @@ def archive_space(space, *, now=None) -> int:
     now = now or timezone.now()
     upstream_credentials: list[tuple[SpaceObservationProject, str, str]] = []
     with transaction.atomic():
-        space.status = 2
-        space.gmt_deleted = now
-        space.save(update_fields=["status", "gmt_deleted", "gmt_modified"])
+        locked_space = Space.objects.select_for_update().get(pk=space.pk)
+        locked_space.status = 2
+        locked_space.gmt_deleted = now
+        locked_space.save(update_fields=["status", "gmt_deleted", "gmt_modified"])
 
-        SpaceKey.all_objects.filter(space=space, gmt_deleted__isnull=True).update(
+        SpaceKey.all_objects.filter(
+            space=locked_space, gmt_deleted__isnull=True
+        ).update(
             enabled=False,
             gmt_deleted=now,
             gmt_modified=now,
         )
-        AgentInstallation.objects.filter(agent__space=space, enabled=True).update(
+        AgentInstallation.objects.filter(
+            agent__space=locked_space, enabled=True
+        ).update(
             enabled=False,
             gmt_modified=now,
         )
 
-        datasources = list(
-            DataSource.objects.select_for_update().filter(
-                datasource_type="traces",
-                source_system="langfuse",
-                gmt_deleted__isnull=True,
+        projects = list(
+            SpaceObservationProject.objects.filter(
+                space=locked_space, gmt_deleted__isnull=True
             )
+            .select_related("endpoint_config")
+            .order_by("pk")
         )
-        projects = SpaceObservationProject.objects.filter(
-            space=space, gmt_deleted__isnull=True
-        ).select_related("endpoint_config")
-        for project in projects:
-            credentials = SpaceObservationCredential.objects.select_for_update().filter(
-                space_observation_project=project,
+        project_ids = [project.pk for project in projects]
+        credentials = list(
+            SpaceObservationCredential.objects.select_for_update()
+            .filter(
+                space_observation_project_id__in=project_ids,
                 status=1,
                 gmt_deleted__isnull=True,
             )
-            for credential in credentials:
+            .order_by("pk")
+        )
+        datasources = (
+            list(
+                DataSource.objects.select_for_update()
+                .filter(
+                    datasource_type="traces",
+                    source_system="langfuse",
+                    gmt_deleted__isnull=True,
+                )
+                .order_by("pk")
+            )
+            if credentials
+            else []
+        )
+        credentials_by_project: dict[int, list[SpaceObservationCredential]] = {}
+        for credential in credentials:
+            credentials_by_project.setdefault(
+                credential.space_observation_project_id, []
+            ).append(credential)
+        for project in projects:
+            for credential in credentials_by_project.get(project.pk, []):
                 for datasource in datasources:
                     config = (
                         datasource.config
@@ -387,6 +415,9 @@ def archive_space(space, *, now=None) -> int:
                 credential.save(
                     update_fields=["status", "gmt_deleted", "gmt_modified"]
                 )
+        space.status = locked_space.status
+        space.gmt_deleted = locked_space.gmt_deleted
+        space.gmt_modified = locked_space.gmt_modified
 
     if upstream_credentials:
         # The caller still owns an open transaction. Dispatch upstream deletion

@@ -1,8 +1,11 @@
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
+from threading import Event
+from unittest import skipUnless
 from unittest.mock import patch
 
-from django.db import transaction
-from django.test import TestCase, override_settings
+from django.db import close_old_connections, connection, connections, transaction
+from django.test import TestCase, TransactionTestCase, override_settings
 from django.utils import timezone
 from rest_framework.test import APIClient
 
@@ -20,7 +23,15 @@ from apps.core.models import (
     SpaceObservationProject,
     SpaceOperationLog,
 )
+from apps.core.services.credential_provider import CredentialPair
+from apps.core.services.credential_service import (
+    CredentialRevocationError,
+    encrypt_secret,
+    hash_secret,
+    regenerate_credential,
+)
 from apps.core.services.invitation_service import create_invitations
+from apps.core.services.space_archive import archive_space
 from apps.core.tests.helpers import create_local_user, create_test_agent
 
 
@@ -854,3 +865,148 @@ class SpaceArchiveTests(TestCase):
                 upstream_api_key_id="old-key-id", status=1
             ).exists()
         )
+
+
+@skipUnless(
+    connection.vendor == "mysql",
+    "requires a real row-locking MySQL-compatible database",
+)
+@override_settings(CREDENTIAL_ENCRYPTION_KEY="archive-rotation-concurrency-test")
+class ArchiveRotationConcurrencyTests(TransactionTestCase):
+    def setUp(self):
+        owner = create_local_user("archive-rotation-owner")
+        self.space = Space.objects.create(
+            name="Archive rotation race",
+            type=2,
+            scope=1,
+            creator=owner,
+            owner=owner,
+            status=1,
+        )
+        self.endpoint = ObservationEndpointConfig.objects.create(
+            name="archive-rotation-langfuse",
+            base_url="https://langfuse.example.test",
+            tenant_name="test",
+            status=1,
+        )
+        self.project = SpaceObservationProject.objects.create(
+            space=self.space,
+            endpoint_config=self.endpoint,
+            tenant_name="test",
+            upstream_project_id="project-1",
+            status=1,
+            provision_status=1,
+        )
+        self.credential = SpaceObservationCredential.objects.create(
+            space_observation_project=self.project,
+            scope="READ",
+            public_key="pk-old",
+            upstream_api_key_id="key-old",
+            secret_hash=hash_secret("sk-old"),
+            secret_ciphertext=encrypt_secret("sk-old"),
+            status=1,
+        )
+        agent_type = AgentTypeConfig.objects.create(
+            agent_name="archive-rotation-langfuse",
+            agent_product="ArchiveRotationLangfuse",
+            status=1,
+        )
+        self.datasource = DataSource.objects.create(
+            agent_type=agent_type,
+            datasource_type="traces",
+            source_system="langfuse",
+            enabled=1,
+            is_default=1,
+            config={
+                "langfuse_host": self.endpoint.base_url,
+                "langfuse_project_id": self.project.upstream_project_id,
+                "langfuse_public_key": self.credential.public_key,
+                "langfuse_secret_key": "sk-old",
+            },
+        )
+
+    def test_archive_completes_during_blocked_provider_and_cleans_replacement(self):
+        create_started = Event()
+        release_create = Event()
+        rotation_deleted = []
+        archive_deleted = []
+
+        class BlockingProvider:
+            def create_api_key(self, project_id):
+                create_started.set()
+                if not release_create.wait(timeout=10):
+                    raise RuntimeError("provider call was not released")
+                return CredentialPair(
+                    public_key="pk-new",
+                    secret_key="sk-new",
+                    api_key_id="key-new",
+                )
+
+            def find_api_key_id(self, project_id, public_key):
+                return ""
+
+            def delete_api_key(self, project_id, api_key_id):
+                rotation_deleted.append((project_id, api_key_id))
+                return True
+
+        class ArchiveProvider:
+            def __init__(self, **kwargs):
+                pass
+
+            def find_api_key_id(self, project_id, public_key):
+                return None
+
+            def delete_api_key(self, project_id, api_key_id):
+                archive_deleted.append((project_id, api_key_id))
+                return True
+
+        provider = BlockingProvider()
+        credential_id = self.credential.pk
+        space_id = self.space.pk
+
+        def rotate():
+            close_old_connections()
+            try:
+                credential = SpaceObservationCredential.objects.get(
+                    pk=credential_id
+                )
+                regenerate_credential(credential, provider)
+            finally:
+                connections.close_all()
+
+        def archive():
+            close_old_connections()
+            try:
+                return archive_space(Space.objects.get(pk=space_id))
+            finally:
+                connections.close_all()
+
+        with patch(
+            "apps.core.services.space_archive.LangfuseCredentialProvider",
+            ArchiveProvider,
+        ):
+            with ThreadPoolExecutor(max_workers=2) as executor:
+                rotation_future = executor.submit(rotate)
+                self.assertTrue(create_started.wait(timeout=5))
+                archive_future = executor.submit(archive)
+                try:
+                    archived = archive_future.result(timeout=5)
+                finally:
+                    release_create.set()
+                self.assertEqual(archived, 1)
+                with self.assertRaises(CredentialRevocationError) as raised:
+                    rotation_future.result(timeout=10)
+
+        self.assertIn("space is not active", str(raised.exception))
+        self.assertEqual(archive_deleted, [("project-1", "key-old")])
+        self.assertEqual(rotation_deleted, [("project-1", "key-new")])
+        self.space.refresh_from_db()
+        self.assertEqual(self.space.status, 2)
+        self.assertIsNotNone(self.space.gmt_deleted)
+        self.credential.refresh_from_db()
+        self.assertEqual(self.credential.status, 0)
+        self.assertEqual(self.credential.public_key, "pk-old")
+        self.datasource.refresh_from_db()
+        self.assertEqual(self.datasource.config["langfuse_public_key"], "")
+        self.assertEqual(self.datasource.config["langfuse_secret_key"], "")
+        self.assertFalse(ObservationUpstreamKeyCleanup.objects.exists())

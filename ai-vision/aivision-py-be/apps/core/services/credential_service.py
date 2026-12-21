@@ -2,6 +2,10 @@
 凭证管理服务。
 
 负责 hash 比对、加密解密、凭证记录创建和重新生成。
+
+涉及归档、轮换和撤销恢复的行锁必须遵循同一顺序：
+Space -> SpaceObservationCredential -> DataSource(pk) -> ObservationUpstreamKeyCleanup。
+Provider 网络调用不得在持有上述行锁的事务内执行。
 """
 
 import base64
@@ -19,7 +23,9 @@ from django.db.models.functions import Now
 from django.utils import timezone
 
 from apps.core.models import (
+    DataSource,
     ObservationUpstreamKeyCleanup,
+    Space,
     SpaceObservationCredential,
     SpaceObservationProject,
 )
@@ -218,8 +224,6 @@ def _sync_langfuse_datasource_credential(
     new_pair: CredentialPair,
 ) -> list[tuple[int, dict]]:
     """Keep DataSource copies of the READ key in sync with credential rotation."""
-    from apps.core.models import DataSource
-
     snapshots = []
     endpoint_host = (project.endpoint_config.base_url or "").rstrip("/")
     if not endpoint_host:
@@ -378,7 +382,6 @@ def _reconcile_failed_replacement(
     provider: CredentialProvider,
     api_key_id: str,
     public_key: str,
-    old_public_key: str,
     original_error: Exception,
 ) -> bool:
     """Return True when the replacement is durably committed."""
@@ -408,21 +411,12 @@ def _reconcile_failed_replacement(
         )
         return False
 
-    if state is not None and state["public_key"] == old_public_key:
-        _cleanup_replacement_upstream_key(
-            project,
-            provider,
-            api_key_id,
-            public_key,
-            original_error,
-        )
-        return False
-
-    _record_upstream_key_cleanup(
+    _cleanup_replacement_upstream_key(
         project,
+        provider,
         api_key_id,
         public_key,
-        f"{type(original_error).__name__}; state=unknown",
+        original_error,
     )
     return False
 
@@ -437,15 +431,78 @@ def _restore_rotated_credential(
     new_public_key: str,
 ) -> bool:
     """Restore the pre-rotation state after an old-key revocation failure."""
-    from apps.core.models import DataSource
-
     old_public_key = old_values.get("public_key", "")
     try:
         with transaction.atomic():
+            space = (
+                Space.objects.select_for_update()
+                .filter(pk=project.space_id)
+                .first()
+            )
+            if (
+                space is None
+                or space.status != 1
+                or space.gmt_deleted is not None
+            ):
+                return False
+            current = SpaceObservationCredential.objects.select_for_update().get(
+                pk=credential_id
+            )
+            if (
+                current.public_key != new_public_key
+                or (current.upstream_api_key_id or "") != new_api_key_id
+            ):
+                return False
+            replacement_secret = (
+                decrypt_secret(current.secret_ciphertext)
+                if datasource_snapshots
+                else None
+            )
+            datasource_updates = []
+            if datasource_snapshots:
+                snapshots_by_id = {
+                    datasource_id: old_config
+                    for datasource_id, old_config in datasource_snapshots
+                }
+                locked_datasources = (
+                    DataSource.objects.select_for_update()
+                    .filter(
+                        pk__in=sorted(snapshots_by_id),
+                        datasource_type="traces",
+                        source_system="langfuse",
+                        gmt_deleted__isnull=True,
+                    )
+                    .order_by("pk")
+                )
+                for datasource in locked_datasources:
+                    old_config = snapshots_by_id[datasource.pk]
+                    config = (
+                        datasource.config
+                        if isinstance(datasource.config, dict)
+                        else {}
+                    )
+                    if (
+                        config.get("langfuse_public_key") != new_public_key
+                        or config.get("langfuse_secret_key")
+                        != replacement_secret
+                        or config.get("langfuse_host")
+                        != old_config.get("langfuse_host")
+                        or config.get("langfuse_project_id")
+                        != old_config.get("langfuse_project_id")
+                    ):
+                        continue
+                    restored = dict(config)
+                    for field in _LANGFUSE_CREDENTIAL_FIELDS:
+                        if field in old_config:
+                            restored[field] = old_config[field]
+                        else:
+                            restored.pop(field, None)
+                    datasource_updates.append((datasource, restored))
+
             cleanup = (
                 ObservationUpstreamKeyCleanup.objects.select_for_update()
                 .filter(
-                    endpoint_config=project.endpoint_config,
+                    endpoint_config_id=project.endpoint_config_id,
                     upstream_project_id=project.upstream_project_id,
                     public_key=old_public_key,
                 )
@@ -456,56 +513,10 @@ def _restore_rotated_credential(
                 # restore started. Its revocation attempt may have succeeded,
                 # so keep the replacement instead of restoring the old key.
                 return False
-            current = (
-                SpaceObservationCredential.objects.select_for_update()
-                .select_related("space_observation_project__space")
-                .get(pk=credential_id)
-            )
-            space = current.space_observation_project.space
-            if space.status != 1 or space.gmt_deleted is not None:
-                # The Space was archived (or disabled) after this rotation
-                # committed. Keep the archived state and leave the old key's
-                # cleanup record tracked instead of restoring access.
-                return False
-            if (
-                current.public_key != new_public_key
-                or (current.upstream_api_key_id or "") != new_api_key_id
-            ):
-                return False
-            replacement_secret = (
-                decrypt_secret(current.secret_ciphertext) if datasource_snapshots else None
-            )
             for field, value in old_values.items():
                 setattr(current, field, value)
             current.save(update_fields=[*old_values, "gmt_modified"])
-            for datasource_id, old_config in datasource_snapshots:
-                try:
-                    datasource = DataSource.objects.select_for_update().get(
-                        pk=datasource_id,
-                        datasource_type="traces",
-                        source_system="langfuse",
-                        gmt_deleted__isnull=True,
-                    )
-                except DataSource.DoesNotExist:
-                    continue
-                config = (
-                    datasource.config
-                    if isinstance(datasource.config, dict)
-                    else {}
-                )
-                if (
-                    config.get("langfuse_public_key") != new_public_key
-                    or config.get("langfuse_secret_key") != replacement_secret
-                    or config.get("langfuse_host") != old_config.get("langfuse_host")
-                    or config.get("langfuse_project_id") != old_config.get("langfuse_project_id")
-                ):
-                    continue
-                restored = dict(config)
-                for field in _LANGFUSE_CREDENTIAL_FIELDS:
-                    if field in old_config:
-                        restored[field] = old_config[field]
-                    else:
-                        restored.pop(field, None)
+            for datasource, restored in datasource_updates:
                 datasource.config = restored
                 datasource.save(update_fields=["config", "gmt_modified"])
             cleanup.delete()
@@ -686,8 +697,6 @@ def _cleanup_key_is_current(record: ObservationUpstreamKeyCleanup) -> bool:
         return True
     if not record.public_key:
         return False
-
-    from apps.core.models import DataSource
 
     for datasource in DataSource.objects.filter(
         datasource_type="traces",
@@ -882,71 +891,162 @@ def regenerate_credential(
 
     返回新生成的完整 Key（仅本次返回）。
     """
-    rotation_result: dict | None = None
+    snapshot = (
+        SpaceObservationCredential.objects.select_related(
+            "space_observation_project__endpoint_config",
+            "space_observation_project__space",
+        ).get(
+            pk=credential.pk,
+            status=1,
+            gmt_deleted__isnull=True,
+        )
+    )
+    project = snapshot.space_observation_project
+    endpoint = project.endpoint_config
+    if project.space.status != 1 or project.space.gmt_deleted is not None:
+        raise CredentialRevocationError(
+            "observation credential space is not active"
+        )
+    old_public_key = snapshot.public_key
+    old_api_key_id = snapshot.upstream_api_key_id or ""
+    old_values = {
+        "public_key": snapshot.public_key,
+        "secret_hash": snapshot.secret_hash,
+        "secret_ciphertext": snapshot.secret_ciphertext,
+        "upstream_api_key_id": snapshot.upstream_api_key_id,
+        "rotated_at": snapshot.rotated_at,
+    }
+    snapshot_scope = snapshot.scope.upper()
+    snapshot_project = {
+        "pk": project.pk,
+        "space_id": project.space_id,
+        "endpoint_config_id": project.endpoint_config_id,
+        "upstream_project_id": project.upstream_project_id or "",
+        "endpoint": (
+            endpoint.pk,
+            endpoint.base_url,
+            endpoint.admin_public_key or "",
+            endpoint.admin_secret_ciphertext or "",
+        ),
+    }
     replacement: tuple[str, str] | None = None
-    old_values: dict = {}
+    rotation_result: dict | None = None
     datasource_snapshots: list[tuple[int, dict]] = []
     try:
-        with transaction.atomic():
-            locked = (
-                SpaceObservationCredential.objects.select_for_update()
-                .select_related(
-                    "space_observation_project__endpoint_config",
+        if snapshot_project["upstream_project_id"]:
+            if not provider:
+                raise ValueError("upstream 模式需要提供 CredentialProvider")
+            if not old_api_key_id:
+                old_api_key_id = provider.find_api_key_id(
+                    snapshot_project["upstream_project_id"], old_public_key
                 )
-                .get(
-                    pk=credential.pk,
-                    status=1,
-                    gmt_deleted__isnull=True,
-                )
+            new_pair = provider.create_api_key(
+                snapshot_project["upstream_project_id"]
             )
-            project = locked.space_observation_project
-            old_public_key = locked.public_key
-            old_api_key_id = locked.upstream_api_key_id or ""
-            old_values = {
-                "public_key": locked.public_key,
-                "secret_hash": locked.secret_hash,
-                "secret_ciphertext": locked.secret_ciphertext,
-                "upstream_api_key_id": locked.upstream_api_key_id,
-                "rotated_at": locked.rotated_at,
-            }
-
-            if project.upstream_project_id:
-                if not provider:
-                    raise ValueError("upstream 模式需要提供 CredentialProvider")
-                if not old_api_key_id:
-                    old_api_key_id = provider.find_api_key_id(
-                        project.upstream_project_id, old_public_key
+            if not new_pair.api_key_id:
+                try:
+                    new_pair.api_key_id = provider.find_api_key_id(
+                        snapshot_project["upstream_project_id"],
+                        new_pair.public_key,
                     )
-                new_pair = provider.create_api_key(project.upstream_project_id)
-                if not new_pair.api_key_id:
-                    try:
-                        new_pair.api_key_id = provider.find_api_key_id(
-                            project.upstream_project_id,
-                            new_pair.public_key,
-                        )
-                    except Exception as exc:
-                        raise CredentialKeyIdUnavailable(
-                            new_pair.public_key,
-                            f"id-lookup={type(exc).__name__}",
-                        ) from exc
-                if new_pair.api_key_id:
-                    replacement = (new_pair.api_key_id, new_pair.public_key)
-                else:
+                except Exception as exc:
                     raise CredentialKeyIdUnavailable(
                         new_pair.public_key,
-                        "id-not-found",
-                    )
+                        f"id-lookup={type(exc).__name__}",
+                    ) from exc
+            if not new_pair.api_key_id:
+                raise CredentialKeyIdUnavailable(
+                    new_pair.public_key,
+                    "id-not-found",
+                )
+            replacement = (new_pair.api_key_id, new_pair.public_key)
+        else:
+            if snapshot_scope == "READ":
+                new_pair = _new_gateway_credential_pair(
+                    "pk_aiv_read", "sk_aiv_read"
+                )
             else:
-                scope = locked.scope.upper()
-                if scope == "READ":
-                    new_pair = _new_gateway_credential_pair(
-                        "pk_aiv_read", "sk_aiv_read"
-                    )
-                else:
-                    new_pair = _new_gateway_credential_pair(
-                        "pk_aiv_write", "sk_aiv_write"
-                    )
+                new_pair = _new_gateway_credential_pair(
+                    "pk_aiv_write", "sk_aiv_write"
+                )
+    except CredentialKeyIdUnavailable as exc:
+        _try_record_upstream_key_cleanup(
+            project,
+            "",
+            exc.public_key,
+            f"new-key-id-unresolved:{exc.detail}",
+        )
+        raise
 
+    try:
+        with transaction.atomic():
+            locked_space = (
+                Space.objects.select_for_update()
+                .filter(pk=snapshot_project["space_id"])
+                .first()
+            )
+            if (
+                locked_space is None
+                or locked_space.status != 1
+                or locked_space.gmt_deleted is not None
+            ):
+                raise CredentialRevocationError(
+                    "observation credential space is not active"
+                )
+            locked = SpaceObservationCredential.objects.select_for_update().get(
+                pk=credential.pk
+            )
+            if locked.status != 1 or locked.gmt_deleted is not None:
+                raise CredentialRevocationError(
+                    "observation credential is not active"
+                )
+            if (
+                locked.scope.upper() != snapshot_scope
+                or {
+                    "public_key": locked.public_key,
+                    "secret_hash": locked.secret_hash,
+                    "secret_ciphertext": locked.secret_ciphertext,
+                    "upstream_api_key_id": locked.upstream_api_key_id,
+                    "rotated_at": locked.rotated_at,
+                }
+                != old_values
+            ):
+                raise CredentialRevocationError(
+                    "observation credential changed during rotation"
+                )
+            locked_project = (
+                SpaceObservationProject.objects.select_related(
+                    "endpoint_config"
+                )
+                .filter(
+                    pk=snapshot_project["pk"],
+                    space_id=snapshot_project["space_id"],
+                    gmt_deleted__isnull=True,
+                )
+                .first()
+            )
+            if locked_project is None:
+                raise CredentialRevocationError(
+                    "observation project is not active"
+                )
+            locked_endpoint = locked_project.endpoint_config
+            if (
+                locked_project.endpoint_config_id
+                != snapshot_project["endpoint_config_id"]
+                or (locked_project.upstream_project_id or "")
+                != snapshot_project["upstream_project_id"]
+                or (
+                    locked_endpoint.pk,
+                    locked_endpoint.base_url,
+                    locked_endpoint.admin_public_key or "",
+                    locked_endpoint.admin_secret_ciphertext or "",
+                )
+                != snapshot_project["endpoint"]
+            ):
+                raise CredentialRevocationError(
+                    "observation project changed during rotation"
+                )
+            project = locked_project
             locked.public_key = new_pair.public_key
             locked.secret_hash = hash_secret(new_pair.secret_key)
             locked.secret_ciphertext = encrypt_secret(new_pair.secret_key)
@@ -967,7 +1067,7 @@ def regenerate_credential(
                 "secret_key": new_pair.secret_key,
                 "scope": locked.scope,
             }
-            if locked.scope.upper() == "READ":
+            if snapshot_scope == "READ":
                 datasource_snapshots = _sync_langfuse_datasource_credential(
                     project, old_public_key, new_pair
                 )
@@ -975,14 +1075,6 @@ def regenerate_credential(
                 _stage_upstream_key_cleanup(
                     project, old_api_key_id, old_public_key
                 )
-    except CredentialKeyIdUnavailable as exc:
-        _try_record_upstream_key_cleanup(
-            project,
-            "",
-            exc.public_key,
-            f"new-key-id-unresolved:{exc.detail}",
-        )
-        raise
     except Exception as exc:
         if not replacement:
             raise
@@ -992,7 +1084,6 @@ def regenerate_credential(
                 project,
                 provider,
                 *replacement,
-                old_public_key,
                 original_error=exc,
             )
         except Exception:

@@ -67,17 +67,18 @@ class RecordingProvider:
 
 
 class SequencedProvider(RecordingProvider):
-    def __init__(self):
+    def __init__(self, prefix="new"):
         super().__init__()
+        self.prefix = prefix
         self._counter = 0
 
     def create_api_key(self, project_id):
         self._counter += 1
         self.created.append(project_id)
         return CredentialPair(
-            public_key=f"pk-new-{self._counter}",
-            secret_key=f"sk-new-{self._counter}",
-            api_key_id=f"key-new-{self._counter}",
+            public_key=f"pk-{self.prefix}-{self._counter}",
+            secret_key=f"sk-{self.prefix}-{self._counter}",
+            api_key_id=f"key-{self.prefix}-{self._counter}",
         )
 
 
@@ -375,6 +376,37 @@ class CredentialRotationLifecycleTests(CredentialRotationFixture, TestCase):
             provider.deleted,
             [("project-1", "key-old"), ("project-1", "key-new-1")],
         )
+
+    def test_overlapping_provider_calls_clean_up_loser_replacement(self):
+        self.project.upstream_project_id = "project-1"
+        self.project.save(update_fields=["upstream_project_id"])
+        self.credential.upstream_api_key_id = "key-old"
+        self.credential.save(update_fields=["upstream_api_key_id"])
+        second = SequencedProvider("second")
+
+        class ReentrantProvider(SequencedProvider):
+            def __init__(self, callback):
+                super().__init__("first")
+                self.callback = callback
+
+            def create_api_key(self, project_id):
+                pair = super().create_api_key(project_id)
+                self.callback()
+                return pair
+
+        first = ReentrantProvider(
+            lambda: regenerate_credential(self.credential, second)
+        )
+
+        with self.assertRaises(CredentialRevocationError):
+            regenerate_credential(self.credential, first)
+
+        self.credential.refresh_from_db()
+        self.assertEqual(self.credential.public_key, "pk-second-1")
+        self.assertEqual(self.credential.upstream_api_key_id, "key-second-1")
+        self.assertEqual(first.deleted, [("project-1", "key-first-1")])
+        self.assertEqual(second.deleted, [("project-1", "key-old")])
+        self.assertFalse(ObservationUpstreamKeyCleanup.objects.exists())
 
     def test_revocation_failure_rolls_back_the_local_rotation(self):
         self.project.upstream_project_id = "project-1"
@@ -1192,6 +1224,22 @@ class CredentialRotationCommitFailureTests(
         self.project.save(update_fields=["upstream_project_id"])
         self.credential.upstream_api_key_id = "key-old"
         self.credential.save(update_fields=["upstream_api_key_id"])
+
+    def test_provider_calls_run_outside_row_lock_transaction(self):
+        self._enable_upstream_rotation()
+        provider = CommitFailureProvider()
+        original_create = provider.create_api_key
+        atomic_states = []
+
+        def create_api_key(project_id):
+            atomic_states.append(connection.in_atomic_block)
+            return original_create(project_id)
+
+        provider.create_api_key = create_api_key
+
+        regenerate_credential(self.credential, provider)
+
+        self.assertEqual(atomic_states, [False])
 
     def test_commit_rollback_keeps_the_old_key_unrevoked(self):
         self._enable_upstream_rotation()
