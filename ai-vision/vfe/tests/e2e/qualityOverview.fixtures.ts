@@ -13,6 +13,7 @@ type QualityPageOptions = {
   jobsUnavailable?: () => boolean
   taskUuid?: string
   stats?: DiagnosisStatsResponse
+  statsByJob?: Record<string, DiagnosisStatsResponse>
   pointStats?: DiagnosisStatsResponse
   refreshIntervalMs?: number
   invalidTrendStart?: string
@@ -152,6 +153,8 @@ export async function qualityPage(
     if (path.endsWith("/diagnose/stats")) {
       statsRequests.push(url)
       const taskId = url.searchParams.get("task_uuid")
+      const jobId = url.searchParams.get("job_uuid") ?? ""
+      const jobStats = options.statsByJob?.[jobId] ?? options.stats
       if (taskId && options.pointStats) {
         return ok({
           ...options.pointStats,
@@ -173,10 +176,13 @@ export async function qualityPage(
           },
         })
       }
-      return ok(options.stats ?? { categories: [], tasks: [] })
+      return ok(jobStats ?? { categories: [], tasks: [] })
     }
     const task = [
       ...(options.stats?.tasks ?? []),
+      ...Object.values(options.statsByJob ?? {}).flatMap(
+        (stats) => stats.tasks
+      ),
       ...(options.pointStats?.tasks ?? []),
     ].find(
       ({ task_uuid }) =>

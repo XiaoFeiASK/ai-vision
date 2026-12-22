@@ -290,6 +290,10 @@ for (const failure of ["point", "metadata"] as const) {
       {
         jobs,
         stats,
+        statsByJob: {
+          job: stats,
+          ordinary: { ...stats, tasks: [] },
+        },
         pointStats: stats,
         now: "2026-11-01T14:20:00+08:00",
         timeRange: { range: "1h" },
