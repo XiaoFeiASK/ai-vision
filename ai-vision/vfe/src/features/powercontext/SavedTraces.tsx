@@ -4,6 +4,11 @@ import { ArrowUpRight, List } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import { Link } from "react-router-dom"
 import { buildAgentScopedUrl } from "@/agents/lib/agentDashboardRoute"
+import {
+  computeTraceDetailTimeWindow,
+  isValidTraceTimeRange,
+  TRACE_DETAIL_PADDING_MS,
+} from "@/agents/traces/sofaTraceTime"
 import { DialogContent } from "@/components/dialogs/DialogContent"
 import { Button } from "@/components/ui/button"
 import {
@@ -13,7 +18,37 @@ import {
   DialogTitle,
   DialogTrigger,
 } from "@/components/ui/dialog"
-import { loadSavedTraces } from "./api"
+import { loadSavedTraces, type SavedTrace } from "./api"
+
+const MAX_DATE_MS = 8_640_000_000_000_000
+
+function originalTraceHref(
+  record: SavedTrace,
+  product: string,
+  agent: string,
+  space: string
+) {
+  const params = new URLSearchParams({ traceId: record.trace_id })
+  const traceWindow = record.window
+  if (
+    traceWindow &&
+    Number.isFinite(traceWindow.start_ms) &&
+    Number.isFinite(traceWindow.end_ms) &&
+    traceWindow.start_ms >= 0 &&
+    traceWindow.end_ms >= traceWindow.start_ms &&
+    traceWindow.end_ms <= MAX_DATE_MS - TRACE_DETAIL_PADDING_MS
+  ) {
+    const { from, to } = computeTraceDetailTimeWindow(
+      traceWindow.start_ms,
+      traceWindow.end_ms
+    )
+    if (isValidTraceTimeRange(from, to)) {
+      params.set("trace_from", from)
+      params.set("trace_to", to)
+    }
+  }
+  return buildAgentScopedUrl("/trace", product, params.toString(), agent, space)
+}
 
 type Props = {
   space: string
@@ -129,15 +164,7 @@ function SavedTraceList({
                 </code>
                 <Link
                   className="inline-flex items-center gap-1 underline"
-                  to={buildAgentScopedUrl(
-                    "/trace",
-                    product,
-                    new URLSearchParams({
-                      traceId: record.trace_id,
-                    }).toString(),
-                    agent,
-                    space
-                  )}
+                  to={originalTraceHref(record, product, agent, space)}
                 >
                   {t("pcOutcome.originalTrace")}
                   <ArrowUpRight aria-hidden="true" className="size-3.5" />

@@ -1811,10 +1811,128 @@ class OutcomeTests(TestCase):
             (entry["trace_id"], entry["objective"], entry["summary"]),
             (self.trace, "Question", "Answer"),
         )
+        self.assertIsNone(entry["window"])
         self.assertEqual(result["Cache-Control"], "private, no-store")
         self.assertNotIn("metadata", entry)
         remote.return_value = {"items": {}, "next_cursor": None}
         self.assertEqual(self.client.get(path, {"revision": 1}).status_code, 502)
+
+    @patch("apps.core.services.powercontext_outcomes.server_request")
+    def test_saved_trace_records_and_returns_full_trace_window(self, remote):
+        remote.return_value = {"scope_id": "scope-qa"}
+        self.assertEqual(self.bind().status_code, 200)
+        self.detail["observations"] = [
+            {
+                "id": "root",
+                "type": "AGENT",
+                "startTime": "2027-01-15T08:00:05.123456789Z",
+                "endTime": "2027-01-15T08:00:15.000000000Z",
+            },
+            {
+                "id": "outside-tool",
+                "type": "TOOL",
+                "parentObservationId": "other",
+                "startTime": "2027-01-15T07:59:55.123456789Z",
+                "endTime": "2027-01-15T08:00:59.987654321Z",
+            },
+            {
+                "id": "unfinished",
+                "type": "SPAN",
+                "parentObservationId": "root",
+                "startTime": "2027-01-15T08:00:30.000000000Z",
+            },
+            {
+                "id": "invalid-time",
+                "type": "SPAN",
+                "parentObservationId": "root",
+                "startTime": "not-a-time",
+                "endTime": "not-a-time",
+            },
+        ]
+        outcome = pc.render_outcome(self.detail, self.space, self.agent)
+        marker = (
+            "Trace time range: 2027-01-15T07:59:55.123Z to 2027-01-15T08:00:59.987Z"
+        )
+        self.assertIn(
+            {"text": marker, "basis": "declared", "evidence": []},
+            outcome["observations"],
+        )
+        source = {
+            "scope_id": "scope-qa",
+            "source_type": "content",
+            "source_id": f"aiv-{self.trace}-{'0' * 64}",
+            "metadata": {"kind": "task-outcome"},
+            "content": json.dumps(outcome),
+        }
+        [entry] = [
+            saved
+            for item in [source]
+            if (saved := pc.saved_trace(item, "scope-qa", self.space, self.agent))
+        ]
+        self.assertEqual(
+            entry["window"],
+            {"start_ms": 1_799_999_995_123, "end_ms": 1_800_000_059_987},
+        )
+        remote.return_value = {"items": [source], "next_cursor": None}
+        result = self.client.get(self.path + "/saved-traces", {"revision": 1})
+        self.assertEqual(result.status_code, 200)
+        self.assertEqual(result.data["data"]["items"][0]["window"], entry["window"])
+        self.assertNotIn("metadata", result.data["data"]["items"][0])
+
+    def test_saved_trace_window_ignores_missing_or_invalid_markers(self):
+        base_observations = [
+            {
+                "text": pc.trace_origin(self.space, self.agent, self.trace),
+                "basis": "declared",
+                "evidence": [],
+            }
+        ]
+
+        def outcome(marker):
+            observations = list(base_observations)
+            if marker is not None:
+                observations.append(
+                    {"text": marker, "basis": "declared", "evidence": []}
+                )
+            return {
+                "schema": "powercontext.task-outcome.v1",
+                "trust": "untrusted_observation",
+                "objective": "Question",
+                "summary": "Answer",
+                "status": "unknown",
+                "observations": observations,
+                "checks": [],
+                "remaining_work": [],
+                "produced_artifacts": [],
+            }
+
+        def saved_window(marker):
+            item = {
+                "scope_id": "scope-qa",
+                "source_type": "content",
+                "source_id": f"aiv-{self.trace}-{'0' * 64}",
+                "metadata": {"kind": "task-outcome"},
+                "content": json.dumps(outcome(marker)),
+            }
+            return pc.saved_trace(item, "scope-qa", self.space, self.agent)["window"]
+
+        self.assertIsNone(saved_window(None))
+        self.assertIsNone(
+            saved_window(
+                "Trace time range: 2027-01-15T08:00:10.000Z to 2027-01-15T08:00:00.000Z"
+            )
+        )
+        self.assertIsNone(
+            saved_window(
+                "Trace time range: 2027-01-15T08:00:00.12Z to 2027-01-15T08:00:10.000Z"
+            )
+        )
+        self.assertEqual(
+            saved_window(
+                "Trace time range: 2027-01-15T08:00:00.000Z to 2027-01-15T08:00:00.000Z"
+            ),
+            {"start_ms": 1_800_000_000_000, "end_ms": 1_800_000_000_000},
+        )
 
     @patch("apps.core.services.powercontext_outcomes.server_request")
     def test_saved_traces_require_current_binding_and_sensitive_access(self, remote):

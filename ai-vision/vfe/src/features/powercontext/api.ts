@@ -96,6 +96,7 @@ export type SavedTrace = {
   summary: string
   status: "failed" | "unknown"
   observations: string[]
+  window?: { start_ms: number; end_ms: number } | null
 }
 type SavedTracePage = { items: SavedTrace[]; next_cursor: string | null }
 

@@ -4,6 +4,7 @@ import hashlib
 import json
 import re
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from urllib.parse import quote, urlsplit
 
 import requests
@@ -16,6 +17,7 @@ from apps.core.telemetry_import.contracts import (
 from apps.core.telemetry_import.outbound_guard import GuardedHttpClient
 from apps.core.trace_query.langfuse.native import NativeLangfuseService
 from apps.core.trace_query.native_query import root_status_and_error_marker
+from apps.core.trace_query.semantics.observations import timestamp_ns
 from apps.core.trace_query.semantics.primary_agent_io import (
     final_assistant_text,
     is_redaction_marker,
@@ -317,6 +319,84 @@ def excerpt(text, limit):
     return text if len(text) <= limit else text[: limit - len(marker)].rstrip() + marker
 
 
+TRACE_TIME_RANGE_PREFIX = "Trace time range: "
+_TRACE_TIME_RANGE_RE = re.compile(
+    r"^Trace time range: "
+    r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z)"
+    r" to "
+    r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z)$"
+)
+
+
+def _format_trace_time_bound(milliseconds):
+    if not isinstance(milliseconds, int) or isinstance(milliseconds, bool):
+        return None
+    seconds, remainder = divmod(milliseconds, 1000)
+    try:
+        value = datetime.fromtimestamp(seconds, tz=UTC)
+    except (OverflowError, OSError, ValueError):
+        return None
+    return value.isoformat(timespec="seconds")[:19] + f".{remainder:03d}Z"
+
+
+def _trace_time_window(detail):
+    observations = detail.get("observations")
+    if not isinstance(observations, list):
+        return None
+    starts = []
+    ends = []
+    for observation in observations:
+        if not isinstance(observation, dict):
+            continue
+        start = timestamp_ns(observation.get("startTime"))
+        if start is None or start < 0:
+            continue
+        end = timestamp_ns(observation.get("endTime"))
+        if end is None or end < start:
+            end = start
+        starts.append(start)
+        ends.append(end)
+    if not starts:
+        return None
+    start_ms = min(starts) // 1_000_000
+    end_ms = max(ends) // 1_000_000
+    if end_ms < start_ms:
+        return None
+    return {"start_ms": start_ms, "end_ms": end_ms}
+
+
+def _trace_time_range_text(window):
+    if not isinstance(window, dict):
+        return None
+    start = _format_trace_time_bound(window.get("start_ms"))
+    end = _format_trace_time_bound(window.get("end_ms"))
+    if start is None or end is None:
+        return None
+    return f"{TRACE_TIME_RANGE_PREFIX}{start} to {end}"
+
+
+def _saved_trace_time_window(texts):
+    marker = None
+    for text in reversed(texts):
+        if isinstance(text, str) and text.startswith(TRACE_TIME_RANGE_PREFIX):
+            marker = text
+            break
+    if marker is None:
+        return None
+    match = _TRACE_TIME_RANGE_RE.fullmatch(marker)
+    if match is None:
+        return None
+    start_ns = timestamp_ns(match[1])
+    end_ns = timestamp_ns(match[2])
+    if start_ns is None or end_ns is None or start_ns > end_ns:
+        return None
+    start_ms = start_ns // 1_000_000
+    end_ms = end_ns // 1_000_000
+    if _trace_time_range_text({"start_ms": start_ms, "end_ms": end_ms}) != marker:
+        return None
+    return {"start_ms": start_ms, "end_ms": end_ms}
+
+
 def trace_origin(space, agent, trace_id):
     return f"AI Vision · Space {space.uuid} · Agent {agent.uuid} · Trace {trace_id}"
 
@@ -505,6 +585,8 @@ def render_outcome(detail, space, agent):
             message = root["otelStatus"].get("message")
         observations.append(excerpt(f"Root error: {message or 'reported'}", 800))
     observations.append(trace_origin(space, agent, detail["id"]))
+    if window_text := _trace_time_range_text(_trace_time_window(detail)):
+        observations.append(window_text)
     if any(
         value in (True, "true")
         for span in spans
@@ -631,6 +713,7 @@ def saved_trace(item, scope_id, space, agent):
         "summary": outcome["summary"],
         "status": outcome["status"],
         "observations": texts,
+        "window": _saved_trace_time_window(texts),
     }
 
 
