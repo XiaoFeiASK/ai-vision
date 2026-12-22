@@ -97,3 +97,121 @@ test("a Space admin can save a new name and read it back", async ({ page }) => {
   await page.reload()
   await expect(settings.getByText(updatedName, { exact: true })).toBeVisible()
 })
+
+test("switching Spaces resets an active name edit and open confirmation", async ({
+  page,
+}) => {
+  const language = "en-US"
+  const tr = (key: string) => uiText(language, key)
+  const spacesPath = "/api/v1/spaces"
+  const alphaName = "Alpha review space"
+  const betaName = "Beta review space"
+  const draftForAlpha = "Draft intended for Alpha"
+  const draftForBeta = "Draft intended for Beta"
+  const makeSpace = (id: string, name: string) => ({
+    space_id: id,
+    name,
+    type: 2,
+    scope: 1,
+    description: null,
+    billing_owner: null,
+    creator_name: "Reviewer",
+    owner_uuid: "reviewer",
+    is_owner: true,
+    can_manage_admins: true,
+    can_transfer_ownership: true,
+    member_count: 1,
+    agent_count: 1,
+    status: 1,
+    gmt_create: "2026-11-01T00:00:00Z",
+    role: 1,
+    permissions: ["space.read", "space.settings.manage"],
+    collaboration_enabled: true,
+  })
+  const alpha = makeSpace("space-a", alphaName)
+  const beta = makeSpace("space-b", betaName)
+  const success = (data: unknown) => ({
+    json: { code: 0, message: "success", data },
+  })
+  const patches: { path: string; body: unknown }[] = []
+
+  await prepare(page, language)
+  await mcpPage(page, { navigate: false, multipleScopes: true })
+  await page.route(`**${spacesPath}`, (route) =>
+    route.fulfill(success({ items: [alpha, beta] }))
+  )
+  for (const space of [alpha, beta]) {
+    await page.route(`**${spacesPath}/${space.space_id}/members`, (route) =>
+      route.fulfill(success({ items: [], total: 0, role: space.role }))
+    )
+    await page.route(`**${spacesPath}/${space.space_id}/settings`, (route) => {
+      const request = route.request()
+      if (request.method() === "GET") return route.fulfill(success(space))
+      if (request.method() === "PATCH") {
+        patches.push({
+          path: new URL(request.url()).pathname,
+          body: request.postDataJSON(),
+        })
+        space.name = request.postDataJSON().name
+        return route.fulfill(success(space))
+      }
+      return route.fulfill({
+        status: 405,
+        json: { code: 405, message: "Method not allowed" },
+      })
+    })
+  }
+
+  await page.goto("/settings?spaceId=space-a")
+  const settings = page.getByRole("tabpanel", {
+    name: tr("spaceSettings.page.basic"),
+  })
+  const nameInput = settings.getByRole("textbox", {
+    name: tr("spaceSettings.page.spaceName"),
+  })
+  const renameDialog = page.getByRole("alertdialog", {
+    name: tr("spaceSettings.page.confirmRename"),
+  })
+
+  await expect(settings.getByText(alphaName, { exact: true })).toBeVisible()
+  await settings
+    .getByRole("button", { name: tr("spaceSettings.page.editSpaceName") })
+    .click()
+  await nameInput.fill(draftForAlpha)
+
+  await page.getByRole("button", { name: alphaName, exact: true }).click()
+  await page.getByRole("menuitem", { name: betaName, exact: true }).click()
+
+  await expect(page).toHaveURL(/[?&]spaceId=space-b(?:&|$)/)
+  await expect(settings.getByText(betaName, { exact: true })).toBeVisible()
+  await expect(nameInput).toHaveCount(0)
+  await expect(settings.getByText(draftForAlpha, { exact: true })).toHaveCount(
+    0
+  )
+  await settings
+    .getByRole("button", { name: tr("spaceSettings.page.editSpaceName") })
+    .click()
+  await expect(nameInput).toHaveValue(betaName)
+
+  await nameInput.fill(draftForBeta)
+  await settings
+    .getByRole("button", { name: tr("common.save"), exact: true })
+    .click()
+  await expect(renameDialog).toBeVisible()
+
+  await page.evaluate(() => {
+    window.history.pushState(
+      { key: "space-a", idx: window.history.state.idx + 1 },
+      "",
+      "/settings?spaceId=space-a"
+    )
+    window.dispatchEvent(
+      new PopStateEvent("popstate", { state: window.history.state })
+    )
+  })
+
+  await expect(settings.getByText(alphaName, { exact: true })).toBeVisible()
+  await expect(renameDialog).toHaveCount(0)
+  await expect(nameInput).toHaveCount(0)
+  await expect(patches).toEqual([])
+})

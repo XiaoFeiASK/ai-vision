@@ -132,7 +132,7 @@ export default function SettingsPage() {
     )
   }
 
-  return <SpaceSettingsPage />
+  return <SpaceSettingsPage key={currentSpace?.id ?? ""} />
 }
 
 function ArchiveSpaceCard({
