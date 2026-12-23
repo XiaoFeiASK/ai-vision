@@ -75,12 +75,8 @@ func splitInterspersedFlags(fs *flag.FlagSet, args []string) (flags, positionals
 			continue
 		}
 
-		name := strings.TrimLeft(arg, "-")
-		if equal := strings.IndexByte(name, '='); equal >= 0 {
-			name = name[:equal]
-		}
 		flags = append(flags, arg)
-		f := fs.Lookup(name)
+		f := fs.Lookup(interspersedFlagName(arg))
 		if f == nil || strings.Contains(arg, "=") {
 			continue
 		}
@@ -88,9 +84,25 @@ func splitInterspersedFlags(fs *flag.FlagSet, args []string) (flags, positionals
 			continue
 		}
 		if i+1 < len(args) {
+			next := args[i+1]
+			name := interspersedFlagName(next)
+			if next == "--" || name == "h" || name == "help" || fs.Lookup(name) != nil {
+				// Leave the option last so FlagSet.Parse reports its missing value.
+				// A literal option name can still be passed as --name=--value.
+				break
+			}
 			i++
-			flags = append(flags, args[i])
+			flags = append(flags, next)
 		}
 	}
 	return flags, positionals
+}
+
+// interspersedFlagName recognizes -name and --name, with or without =value.
+func interspersedFlagName(arg string) string {
+	if !strings.HasPrefix(arg, "-") {
+		return ""
+	}
+	name, _, _ := strings.Cut(strings.TrimPrefix(arg[1:], "-"), "=")
+	return name
 }

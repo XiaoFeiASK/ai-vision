@@ -15,9 +15,9 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/antgroup/ai-vision/releases/latest"><img src="https://img.shields.io/github/v/release/antgroup/ai-vision?display_name=tag&amp;label=Current&amp;color=287A52&amp;style=flat-square&amp;labelColor=273044" alt="Ant AI Vision current version"></a>
-  <a href="https://github.com/antgroup/ai-vision/milestone/2"><img src="https://img.shields.io/badge/Tick%20plan-0.8-6E55AF?style=flat-square&amp;labelColor=273044" alt="Ant AI Vision 0.8 feature release plan"></a>
+  <a href="https://github.com/antgroup/ai-vision/releases/latest"><img src="https://img.shields.io/github/v/release/antgroup/ai-vision?display_name=tag&amp;label=Current&amp;color=287A52&amp;style=flat-square&amp;labelColor=273044" alt="Ant AI Vision current stable release"></a>
   <a href="https://github.com/antgroup/ai-vision/milestone/3"><img src="https://img.shields.io/badge/Tock%20plan-0.9-3974BF?style=flat-square&amp;labelColor=273044" alt="Ant AI Vision 0.9 stability release plan"></a>
+  <a href="https://github.com/antgroup/ai-vision/milestone/4"><img src="https://img.shields.io/badge/Tick%20plan-0.10-6E55AF?style=flat-square&amp;labelColor=273044" alt="Ant AI Vision 0.10 feature release plan"></a>
   <br>
   <a href="#personal-deployment"><img src="https://img.shields.io/badge/Personal-All--in--One-3974BF?style=flat-square&amp;labelColor=273044" alt="Personal deployment: All-in-One"></a>
   <a href="#team-deployment"><img src="https://img.shields.io/badge/Teams-Docker%20%2F%20K8s-3974BF?style=flat-square&amp;labelColor=273044" alt="Team deployment: Docker or Kubernetes"></a>

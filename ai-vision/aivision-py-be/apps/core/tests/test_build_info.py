@@ -151,7 +151,7 @@ class SourceCheckoutHTTPTests(SimpleTestCase):
         self.enterContext(patch.dict(os.environ, {"AIVISION_RELEASE_MANIFEST_BASE64": ""}))
 
     def test_public_source_marker_needs_no_database(self):
-        self.record.write_text(f"feature/private\n{'a' * 40}\n")
+        self.record.write_text(f"feature/private\n{'a' * 40}\n", encoding="utf-8", newline="\n")
         for path in (self.public_url, self.details_url):
             response = self.client.get(path)
             self.assertEqual(response.json()["data"]["source_checkout"], {})
@@ -169,7 +169,8 @@ class SourceCheckoutHTTPTests(SimpleTestCase):
             ("https://example.invalid/repo\nnot-a-commit\n", None, None),
         ):
             with self.subTest(raw=raw):
-                self.record.write_text(raw)
+                # Match the source blueprint's LF-delimited record on every host.
+                self.record.write_text(raw, encoding="utf-8", newline="\n")
                 data = self.client.get(self.details_url).json()["data"]
                 self.assertIsNone(data["expected"])
                 self.assertEqual(data["source_checkout"], {"branch": branch, "commit": commit})

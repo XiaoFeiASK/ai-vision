@@ -21,6 +21,7 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/antgroup/ai-vision/aivision-cli/internal/distribution"
@@ -186,21 +187,8 @@ func prepareRelease(client *http.Client, base, tag, version, archive, vars, base
 	if err := extractReleaseBinary(filepath.Join(stage, archive), binary, binaryHash); err != nil {
 		return fmt.Errorf("extract release CLI: %w", err)
 	}
-	// The staged CLI runs gauge and cast before permanent installation.
-	// Check its own report against the already verified release manifest.
-	versionCtx, stop := context.WithTimeout(ctx, 30*time.Second)
-	defer stop()
-	cmd := exec.CommandContext(versionCtx, binary, "--version")
-	cmd.WaitDelay = time.Second
-	report, err := cmd.Output()
-	if versionCtx.Err() != nil {
-		return fmt.Errorf("verify staged CLI version: %w", versionCtx.Err())
-	}
-	if err != nil {
-		return fmt.Errorf("verify staged CLI version: %w", err)
-	}
-	if strings.TrimSuffix(string(report), "\n") != "aiv "+version {
-		return fmt.Errorf("staged CLI does not report aiv %s", version)
+	if err := verifyStagedCLIVersion(ctx, binary, version, 30*time.Second); err != nil {
+		return err
 	}
 	installer := strings.NewReplacer("@VERSION@", version, "@SHA256@", hex.EncodeToString(binaryHash.Sum(nil))).Replace(preparedInstaller)
 	if err := os.WriteFile(filepath.Join(stage, "install-prepared-cli.sh"), []byte(installer), 0600); err != nil {
@@ -217,6 +205,43 @@ func prepareRelease(client *http.Client, base, tag, version, archive, vars, base
 	fmt.Println("Target image pins in upgrade.vars.yaml:")
 	for _, pin := range pins {
 		fmt.Println(" ", pin)
+	}
+	return nil
+}
+
+func verifyStagedCLIVersion(ctx context.Context, binary, version string, timeout time.Duration) error {
+	// The staged CLI runs gauge and cast before permanent installation.
+	// Check its own report against the already verified release manifest.
+	localTimeout := errors.New("staged CLI version check timed out")
+	versionCtx, stop := context.WithTimeoutCause(ctx, timeout, localTimeout)
+	defer stop()
+	cmd := exec.CommandContext(versionCtx, binary, "--version")
+	cmd.WaitDelay = time.Second
+	started := time.Now()
+	report, err := cmd.Output()
+	// Check the deadline first. CommandContext may itself have killed the child.
+	if ctxErr := versionCtx.Err(); ctxErr != nil {
+		if context.Cause(versionCtx) == localTimeout {
+			return fmt.Errorf("verify staged CLI version: --version timed out after %s (%w). No upgrade kit was published. Check host load before retrying", timeout, ctxErr)
+		}
+		if errors.Is(ctxErr, context.DeadlineExceeded) {
+			return fmt.Errorf("verify staged CLI version: release preparation timed out (%w). No upgrade kit was published. Check release download times before retrying", ctxErr)
+		}
+		return fmt.Errorf("verify staged CLI version: %w", ctxErr)
+	}
+	if err != nil {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			if status, ok := exitErr.Sys().(syscall.WaitStatus); ok && status.Signaled() {
+				failed := time.Now()
+				return fmt.Errorf("verify staged CLI version: %w (pid=%d, signal=%d, version=%s, failed_at=%s, elapsed=%s). No upgrade kit was published. Check the %s/%s host logs and execution policy before retrying",
+					err, exitErr.Pid(), status.Signal(), version, failed.UTC().Format(time.RFC3339), failed.Sub(started).Round(time.Millisecond), runtime.GOOS, runtime.GOARCH)
+			}
+		}
+		return fmt.Errorf("verify staged CLI version: %w", err)
+	}
+	if strings.TrimSuffix(string(report), "\n") != "aiv "+version {
+		return fmt.Errorf("staged CLI does not report aiv %s", version)
 	}
 	return nil
 }

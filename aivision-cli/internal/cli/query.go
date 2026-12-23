@@ -524,30 +524,50 @@ func querySpan(args []string) error {
 	}
 }
 
+const spanListUsage = "aiv query span list [flags] <trace-id> <span-id> [<span-id>...]"
+
 // querySpanList posts trace/{id}/spans with the given span ids (batch endpoint).
 func querySpanList(args []string) error {
 	fs := flag.NewFlagSet("query span list", flag.ContinueOnError)
+	fs.Usage = func() {
+		fmt.Fprintln(fs.Output(), "Usage: "+spanListUsage)
+		fmt.Fprintln(fs.Output(), "Use aiv query trace get <trace-id> to find span IDs.")
+		fs.PrintDefaults()
+	}
 	c := registerCommon(fs)
 	c.noTime = true
-	leading, rest := splitLeadingPos(args)
-	if err := fs.Parse(rest); err != nil {
+	// Validate every format, even if a later --format or --output overrides it.
+	var formats varFlags
+	fs.Lookup("format").Value = &formats
+	fs.Lookup("output").Value = &formats
+	flags, pos := splitInterspersedFlags(fs, args)
+	if err := fs.Parse(flags); err != nil {
 		return err
 	}
-	pos := append(leading, fs.Args()...)
+	for _, format := range formats {
+		if !strings.EqualFold(format, "table") && !strings.EqualFold(format, "json") {
+			return fmt.Errorf("query span list: --format and --output require table or json")
+		}
+		c.format = format
+	}
 	if len(pos) < 1 {
-		return fmt.Errorf("usage: aiv query span list <trace-id> [span-id...] [flags]")
+		return fmt.Errorf("usage: %s", spanListUsage)
 	}
 	traceID := pos[0]
 	spanIDs := pos[1:]
 	if len(spanIDs) == 0 {
 		return fmt.Errorf("query span list: the spans endpoint is batch-by-id; pass at least one <span-id> (or use: query trace get %s)", traceID)
 	}
-	cl, err := c.client()
-	if err != nil {
+	body := make(map[string]any)
+	if err := applyParams(body, c.params); err != nil {
 		return err
 	}
-	body := map[string]any{"spanIds": spanIDs}
-	if err := applyParams(body, c.params); err != nil {
+	if _, exists := body["spanIds"]; exists {
+		return fmt.Errorf("query span list: pass span IDs as arguments, not via --param spanIds")
+	}
+	body["spanIds"] = spanIDs
+	cl, err := c.client()
+	if err != nil {
 		return err
 	}
 	data, err := cl.Post(context.Background(), cl.AgentURL("trace/"+url.PathEscape(traceID)+"/spans"), body)
@@ -1265,7 +1285,7 @@ Usage:
   aiv query trace get <trace-id> [--format json]
   aiv query trace export <dir> [--limit N] [--filename-pattern '{trace_id}.json']
   aiv query trace metrics [--since 24h] [--bucket minute|hour|day] [--group-by model|provider]
-  aiv query span list <trace-id> [<span-id>...]
+  ` + spanListUsage + `
   aiv query span get <trace-id> <span-id>
   aiv query session list [--limit 20]
   aiv query session get <session-id>
@@ -1314,7 +1334,7 @@ until=now.
 Examples:
   aiv query trace list --since 1h --limit 5
   aiv query trace get TRACE_ID --format json
-  aiv query span list TRACE_ID
+  aiv query span list TRACE_ID SPAN_ID
   aiv query session list --profile work
   aiv query trace list --agent-product Codex --format json
 `

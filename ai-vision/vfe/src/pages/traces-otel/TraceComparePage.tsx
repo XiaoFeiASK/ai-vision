@@ -1190,6 +1190,7 @@ function DeltaCard({
 
 function CompareScene({
   model,
+  fallback,
   traceA,
   traceB,
   sourceSpans,
@@ -1197,7 +1198,8 @@ function CompareScene({
   from,
   to,
 }: {
-  model: CompareModel
+  model: CompareModel | null
+  fallback: ReactNode
   traceA: string
   traceB: string
   sourceSpans: Record<"A" | "B", OTelSpan[]>
@@ -1234,7 +1236,6 @@ function CompareScene({
     if (call) setHoveredCall(null)
   }
   const [selectedCall, setSelectedCall] = useState<CallSelection | null>(null)
-  const allCalls = [...model.sideA.calls, ...model.sideB.calls]
   // Seed the default once for this pair; background updates must not hide an
   // existing selection or overwrite the user's current visibility choice.
   const [callVisibility, setCallVisibility] = useState<CallVisibility>({
@@ -1244,6 +1245,18 @@ function CompareScene({
     decision: true,
     mcp: showMcpInitially,
   })
+  if (!model) {
+    if (hoveredCall) setHoveredCall(null)
+    if (focusedCall) setFocusedCall(null)
+    return fallback
+  }
+  if (selectedCall) {
+    const side = selectedCall.side === "A" ? model.sideA : model.sideB
+    if (!side.calls.some((call) => call.spanId === selectedCall.spanId)) {
+      setSelectedCall(null)
+    }
+  }
+  const allCalls = [...model.sideA.calls, ...model.sideB.calls]
   const callCounts = allCalls.reduce(
     (counts, call) => {
       counts[call.group] += 1
@@ -1677,28 +1690,6 @@ export function TraceComparePage() {
         <p>{t("traceCompare.missingParams")}</p>
       </div>
     )
-  } else if (model && detailA && detailB) {
-    body = (
-      <CompareScene
-        key={JSON.stringify([
-          spaceId,
-          agentProduct,
-          agentUuid,
-          traceA,
-          traceB,
-          showMcpInitially,
-          from,
-          to,
-        ])}
-        model={model}
-        traceA={traceA}
-        traceB={traceB}
-        sourceSpans={{ A: detailA.spans, B: detailB.spans }}
-        showMcpInitially={showMcpInitially}
-        from={from}
-        to={to}
-      />
-    )
   } else if (loading) {
     body = (
       <div
@@ -1753,7 +1744,25 @@ export function TraceComparePage() {
           ← {t("traceCompare.back")}
         </Button>
       </div>
-      {body}
+      <CompareScene
+        key={JSON.stringify([
+          spaceId,
+          agentProduct,
+          agentUuid,
+          traceA,
+          traceB,
+          showMcpInitially,
+          isCustom ? [from, to] : timeRange,
+        ])}
+        model={model}
+        fallback={body}
+        traceA={traceA}
+        traceB={traceB}
+        sourceSpans={{ A: detailA?.spans ?? [], B: detailB?.spans ?? [] }}
+        showMcpInitially={showMcpInitially}
+        from={from}
+        to={to}
+      />
     </div>
   )
 }

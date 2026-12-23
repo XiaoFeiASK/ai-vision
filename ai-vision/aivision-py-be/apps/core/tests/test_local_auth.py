@@ -64,7 +64,7 @@ class LocalAuthAPITests(TestCase):
         details = public + "?view=checkout"
         with TemporaryDirectory() as directory:
             record = Path(directory) / "source-checkout"
-            record.write_text(f"feature/private\n{'a' * 40}\n")
+            record.write_text(f"feature/private\n{'a' * 40}\n", encoding="utf-8", newline="\n")
             self.enterContext(patch("aivision_backend.build_info.SOURCE_CHECKOUT_PATH", record))
             self.enterContext(patch.dict(os.environ, {"AIVISION_RELEASE_MANIFEST_BASE64": ""}))
             self.assertEqual(self.client.get(details).json()["data"]["source_checkout"], {})

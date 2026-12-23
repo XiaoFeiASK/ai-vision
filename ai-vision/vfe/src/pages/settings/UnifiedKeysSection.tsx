@@ -68,7 +68,11 @@ interface UnifiedKeysSectionProps {
   canCreateKey?: boolean
   canManageKey?: boolean
   canRevealKey?: boolean
-  onReveal?: (credentialId: number, title: string) => void
+  onReveal?: (
+    credentialId: number,
+    title: string,
+    trigger: HTMLButtonElement
+  ) => void
   onCopy?: (text: string, key: string) => void
   copyState?: string | null
 }
@@ -424,7 +428,13 @@ export default function UnifiedKeysSection({
                             variant="outline"
                             size="sm"
                             className="h-7 rounded-full px-3 text-xs font-normal"
-                            onClick={() => onReveal?.(credential.id, label)}
+                            onClick={(event) =>
+                              onReveal?.(
+                                credential.id,
+                                label,
+                                event.currentTarget
+                              )
+                            }
                           >
                             <Eye className="mr-1 size-3" />
                             {t("spaceSettings.keys.reveal")}

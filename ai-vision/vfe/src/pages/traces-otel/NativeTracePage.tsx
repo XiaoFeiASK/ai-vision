@@ -871,6 +871,7 @@ export default function NativeTracePage({
 
   const {
     data: sessionsData,
+    isPlaceholderData: sessionPagePlaceholder,
     isLoading: sessionQueryLoading,
     isError: sessionsError,
     error: sessionsQueryError,
@@ -1566,6 +1567,7 @@ export default function NativeTracePage({
   ]
 
   const activeMeta = view === "trace" ? meta : sessionMeta
+  const activeResponse = view === "trace" ? tracesResp : sessionResponse
   const activeListLoading = view === "trace" ? isLoading : sessionsLoading
   const activeRowCount = view === "trace" ? traces.length : sessions.length
   const activeDisplayError =
@@ -1580,10 +1582,10 @@ export default function NativeTracePage({
   // A refresh can shrink the result set. Only a settled response for the
   // current selection can move us back to its last confirmed page.
   if (
-    view === "trace" &&
     listEnabled &&
-    !tracePagePlaceholder &&
-    tracesResp?.data.length === 0 &&
+    !activeRetention.isStale &&
+    !(view === "trace" ? tracePagePlaceholder : sessionPagePlaceholder) &&
+    activeResponse?.data.length === 0 &&
     hasPaginationMeta &&
     page > activeMeta.totalPages
   ) {
@@ -1592,7 +1594,9 @@ export default function NativeTracePage({
   const showPagination =
     !thresholdErrors.length &&
     !activeDisplayError &&
-    (activeListLoading ? hasPaginationMeta : activeRowCount > 0)
+    (activeListLoading || (page > 1 && activeRowCount === 0)
+      ? hasPaginationMeta
+      : activeRowCount > 0)
   const hasActiveContentSearch =
     (traceSearch.type === "input" || traceSearch.type === "output") &&
     traceSearch.keyword.trim().length > 0

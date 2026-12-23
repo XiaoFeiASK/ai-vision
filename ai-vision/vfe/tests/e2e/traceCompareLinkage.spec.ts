@@ -122,6 +122,66 @@ function searchRow(page: Page): Locator {
     .filter({ has: page.getByRole("cell", { name: /search-span/ }) })
 }
 
+test("refresh preserves visible calls and the selected MCP detail", async ({
+  page,
+}) => {
+  const fixture = await compareWithSearchCall(page, "en-US")
+  const row = searchRow(page)
+  const detail = page.getByText(
+    uiText("en-US", "traceCompare.selectedMcpTitle"),
+    { exact: true }
+  )
+  await row.click()
+  await expect(detail).toBeVisible()
+
+  const responses = ["side-a", "side-b"].map((side) =>
+    page.waitForResponse(`**/signoz/trace/${side}/detail*`)
+  )
+  await page
+    .getByRole("button", {
+      name: uiText("en-US", "common.refresh"),
+      exact: true,
+    })
+    .click()
+  await Promise.all(responses)
+  await expect(page.getByRole("checkbox", { name: /MCP/ })).toBeChecked()
+  await expect(row).toHaveAttribute("aria-selected", "true")
+  await expect(detail).toBeVisible()
+  expect(fixture.unexpected).toEqual([])
+})
+
+for (const target of ["hover", "focus"] as const) {
+  test(`auto-refresh clears timeline ${target} and restores the selected highlight`, async ({
+    page,
+  }) => {
+    await page.clock.install()
+    await page.addInitScript(() => {
+      localStorage.setItem("autoRefreshInterval", "30000")
+    })
+    await page.emulateMedia({ reducedMotion: "reduce" })
+    await compareWithSearchCall(page, "en-US", { width: 1280, height: 900 })
+    const selected = page.locator('[data-call-marker="A3"]')
+    const temporary = page.locator('[data-call-marker="A1"]')
+    await selected.click()
+    await page.mouse.move(1, 1)
+    await temporary[target]()
+    await expect(temporary).toHaveAttribute("data-active", "true")
+
+    const gate = Promise.withResolvers<void>()
+    await page.route("**/signoz/trace/side-b/detail*", async (route) => {
+      await gate.promise
+      await route.fallback()
+    })
+    await page.clock.fastForward(30_000)
+    await expect(temporary).toHaveCount(0)
+    await page.mouse.move(1, 1)
+    gate.resolve()
+    await expect(selected).toHaveAttribute("aria-pressed", "true")
+    await expect(selected).toHaveAttribute("data-active", "true")
+    await expect(temporary).toHaveAttribute("data-active", "false")
+  })
+}
+
 test("back from a direct comparison opens the scoped trace list", async ({
   page,
 }) => {

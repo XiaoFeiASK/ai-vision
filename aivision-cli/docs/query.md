@@ -159,8 +159,8 @@ aiv query span get <trace-id> <span-id>
 ```
 
 - `span list <traceId> <spanId>...` → `POST .../trace/{id}/spans`; at least one
-  span ID is required. Get the IDs from the trace detail, and put flags before
-  all positional IDs for batch requests.
+  span ID is required. Get the IDs from the trace detail. With v0.8.0, put flags
+  before all positional IDs for batch requests.
 - `span get <traceId> <spanId>` → `GET .../trace/{id}/span/{span_id}`
 
 For native detail and span reads, pass `--param from=<epoch-ms>` and
@@ -168,8 +168,14 @@ For native detail and span reads, pass `--param from=<epoch-ms>` and
 `--param agent_uuid=<Agent_UUID>` when selecting one instance. These commands
 do not forward `--since` / `--until`.
 
-For `span get`, flags can appear before, after or between the two IDs. Unknown
-flags, missing flag values and extra IDs fail before sending a request.
+Both `span list` and `span get` accept flags before, after or between IDs.
+An option that takes a value cannot be followed by another registered
+option, a help flag or the `--` delimiter in place of its value. To pass an
+option name literally, use the equals form, for example `--fields=--format`.
+Use `--` before positional IDs that start with a dash. For `span get`, supply
+exactly one trace ID and one span ID. For `span list`, each `--format` or
+`--output` must specify `table` or `json`. Supply span IDs as positional
+arguments. The CLI rejects `--param spanIds=...` before sending a request.
 
 ### Sessions
 

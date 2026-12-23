@@ -1,5 +1,5 @@
 import { writeClipboardText } from "@/lib/clipboard"
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { Navigate, useNavigate, useSearchParams } from "react-router-dom"
@@ -19,7 +19,12 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Skeleton } from "@/components/ui/skeleton"
-import { Sheet, SheetContent } from "@/components/ui/sheet"
+import {
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetTitle,
+} from "@/components/ui/sheet"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import {
   AlertDialog,
@@ -336,6 +341,7 @@ function SpaceSettingsPage() {
   const [pendingNameSave] = useState(() => pendingSpaceNameSaves.get(spaceId))
   const [copyState, setCopyState] = useState<string | null>(null)
   const [revealModal, setRevealModal] = useState<RevealModalState | null>(null)
+  const revealOpener = useRef<HTMLButtonElement | null>(null)
 
   // inline edit state for space name
   const [editingName, setEditingName] = useState(Boolean(pendingNameSave))
@@ -421,7 +427,8 @@ function SpaceSettingsPage() {
 
   const handleRevealCredential = async (
     credentialId: number,
-    title: string
+    title: string,
+    trigger: HTMLButtonElement
   ) => {
     try {
       const response = await api.post<{
@@ -430,6 +437,8 @@ function SpaceSettingsPage() {
         message?: string
       }>(`/spaces/${spaceId}/credentials/${credentialId}/reveal`)
       if (response.code === 0 && response.data) {
+        if (!trigger.isConnected) return
+        revealOpener.current = trigger
         setRevealModal({
           title,
           credential: response.data,
@@ -974,6 +983,13 @@ function SpaceSettingsPage() {
           onOpenChange={(open) => !open && setRevealModal(null)}
         >
           <SheetContent
+            onCloseAutoFocus={(event) => {
+              const trigger = revealOpener.current
+              revealOpener.current = null
+              if (!trigger?.isConnected) return
+              event.preventDefault()
+              trigger.focus({ preventScroll: true })
+            }}
             side="right"
             className="w-full max-w-[560px] overflow-y-auto p-0"
             showCloseButton={false}
@@ -987,17 +1003,18 @@ function SpaceSettingsPage() {
                         <KeyRound className="size-4" />
                         {t("spaceSettings.credentials.title")}
                       </div>
-                      <h3 className="mt-2 text-xl font-medium">
+                      <SheetTitle className="mt-2 text-xl font-medium">
                         {revealModal.title}
-                      </h3>
-                      <p className="mt-1 text-sm text-muted-foreground">
+                      </SheetTitle>
+                      <SheetDescription className="mt-1">
                         {t("spaceSettings.page.secretHint")}
-                      </p>
+                      </SheetDescription>
                     </div>
                     <Button
                       variant="ghost"
                       size="icon"
                       className="size-9 shrink-0 rounded-full"
+                      aria-label={t("common.close")}
                       onClick={() => setRevealModal(null)}
                     >
                       <X className="size-4" />

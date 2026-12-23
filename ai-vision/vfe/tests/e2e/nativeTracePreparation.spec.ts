@@ -427,6 +427,79 @@ test("partial summaries keep available facets and distinguish uncertain matches 
   await expect(page.getByText(warning)).toHaveCount(0)
 })
 
+async function openSecondSessionPage(page: Page) {
+  const { state, url, label, rows } = await preparationPage(page, "en-US", {
+    navigate: false,
+  })
+  state.code = 0
+  const pages: number[] = []
+  const result = { totalItems: 21 }
+  const sessions = Array.from({ length: result.totalItems }, (_, index) => ({
+    session_id: `fixture-${index + 1}`,
+    trace_count: 1,
+    last_activity: "2026-12-11T00:00:30Z",
+  }))
+  await page.route("**/signoz/sessions/list", (route) => {
+    const { page: current, limit } = route.request().postDataJSON()
+    pages.push(current)
+    const { totalItems } = result
+    const totalPages = Math.ceil(totalItems / limit)
+    return route.fulfill({
+      json: {
+        code: 0,
+        data: {
+          data: sessions.slice((current - 1) * limit, current * limit),
+          meta: { page: current, limit, totalItems, totalPages },
+        },
+      },
+    })
+  })
+  await page.route("**/signoz/sessions/io", (route) =>
+    route.fulfill({ json: { code: 0, data: { data: [] } } })
+  )
+  await page.goto(url)
+  await page
+    .getByRole("button", { name: label("traceLabels.session"), exact: true })
+    .click()
+  await expect(rows).toHaveCount(20)
+  await page
+    .getByRole("link", { name: label("common.next"), exact: true })
+    .click()
+  await expect(rows).toHaveCount(1)
+  await expect(rows.first()).toContainText("fixture-21")
+
+  const refresh = page.getByRole("button", {
+    name: label("common.refresh"),
+    exact: true,
+  })
+  sessions.pop()
+  return { result, pages, refresh, rows, label }
+}
+
+test("refreshing sessions after page two disappears reloads page one once", async ({
+  page,
+}) => {
+  const { result, pages, refresh, rows } = await openSecondSessionPage(page)
+  result.totalItems = 20
+  await refresh.click()
+  await expect(rows).toHaveCount(20)
+  expect(pages).toEqual([1, 2, 2, 1])
+})
+
+test("an empty session page within range keeps the previous page accessible", async ({
+  page,
+}) => {
+  const { pages, refresh, rows, label } = await openSecondSessionPage(page)
+  await refresh.click()
+  await expect(page.getByText(label("sessionFilters.emptyTitle"))).toBeVisible()
+  expect(pages).toEqual([1, 2, 2])
+  await page
+    .getByRole("link", { name: label("common.prev"), exact: true })
+    .click()
+  await expect(rows).toHaveCount(20)
+  expect(pages).toEqual([1, 2, 2, 1])
+})
+
 test("refreshing past the last confirmed page keeps the filters and recovers once", async ({
   page,
 }, testInfo) => {

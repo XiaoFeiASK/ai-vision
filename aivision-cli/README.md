@@ -832,7 +832,7 @@ If cleanup is interrupted, rerun the same command with the original selectors.
 | Command | What it does |
 |---|---|
 | `query trace list\|get\|export\|metrics` | List, fetch or export traces; aggregate the full time window with coverage. |
-| `query span list\|get` | List a trace's spans, or fetch one span. |
+| `query span list\|get` | Fetch spans by ID. Use `query trace get` to find span IDs. |
 | `query session list\|get\|io\|usage` | List/inspect agent sessions, their I/O and token usage. |
 | `query log list\|query\|export` | List, query (`--mode fieldsJson\|rawSql`) or export events. |
 | `query metric query` | Run a timeseries query (`--sql`, raw SQL). |
@@ -987,9 +987,27 @@ The kit preserves the input bytes in `original.vars.yaml` (0600). If the flag
 instead describes merging the file, omit it. Use only `upgrade.vars.yaml`
 with the existing installation.
 
-Older CLIs can use the target release's verified CLI and vars assets directly.
-Verify the staged CLI's `--version`, create a private six-key overlay from the
-release and use it with the original saved state and selectors.
+If the staged `--version` check times out or ends with a signal, preparation
+stops without publishing the kit. Check the diagnostic before retrying.
+
+- `release preparation timed out` means the shared 15-minute budget expired.
+  Check how long the release assets took to download.
+- `--version timed out` means the CLI check reached its own 30-second limit.
+  Check the deployment host's load.
+- For a signal, match the child PID and UTC failure time to host logs. On
+  macOS, look in Console for messages around that time containing the PID
+  or `aiv`. Include the target version, elapsed time and signal number when
+  reporting a failure. A signal alone does not identify the cause.
+
+For manual verification or an older CLI, use the same versioned Release for
+the manifest, database vars, checksums and CLI archive matching the deployment
+host's OS and architecture. Verify all three assets against `SHA256SUMS`.
+Check the manifest's repository, release tag and product version. Confirm
+that the five image digests and embedded manifest in the vars file match
+`release-manifest.json`. Extract the CLI in a fresh directory and confirm
+`./aiv --version` prints exactly `aiv <product_version>`. Stop if any check
+fails or the host blocks execution. Only then create the private six-key
+overlay described above and use it with the original saved state and selectors.
 
 After checking the upgraded instance and a retained Trace, finish installing
 the target CLI. Inspect `command -v aiv` and confirm the permanent binary

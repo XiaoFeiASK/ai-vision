@@ -1,5 +1,5 @@
 {
-  "product_version": "0.7.1",
+  "product_version": "0.8.0",
   "signoz": {
     "image": "ghcr.io/ob-labs/signoz-ob@sha256:750e3306eb8e4c27f64e030046dfee6c7675dcc6c7debbc75b97c4f02412491e",
     "source_sha": "a7bddc842a831c1417c22cdbf796984ef5e26d7b",
