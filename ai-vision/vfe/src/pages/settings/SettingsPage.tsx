@@ -1,5 +1,5 @@
 import { writeClipboardText } from "@/lib/clipboard"
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { Navigate, useNavigate, useSearchParams } from "react-router-dom"
@@ -114,6 +114,13 @@ function isSuccess<T>(response: unknown): response is { code: 0; data: T } {
     (response as Record<string, unknown>).code === 0
   )
 }
+
+type PendingSpaceNameSave = {
+  name: string
+  promise: Promise<boolean>
+}
+
+const pendingSpaceNameSaves = new Map<string, PendingSpaceNameSave>()
 
 // ── Page ──
 
@@ -321,25 +328,43 @@ function SpaceSettingsPage() {
     2: t("spaceSettings.roles.developer"),
     3: t("spaceSettings.roles.member"),
   }
-  const { currentSpace, refreshSpaces, loading: spaceLoading } = useSpace()
+  const { currentSpace, updateSpaceName, loading: spaceLoading } = useSpace()
   const { user, loading: userLoading } = useUser()
   const queryClient = useQueryClient()
   const [searchParams] = useSearchParams()
   const spaceId = currentSpace?.id ?? ""
+  const [pendingNameSave] = useState(() => pendingSpaceNameSaves.get(spaceId))
   const [copyState, setCopyState] = useState<string | null>(null)
   const [revealModal, setRevealModal] = useState<RevealModalState | null>(null)
 
   // inline edit state for space name
-  const [editingName, setEditingName] = useState(false)
-  const [nameValue, setNameValue] = useState("")
+  const [editingName, setEditingName] = useState(Boolean(pendingNameSave))
+  const [nameValue, setNameValue] = useState(pendingNameSave?.name ?? "")
   const [nameConfirmOpen, setNameConfirmOpen] = useState(false)
-  const [nameSaving, setNameSaving] = useState(false)
+  const [nameSaving, setNameSaving] = useState(Boolean(pendingNameSave))
+
+  useEffect(() => {
+    if (!pendingNameSave) return
+    let active = true
+    void pendingNameSave.promise.then((succeeded) => {
+      if (!active) return
+      setNameSaving(false)
+      if (succeeded) {
+        setEditingName(false)
+        setNameValue("")
+      }
+    })
+    return () => {
+      active = false
+    }
+  }, [pendingNameSave])
 
   const settingsQuery = useQuery({
     queryKey: ["settings", spaceId],
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       const response = await api.get<{ code: number; data: SpaceSettings }>(
-        `/spaces/${spaceId}/settings`
+        `/spaces/${spaceId}/settings`,
+        { signal }
       )
       if (!isSuccess<SpaceSettings>(response) || !response.data) {
         throw new Error(t("error.pageLoadFailed"))
@@ -462,6 +487,7 @@ function SpaceSettingsPage() {
   )
 
   const handleStartEditName = () => {
+    if (nameSaving) return
     setNameValue(settings?.name || "")
     setEditingName(true)
   }
@@ -472,7 +498,8 @@ function SpaceSettingsPage() {
   }
 
   const handleSaveName = () => {
-    if (nameConfirmOpen) return
+    if (nameConfirmOpen || nameSaving || pendingSpaceNameSaves.has(spaceId))
+      return
     const trimmed = nameValue.trim()
     if (!trimmed) {
       toast.error(t("spaceSettings.page.emptyName"))
@@ -490,27 +517,52 @@ function SpaceSettingsPage() {
   }
 
   const executeNameSave = async () => {
+    if (nameSaving || pendingSpaceNameSaves.has(spaceId)) return
+    const targetSpaceId = spaceId
     const trimmed = nameValue.trim()
-    setNameSaving(true)
     setNameConfirmOpen(false)
-    try {
-      const res = await api.patch<{ code: number; message?: string }>(
-        `/spaces/${spaceId}/settings`,
-        { name: trimmed }
-      )
-      if (res.code === 0) {
-        toast.success(t("spaceSettings.page.nameUpdated"))
-        setEditingName(false)
-        queryClient.invalidateQueries({ queryKey: ["settings", spaceId] })
-        refreshSpaces()
-      } else {
+    setNameSaving(true)
+    const savePromise = (async () => {
+      try {
+        const res = await api.patch<{ code: number; message?: string }>(
+          `/spaces/${targetSpaceId}/settings`,
+          { name: trimmed }
+        )
+        if (res.code === 0) {
+          toast.success(t("spaceSettings.page.nameUpdated"))
+          updateSpaceName(targetSpaceId, trimmed)
+          queryClient.setQueryData<unknown>(
+            ["settings", targetSpaceId],
+            (current: unknown) =>
+              isSuccess<SpaceSettings>(current)
+                ? { ...current, data: { ...current.data, name: trimmed } }
+                : current
+          )
+          queryClient.invalidateQueries({
+            queryKey: ["settings", targetSpaceId],
+          })
+          return true
+        }
         toast.error(res.message || t("spaceSettings.page.updateFailed"))
+        return false
+      } catch (err) {
+        const msg = extractServerMessage(err)
+        toast.error(msg || t("spaceSettings.page.networkError"))
+        return false
       }
-    } catch (err) {
-      const msg = extractServerMessage(err)
-      toast.error(msg || t("spaceSettings.page.networkError"))
-    } finally {
-      setNameSaving(false)
+    })()
+    pendingSpaceNameSaves.set(targetSpaceId, {
+      name: trimmed,
+      promise: savePromise,
+    })
+    const succeeded = await savePromise
+    if (pendingSpaceNameSaves.get(targetSpaceId)?.promise === savePromise) {
+      pendingSpaceNameSaves.delete(targetSpaceId)
+    }
+    setNameSaving(false)
+    if (succeeded) {
+      setEditingName(false)
+      setNameValue("")
     }
   }
 

@@ -28,6 +28,7 @@ type SpaceContextState = {
   error: string | null
   switchSpace: (space: Space) => void
   refreshSpaces: () => Promise<void>
+  updateSpaceName: (spaceId: string, name: string) => void
 }
 
 const SpaceContext = createContext<SpaceContextState | undefined>(undefined)
@@ -67,13 +68,16 @@ export function SpaceProvider({ children }: { children: ReactNode }) {
   const spaceSwitchRef = useRef(false)
   const pendingSpaceSync = useRef(false)
   const routeSpaceMismatch = useRef(false)
+  const spacesRequestVersion = useRef(0)
 
   const fetchSpaces = useCallback(async () => {
+    const requestVersion = ++spacesRequestVersion.current
     setLoading(true)
     setError(null)
 
     try {
       const res = await spaceApi.list()
+      if (requestVersion !== spacesRequestVersion.current) return
       const items = res.data.items
       setSpaces(items)
 
@@ -107,10 +111,13 @@ export function SpaceProvider({ children }: { children: ReactNode }) {
       setCurrentSpace(chosen)
       if (chosen) localStorage.setItem(STORAGE_KEY, chosen.id)
     } catch (err) {
+      if (requestVersion !== spacesRequestVersion.current) return
       setError("appState.spacesFailed")
       console.error("Failed to fetch spaces:", err)
     } finally {
-      setLoading(false)
+      if (requestVersion === spacesRequestVersion.current) {
+        setLoading(false)
+      }
     }
   }, [])
 
@@ -216,6 +223,15 @@ export function SpaceProvider({ children }: { children: ReactNode }) {
     localStorage.setItem(STORAGE_KEY, space.id)
   }, [])
 
+  const updateSpaceName = useCallback((spaceId: string, name: string) => {
+    spacesRequestVersion.current += 1
+    const rename = (space: Space) =>
+      space.id === spaceId ? { ...space, name } : space
+    setSpaces((previous) => previous.map(rename))
+    setCurrentSpace((previous) => (previous ? rename(previous) : previous))
+    setLoading(false)
+  }, [])
+
   const requestedSpaceId =
     getSpaceIdFromDashboardPath(location.pathname, location.search) ||
     (shouldSyncSpaceUrl(location.pathname)
@@ -256,6 +272,7 @@ export function SpaceProvider({ children }: { children: ReactNode }) {
         error,
         switchSpace,
         refreshSpaces: fetchSpaces,
+        updateSpaceName,
       }}
     >
       {children}
