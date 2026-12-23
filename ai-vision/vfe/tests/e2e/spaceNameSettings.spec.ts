@@ -454,3 +454,202 @@ test("a delayed Alpha save response preserves Beta's name draft", async ({
   await expect(page).toHaveURL(/[?&]spaceId=space-a(?:&|$)/)
   await expect(settings.getByText(renamedAlpha, { exact: true })).toBeVisible()
 })
+
+for (const scenario of [
+  {
+    label: "rename response first with stale list data",
+    releaseRenameFirst: true,
+    staleListName: true,
+  },
+  {
+    label: "list response first",
+    releaseRenameFirst: false,
+    staleListName: false,
+  },
+] as const) {
+  test(`creating a Space stays available when a rename completes (${scenario.label})`, async ({
+    page,
+  }) => {
+    const language = "en-US"
+    const tr = (key: string) => uiText(language, key)
+    const spacesPath = "/api/v1/spaces"
+    const alphaName = "Alpha review space"
+    const betaName = "Beta review space"
+    const gammaName = "Gamma review space"
+    const renamedAlpha = "Renamed Alpha review space"
+    const alpha = makeSpace("space-a", alphaName)
+    const beta = makeSpace("space-b", betaName)
+    const gamma = makeSpace("space-c", gammaName)
+    const patches: { path: string; body: unknown }[] = []
+    let listRequests = 0
+    let signalRenameResponseReady!: () => void
+    const renameResponseReady = new Promise<void>((resolve) => {
+      signalRenameResponseReady = resolve
+    })
+    let releaseRenameResponse!: () => void
+    const renameResponseGate = new Promise<void>((resolve) => {
+      releaseRenameResponse = resolve
+    })
+    let signalListRequestStarted!: () => void
+    const listRequestStarted = new Promise<void>((resolve) => {
+      signalListRequestStarted = resolve
+    })
+    let releaseListResponse!: () => void
+    const listResponseGate = new Promise<void>((resolve) => {
+      releaseListResponse = resolve
+    })
+
+    await prepare(page, language)
+    await mcpPage(page, { navigate: false, multipleScopes: true })
+    await page.route(`**${spacesPath}`, async (route) => {
+      const request = route.request()
+      if (request.method() === "POST") {
+        return route.fulfill({
+          status: 201,
+          json: success(gamma).json,
+        })
+      }
+      if (request.method() !== "GET") {
+        return route.fulfill({
+          status: 405,
+          json: { code: 405, message: "Method not allowed" },
+        })
+      }
+      listRequests += 1
+      if (listRequests === 1) {
+        return route.fulfill(success({ items: [alpha, beta] }))
+      }
+      signalListRequestStarted()
+      await listResponseGate
+      const listAlpha =
+        scenario.staleListName && alpha.name !== alphaName
+          ? { ...alpha, name: alphaName }
+          : alpha
+      return route.fulfill(success({ items: [listAlpha, beta, gamma] }))
+    })
+    for (const space of [alpha, beta, gamma]) {
+      await page.route(`**${spacesPath}/${space.space_id}/members`, (route) =>
+        route.fulfill(success({ items: [], total: 0, role: space.role }))
+      )
+    }
+    await page.route(`**${spacesPath}/space-b/settings`, (route) =>
+      route.fulfill(success(beta))
+    )
+    await page.route(`**${spacesPath}/space-c/settings`, (route) =>
+      route.fulfill(success(gamma))
+    )
+    await page.route(`**${spacesPath}/space-c`, (route) =>
+      route.fulfill(success(gamma))
+    )
+    await page.route(`**${spacesPath}/space-a/settings`, async (route) => {
+      const request = route.request()
+      if (request.method() === "GET") return route.fulfill(success(alpha))
+      if (request.method() === "PATCH") {
+        patches.push({
+          path: new URL(request.url()).pathname,
+          body: request.postDataJSON(),
+        })
+        alpha.name = request.postDataJSON().name
+        signalRenameResponseReady()
+        await renameResponseGate
+        return route.fulfill(success(alpha))
+      }
+      return route.fulfill({
+        status: 405,
+        json: { code: 405, message: "Method not allowed" },
+      })
+    })
+    await page.route("**/api/v2/spaces/space-c/agents", (route) =>
+      route.fulfill(
+        success({
+          agents: [
+            {
+              uuid: "agent",
+              agent_product: "Codex",
+              agent_name: "Codex",
+              runtime_type: "codex",
+              category: "agent",
+            },
+          ],
+          agent_types: [],
+        })
+      )
+    )
+
+    await page.goto("/settings?spaceId=space-a")
+    const settings = page.getByRole("tabpanel", {
+      name: tr("spaceSettings.page.basic"),
+    })
+    const nameInput = settings.getByRole("textbox", {
+      name: tr("spaceSettings.page.spaceName"),
+    })
+    const renameDialog = page.getByRole("alertdialog", {
+      name: tr("spaceSettings.page.confirmRename"),
+    })
+
+    await expect(settings.getByText(alphaName, { exact: true })).toBeVisible()
+    await settings
+      .getByRole("button", { name: tr("spaceSettings.page.editSpaceName") })
+      .click()
+    await nameInput.fill(renamedAlpha)
+    await settings
+      .getByRole("button", { name: tr("common.save"), exact: true })
+      .click()
+    await renameDialog
+      .getByRole("button", { name: tr("spaceSettings.page.confirmUpdate") })
+      .click()
+    await renameResponseReady
+
+    await page.getByRole("button", { name: alphaName, exact: true }).click()
+    await page
+      .getByRole("menuitem", { name: tr("spaceSelector.create"), exact: true })
+      .click()
+    const createDialog = page.getByRole("dialog", {
+      name: tr("spaceSelector.create"),
+    })
+    await createDialog.getByLabel(tr("spaceSelector.name")).fill(gammaName)
+    const createResponse = page.waitForResponse(
+      (response) =>
+        new URL(response.url()).pathname === spacesPath &&
+        response.request().method() === "POST"
+    )
+    await createDialog
+      .getByRole("button", {
+        name: tr("spaceSelector.createAction"),
+        exact: true,
+      })
+      .click()
+    await createResponse
+    await listRequestStarted
+
+    if (scenario.releaseRenameFirst) {
+      releaseRenameResponse()
+      await expect(
+        page.getByText(tr("spaceSettings.page.nameUpdated"))
+      ).toBeVisible()
+      releaseListResponse()
+    } else {
+      releaseListResponse()
+      await expect(page.getByText(tr("spaceSelector.created"))).toBeVisible()
+      releaseRenameResponse()
+      await expect(
+        page.getByText(tr("spaceSettings.page.nameUpdated"))
+      ).toBeVisible()
+    }
+
+    await expect(page).toHaveURL(/[?&]spaceId=space-c(?:&|$)/)
+    await expect(settings.getByText(gammaName, { exact: true })).toBeVisible()
+    await expect(page.getByTitle(gammaName)).toBeVisible()
+    await page.getByRole("button", { name: gammaName, exact: true }).click()
+    await expect(
+      page.getByRole("menuitem", { name: renamedAlpha, exact: true })
+    ).toBeVisible()
+    await page.keyboard.press("Escape")
+    expect(patches).toEqual([
+      {
+        path: `${spacesPath}/space-a/settings`,
+        body: { name: renamedAlpha },
+      },
+    ])
+  })
+}

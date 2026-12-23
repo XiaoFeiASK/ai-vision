@@ -69,16 +69,26 @@ export function SpaceProvider({ children }: { children: ReactNode }) {
   const pendingSpaceSync = useRef(false)
   const routeSpaceMismatch = useRef(false)
   const spacesRequestVersion = useRef(0)
+  const spaceNameVersion = useRef(0)
+  const confirmedSpaceNames = useRef(
+    new Map<string, { name: string; version: number }>()
+  )
 
   const fetchSpaces = useCallback(async () => {
     const requestVersion = ++spacesRequestVersion.current
+    const nameVersionAtStart = spaceNameVersion.current
     setLoading(true)
     setError(null)
 
     try {
       const res = await spaceApi.list()
       if (requestVersion !== spacesRequestVersion.current) return
-      const items = res.data.items
+      const items = res.data.items.map((space) => {
+        const confirmed = confirmedSpaceNames.current.get(space.id)
+        return confirmed && confirmed.version > nameVersionAtStart
+          ? { ...space, name: confirmed.name }
+          : space
+      })
       setSpaces(items)
 
       const pathname = window.location.pathname
@@ -224,12 +234,15 @@ export function SpaceProvider({ children }: { children: ReactNode }) {
   }, [])
 
   const updateSpaceName = useCallback((spaceId: string, name: string) => {
-    spacesRequestVersion.current += 1
+    spaceNameVersion.current += 1
+    confirmedSpaceNames.current.set(spaceId, {
+      name,
+      version: spaceNameVersion.current,
+    })
     const rename = (space: Space) =>
       space.id === spaceId ? { ...space, name } : space
     setSpaces((previous) => previous.map(rename))
     setCurrentSpace((previous) => (previous ? rename(previous) : previous))
-    setLoading(false)
   }, [])
 
   const requestedSpaceId =
