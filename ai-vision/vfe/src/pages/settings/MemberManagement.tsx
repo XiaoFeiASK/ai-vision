@@ -225,6 +225,7 @@ export default function MemberManagement() {
 
   const totalPages = Math.max(1, Math.ceil(filteredMembers.length / PAGE_SIZE))
   const safePage = Math.min(page, totalPages)
+  if (page !== safePage) setPage(safePage)
   const pagedMembers = filteredMembers.slice(
     (safePage - 1) * PAGE_SIZE,
     safePage * PAGE_SIZE

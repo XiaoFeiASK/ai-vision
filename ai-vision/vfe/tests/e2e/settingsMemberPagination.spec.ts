@@ -16,10 +16,8 @@ type FixtureMember = {
   is_owner: boolean
 }
 
-async function prepareMemberPage(page: Page, count: number) {
-  const language = "en-US"
-  const tr = (key: string) => uiText(language, key)
-  let members: FixtureMember[] = Array.from({ length: count }, (_, index) => ({
+function fixtureMember(index: number): FixtureMember {
+  return {
     user_uuid: index === 0 ? "reviewer" : `member-${index}`,
     name: index === 0 ? "Reviewer" : `Fixture Member ${index}`,
     email:
@@ -27,11 +25,20 @@ async function prepareMemberPage(page: Page, count: number) {
         ? "reviewer@example.invalid"
         : `member-${index}@example.invalid`,
     role: index === 0 ? 1 : 3,
-    joined_at: `2026-12-${String(index + 1).padStart(2, "0")}T00:00:00Z`,
+    joined_at: new Date(Date.UTC(2026, 11, index + 1)).toISOString(),
     avatar_url: null,
     account_status: "active",
     is_owner: index === 0,
-  }))
+  }
+}
+
+async function prepareMemberPage(page: Page, count: number) {
+  const language = "en-US"
+  const tr = (key: string) => uiText(language, key)
+  let members = Array.from({ length: count }, (_, index) =>
+    fixtureMember(index)
+  )
+  let nextMemberIndex = count
 
   await prepare(page, language)
   await mcpPage(page, { navigate: false, spaceType: 2, spaceRole: 1 })
@@ -56,6 +63,14 @@ async function prepareMemberPage(page: Page, count: number) {
       members = members.filter((member) => member.user_uuid !== userUuid)
       return route.fulfill(success({}))
     }
+    if (request.method() === "PATCH") {
+      const userUuid = path.split("/").pop()
+      const body = request.postDataJSON() as { role: number }
+      members = members.map((member) =>
+        member.user_uuid === userUuid ? { ...member, role: body.role } : member
+      )
+      return route.fulfill(success({}))
+    }
     if (request.method() === "GET") {
       return route.fulfill(
         success({ items: members, total: members.length, role: 1 })
@@ -64,13 +79,19 @@ async function prepareMemberPage(page: Page, count: number) {
     return route.fallback()
   })
 
-  return tr
+  return {
+    tr,
+    addMember: () => {
+      members = [...members, fixtureMember(nextMemberIndex)]
+      nextMemberIndex += 1
+    },
+  }
 }
 
 test("removing the only member on page 2 returns to the previous page", async ({
   page,
 }) => {
-  const tr = await prepareMemberPage(page, 21)
+  const { tr, addMember } = await prepareMemberPage(page, 21)
 
   await page.goto("/settings?spaceId=space-a&tab=members")
   await page
@@ -121,12 +142,41 @@ test("removing the only member on page 2 returns to the previous page", async ({
       { exact: true }
     )
   ).toHaveCount(0)
+
+  addMember()
+  const memberRow = page
+    .getByRole("row")
+    .filter({ has: page.getByText("Fixture Member 1", { exact: true }) })
+  await memberRow.getByRole("combobox").click()
+  await page
+    .getByRole("option", {
+      name: tr("spaceSettings.roles.developer"),
+      exact: true,
+    })
+    .click()
+  await page
+    .getByRole("alertdialog")
+    .getByRole("button", {
+      name: tr("spaceSettings.members.confirm"),
+      exact: true,
+    })
+    .click()
+  await expect(
+    page.getByText(
+      tr("spaceSettings.members.pagination")
+        .replace("{{count}}", "21")
+        .replace("{{page}}", "1")
+        .replace("{{pages}}", "2"),
+      { exact: true }
+    )
+  ).toBeVisible()
+  await expect(memberRow).toBeVisible()
 })
 
 test("shrinking from three pages clamps to page 2 and keeps navigation usable", async ({
   page,
 }) => {
-  const tr = await prepareMemberPage(page, 41)
+  const { tr } = await prepareMemberPage(page, 41)
 
   await page.goto("/settings?spaceId=space-a&tab=members")
   const next = page.getByRole("button", {
