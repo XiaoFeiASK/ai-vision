@@ -48,6 +48,7 @@ import {
 import { AlertDialogContent } from "@/components/dialogs/AlertDialogContent"
 import AddMemberSheet from "./AddMemberSheet"
 import { copyInvitationLink } from "./invitationClipboard"
+import { invitationErrorTranslationKey } from "./invitationErrors"
 
 // ── Types ──
 
@@ -266,9 +267,12 @@ export default function MemberManagement() {
       }
     } catch (reason) {
       toast.error(
-        reason instanceof Error
-          ? ownerError(reason.message)
-          : t("spaceSettings.invite.regenerateFailed")
+        t(
+          invitationErrorTranslationKey(
+            reason,
+            "spaceSettings.invite.regenerateFailed"
+          )
+        )
       )
     } finally {
       setInvitationAction(null)
@@ -290,9 +294,12 @@ export default function MemberManagement() {
       refreshMembers()
     } catch (reason) {
       toast.error(
-        reason instanceof Error
-          ? ownerError(reason.message)
-          : t("spaceSettings.invite.revokeFailed")
+        t(
+          invitationErrorTranslationKey(
+            reason,
+            "spaceSettings.invite.revokeFailed"
+          )
+        )
       )
     } finally {
       setInvitationAction(null)

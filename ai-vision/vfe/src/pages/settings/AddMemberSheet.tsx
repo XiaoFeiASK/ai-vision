@@ -6,6 +6,7 @@ import { toast } from "sonner"
 import { useSpace } from "@/contexts/SpaceContext"
 import { api } from "@/lib/api"
 import { copyInvitationLink } from "./invitationClipboard"
+import { invitationErrorTranslationKey } from "./invitationErrors"
 import { Button } from "@/components/ui/button"
 import {
   Dialog,
@@ -102,11 +103,12 @@ export default function AddMemberSheet({
       onSuccess?.()
     } catch (reason) {
       toast.error(
-        reason instanceof Error
-          ? t(`spaceSettings.owner.errors.${reason.message}`, {
-              defaultValue: reason.message,
-            })
-          : t("spaceSettings.invite.createFailed")
+        t(
+          invitationErrorTranslationKey(
+            reason,
+            "spaceSettings.invite.createFailed"
+          )
+        )
       )
     } finally {
       setSubmitting(false)
