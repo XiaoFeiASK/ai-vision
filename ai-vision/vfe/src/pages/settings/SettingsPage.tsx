@@ -340,12 +340,13 @@ function SpaceSettingsPage() {
   const { currentSpace, updateSpaceName, loading: spaceLoading } = useSpace()
   const { user, loading: userLoading } = useUser()
   const queryClient = useQueryClient()
-  const [searchParams] = useSearchParams()
+  const [searchParams, setSearchParams] = useSearchParams()
   const spaceId = currentSpace?.id ?? ""
   const [pendingNameSave] = useState(() => pendingSpaceNameSaves.get(spaceId))
   const [copyState, setCopyState] = useState<string | null>(null)
   const [revealModal, setRevealModal] = useState<RevealModalState | null>(null)
   const revealOpener = useRef<HTMLButtonElement | null>(null)
+  const pendingTabRef = useRef<string | null>(null)
 
   // inline edit state for space name
   const [editingName, setEditingName] = useState(Boolean(pendingNameSave))
@@ -368,6 +369,10 @@ function SpaceSettingsPage() {
       active = false
     }
   }, [pendingNameSave])
+
+  useEffect(() => {
+    pendingTabRef.current = null
+  }, [searchParams])
 
   const settingsQuery = useQuery({
     queryKey: ["settings", spaceId],
@@ -621,10 +626,17 @@ function SpaceSettingsPage() {
 
   const isBusinessSpace = settings.type === 2
   const requestedTab = searchParams.get("tab")
-  const defaultTab =
+  const activeTab =
     isBusinessSpace && (requestedTab === "members" || requestedTab === "logs")
       ? requestedTab
       : "info"
+  const handleTabChange = (value: string) => {
+    if (value === activeTab || pendingTabRef.current === value) return
+    pendingTabRef.current = value
+    const next = new URLSearchParams(searchParams)
+    next.set("tab", value)
+    setSearchParams(next)
+  }
 
   const userInfoCard = (
     <Card>
@@ -669,8 +681,7 @@ function SpaceSettingsPage() {
     </Card>
   )
 
-  const historicalImportCard =
-    settings &&
+  const historicalImportCard = settings &&
     canManageTelemetryImport({
       role: myRole,
       permissions: settings.permissions,
@@ -978,7 +989,7 @@ function SpaceSettingsPage() {
       <div className="flex flex-col gap-6 p-6">
         <h1 className="text-xl font-medium">{t("spaceSettings.page.title")}</h1>
 
-        <Tabs defaultValue={defaultTab}>
+        <Tabs value={activeTab} onValueChange={handleTabChange}>
           <TabsList variant="line">
             <TabsTrigger value="info">
               {t("spaceSettings.page.basic")}

@@ -133,14 +133,16 @@ async function fixture(
         if (name === "Tabs")
           return ({
             children,
+            value,
             defaultValue,
           }: {
             children: ReactNode
-            defaultValue: string
+            value?: string
+            defaultValue?: string
           }) =>
             createElement(
               tabsContext.Provider,
-              { value: defaultValue },
+              { value: value ?? defaultValue ?? "" },
               children
             )
         if (name === "TabsTrigger")
