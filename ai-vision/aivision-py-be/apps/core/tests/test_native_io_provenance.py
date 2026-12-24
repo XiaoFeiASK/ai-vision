@@ -78,8 +78,7 @@ class NativeIOProvenanceTests(SimpleTestCase):
         item, empty = result["data"]
         self.assertEqual(item["inputSource"]["traceId"], "first")
         self.assertEqual(item["inputSource"]["rule"], "session_first_trace/trace_root:root")
-        self.assertEqual(item["outputSource"]["traceId"], "last")
-        self.assertEqual(item["outputSource"]["rule"], "session_last_trace/trace_root:root")
+        self.assertIsNone(item["outputSource"])
         self.assertEqual(item["outputState"], "unfinished")
         self.assertIsNone(empty["outputSource"])
         self.assertEqual(empty["outputState"], "unknown")

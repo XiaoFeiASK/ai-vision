@@ -134,14 +134,18 @@ class BoundedSelectedTraceTests(SimpleTestCase):
             detail['spans'][0]['attributes']['langfuse.session.id'] = 'wanted'
         result = self.provider.get_session_io_batch(SessionIOBatchQuery(self.space, None, self.params, ['wanted']))
         self.assertEqual(result['data'][0]['inputSource']['traceId'], 'trace-0')
-        self.assertEqual(result['data'][0]['outputSource']['traceId'], 'trace-3')
+        self.assertIsNone(result['data'][0]['output'])
+        self.assertIsNone(result['data'][0]['outputSource'])
+        self.assertEqual(result['data'][0]['outputState'], 'unknown')
         self.assertEqual(self.source_ids(), ['trace-0', 'trace-3'])
 
     def test_session_io_reuses_dirty_endpoint_from_same_snapshot(self):
         self.mode = 'dirty'
         result = self.provider.get_session_io_batch(SessionIOBatchQuery(self.space, None, self.params, ['wanted']))
         self.assertEqual(result['data'][0]['inputSource']['traceId'], 'trace-0')
-        self.assertEqual(result['data'][0]['outputSource']['traceId'], 'trace-1')
+        self.assertIsNone(result['data'][0]['output'])
+        self.assertIsNone(result['data'][0]['outputSource'])
+        self.assertEqual(result['data'][0]['outputState'], 'unknown')
         self.assertEqual(self.source_ids(), ['trace-1'])
 
     def test_session_timestamp_aliases_keep_same_frozen_selection(self):

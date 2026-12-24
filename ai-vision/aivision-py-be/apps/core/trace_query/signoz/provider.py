@@ -1350,6 +1350,8 @@ class SignozTraceProvider:
             if trace is None:
                 return None, None
             root = next(span for span in trace["observations"] if span["id"] == trace["rootObservationId"])
+            if trace.get(field) is None:
+                return None, root
             derived = (trace.get("ioSources") or {}).get(field)
             if derived:
                 evidence = {"traceId": trace["id"], **derived}

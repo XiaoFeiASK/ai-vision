@@ -245,11 +245,13 @@ class PrimaryAgentIOTests(SimpleTestCase):
                     "call_id": "call_release",
                     "status": "completed",
                 },
-                {
-                    "type": "function_call_output",
-                    "call_id": "call_release",
-                    "output": "tool-result-is-not-an-answer",
-                },
+                (
+                    {
+                        "type": "function_call_output",
+                        "call_id": "call_release",
+                        "output": "tool-result-is-not-an-answer",
+                    },
+                ),
             ),
             (
                 "custom_tool_call",
@@ -260,15 +262,49 @@ class PrimaryAgentIOTests(SimpleTestCase):
                     "call_id": "call_custom_release",
                     "status": "completed",
                 },
+                (
+                    {
+                        "type": "custom_tool_call_output",
+                        "call_id": "call_custom_release",
+                        "output": "tool-result-is-not-an-answer",
+                    },
+                ),
+            ),
+            (
+                "tool_call",
                 {
-                    "type": "custom_tool_call_output",
-                    "call_id": "call_custom_release",
-                    "output": "tool-result-is-not-an-answer",
+                    "type": "tool_call",
+                    "name": "lookup_release",
+                    "arguments": '{"marker":"arguments-are-not-answers"}',
                 },
+                (),
+            ),
+            (
+                "tool_use",
+                {
+                    "type": "tool_use",
+                    "id": "call_tool_use_release",
+                    "name": "lookup_release",
+                    "input": {"marker": "arguments-are-not-answers"},
+                },
+                (),
+            ),
+            (
+                "web_search_call",
+                {
+                    "type": "web_search_call",
+                    "id": "ws_release",
+                    "status": "completed",
+                    "action": {
+                        "type": "search",
+                        "query": "arguments-are-not-answers",
+                    },
+                },
+                (),
             ),
         )
-        for tool_name, tool_call, tool_result in tool_cases:
-            pending_items = [preamble, tool_call, tool_result]
+        for tool_name, tool_call, tool_results in tool_cases:
+            pending_items = [preamble, tool_call, *tool_results]
             final_items = [*pending_items, final]
             for label, items, expected in (
                 ("pending", pending_items, None),
@@ -365,6 +401,7 @@ class PrimaryAgentIOTests(SimpleTestCase):
             "tool_use",
             "tool_call",
             "custom_tool_call",
+            "web_search_call",
         ):
             with self.subTest(finish_reason=finish_reason):
                 self.assert_views_leave_io_unresolved(
@@ -383,6 +420,80 @@ class PrimaryAgentIOTests(SimpleTestCase):
         self.assertEqual(final_trace["output"], "The workspace is ready.")
         self.assertEqual(final_trace["ioSources"]["output"]["spanId"], "agent")
 
+    def test_response_wrapper_preserves_non_final_message_markers(self):
+        preamble = "Checking the workspace."
+        tool_call = {
+            "name": "apply_release_note",
+            "input": '{"marker":"arguments-are-not-answers"}',
+            "call_id": "call_custom_release",
+        }
+        markers = (
+            ("custom_tool_call", {"custom_tool_call": tool_call}),
+            (
+                "function_call",
+                {"function_call": {"name": "lookup_release", "arguments": "{}"}},
+            ),
+            ("tool_call", {"tool_call": tool_call}),
+            ("tool_calls", {"tool_calls": [tool_call]}),
+            ("tool_use", {"tool_use": tool_call}),
+            (
+                "web_search_call",
+                {"web_search_call": {"status": "completed", "id": "ws_release"}},
+            ),
+            ("finish_reason", {"finish_reason": "custom_tool_call"}),
+            ("finishReason", {"finishReason": "tool_call"}),
+            ("stop_reason", {"stop_reason": "function_call"}),
+            ("stopReason", {"stopReason": "tool_use"}),
+        )
+        for marker_name, marker in markers:
+            pending_message = message("assistant", preamble, **marker)
+            pending_shapes = (
+                ("direct", [pending_message]),
+                (
+                    "response-object",
+                    {"object": "response", "output": [pending_message]},
+                ),
+                (
+                    "response-object-json",
+                    json.dumps({"object": "response", "output": [pending_message]}),
+                ),
+            )
+            for shape, output_messages in pending_shapes:
+                with self.subTest(
+                    marker=marker_name, shape=shape, state="pending"
+                ):
+                    self.assert_views_leave_io_unresolved(
+                        agent_tree(output_messages=output_messages)
+                    )
+
+            final_message = message("assistant", "The workspace is ready.")
+            for shape, output_value in (
+                ("direct", [pending_message, final_message]),
+                (
+                    "response-object",
+                    {"object": "response", "output": [pending_message, final_message]},
+                ),
+                (
+                    "response-object-json",
+                    json.dumps({
+                        "object": "response",
+                        "output": [pending_message, final_message],
+                    }),
+                ),
+            ):
+                with self.subTest(
+                    marker=marker_name, shape=shape, state="final"
+                ):
+                    trace = project_native_trace(
+                        agent_tree(agent_extra={"output.value": output_value}),
+                        project_id="space",
+                    )
+                    self.assertEqual(trace["output"], "The workspace is ready.")
+                    self.assertEqual(
+                        trace["ioSources"]["output"],
+                        {"spanId": "agent", "rule": OUTPUT_RULE},
+                    )
+
     def assert_views_leave_io_unresolved(self, detail):
         detail["spans"][0]["attributes"]["langfuse.session.id"] = "session-primary"
         trace = project_native_trace(detail, project_id="space")
@@ -398,6 +509,15 @@ class PrimaryAgentIOTests(SimpleTestCase):
         for preview in (trace_preview, session_preview):
             for field in ("input", "output", "inputSource", "outputSource"):
                 self.assertIsNone(preview[field])
+        for item in (
+            SignozTraceProvider._io_item("trace-primary", trace),
+            SignozTraceProvider._io_item(
+                "session-primary", trace, trace, session=True
+            ),
+        ):
+            for field in ("input", "output", "inputSource", "outputSource"):
+                self.assertIsNone(item[field])
+            self.assertEqual(item["outputState"], "unknown")
 
     def test_json_shaped_agent_answer_is_preserved_in_trace_and_session_previews(self):
         answer = '{"content":"Alice","score":95}'

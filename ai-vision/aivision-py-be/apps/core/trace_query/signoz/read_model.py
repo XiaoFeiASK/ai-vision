@@ -30,7 +30,7 @@ def projection_context(prices=None):
     # Previously truncated previews can lose the attachment descriptor needed
     # for redaction. Regenerate them from source before they can be reused.
     data = {
-        "semantics": "native-trace-summary-v30-responses-custom-tool-call",
+        "semantics": "native-trace-summary-v31-responses-tool-call-output",
         "prices": prices,
     }
     return hashlib.sha256(json.dumps(data, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()

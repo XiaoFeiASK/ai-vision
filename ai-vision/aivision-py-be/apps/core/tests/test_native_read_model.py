@@ -510,6 +510,7 @@ class ReadModelTests(SimpleTestCase):
             b'{"prices":[],"semantics":"native-trace-summary-v28-codex-preview"}',
             b'{"prices":[],"semantics":"native-trace-summary-v28-responses-final-output"}',
             b'{"prices":[],"semantics":"native-trace-summary-v29-pilot-semantics"}',
+            b'{"prices":[],"semantics":"native-trace-summary-v30-responses-custom-tool-call"}',
         ):
             with self.subTest(context=context):
                 self.payload["meta"]["projection_context"] = hashlib.sha256(context).hexdigest()
@@ -825,6 +826,7 @@ class ReadModelTests(SimpleTestCase):
             "native-trace-summary-v27-primary-agent-io",
             "native-trace-summary-v28-responses-final-output",
             "native-trace-summary-v29-pilot-semantics",
+            "native-trace-summary-v30-responses-custom-tool-call",
         ):
             with self.subTest(semantics=semantics):
                 old_context = hashlib.sha256(
