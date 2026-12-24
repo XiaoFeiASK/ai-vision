@@ -27,11 +27,18 @@ _RULES = {
     "output": "primary_agent_output_final_assistant",
 }
 _TEXT_PART_TYPES = (None, "text", "input_text", "output_text")
-_NON_FINAL_FINISH_REASONS = {"tool_calls", "function_call", "tool_use"}
+_NON_FINAL_FINISH_REASONS = {
+    "tool_calls",
+    "function_call",
+    "tool_use",
+    "tool_call",
+    "custom_tool_call",
+}
 _TOOL_CALL_PART_TYPES = (
     "tool_call",
     "tool_use",
     "function_call",
+    "custom_tool_call",
 )
 _NON_TEXT_OUTPUT_FIELDS = ("refusal", "reasoning", "reasoning_content", "attachments", "artifacts", "files")
 _LANGCHAIN_ROLES = {
@@ -344,6 +351,7 @@ def _langchain_message(item):
             "parts",
             "tool_calls",
             "function_call",
+            "custom_tool_call",
             "tool_call",
             "finish_reason",
             "finishReason",
@@ -440,7 +448,10 @@ def _valid_message(message):
 
 
 def _has_tool_call(message):
-    if any(message.get(key) not in (None, "", [], {}) for key in ("tool_calls", "function_call", "tool_call")):
+    if any(
+        message.get(key) not in (None, "", [], {})
+        for key in ("tool_calls", "function_call", "custom_tool_call", "tool_call")
+    ):
         return True
     for container in (message.get("parts"), message.get("content")):
         if isinstance(container, list) and any(
