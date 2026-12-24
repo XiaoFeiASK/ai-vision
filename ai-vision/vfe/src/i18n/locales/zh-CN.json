@@ -2542,8 +2542,7 @@
         "personalSpaceOnly": "个人空间仅支持所有者，请创建业务空间后再邀请成员",
         "permissionDenied": "你没有管理该空间成员的权限",
         "rateLimited": "操作过于频繁，请稍后重试",
-        "sessionExpired": "登录状态已失效，请重新登录后重试",
-        "spaceNotFound": "该空间已不存在"
+        "sessionExpired": "登录状态已失效，请重新登录后重试"
       },
       "title": "邀请成员加入「{{space}}」",
       "description": "输入一个或多个邮箱，以逗号、分号或空格分隔。",

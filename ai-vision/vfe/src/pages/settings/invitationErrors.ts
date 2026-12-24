@@ -9,7 +9,7 @@ const INVITATION_ERROR_MESSAGE_KEYS = new Map<string, string>([
   ],
   ["RATE_LIMITED", "spaceSettings.invite.errors.rateLimited"],
   ["SESSION_INVALID", "spaceSettings.invite.errors.sessionExpired"],
-  ["SPACE_NOT_FOUND", "spaceSettings.invite.errors.spaceNotFound"],
+  ["SPACE_NOT_FOUND", "error.spaceUnavailableTitle"],
   ["SPACE_PERMISSION_DENIED", "spaceSettings.invite.errors.permissionDenied"],
   ["SPACE_OWNER_REQUIRED", "spaceSettings.owner.errors.SPACE_OWNER_REQUIRED"],
   ["SPACE_OWNER_PROTECTED", "spaceSettings.owner.errors.SPACE_OWNER_PROTECTED"],

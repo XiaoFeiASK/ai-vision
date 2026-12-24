@@ -2550,8 +2550,7 @@
         "personalSpaceOnly": "Personal Spaces only allow the owner. Create a business Space to invite members",
         "permissionDenied": "You do not have permission to manage members of this Space",
         "rateLimited": "Too many attempts. Wait a moment and try again",
-        "sessionExpired": "Your session has expired. Sign in again and try again",
-        "spaceNotFound": "This Space no longer exists"
+        "sessionExpired": "Your session has expired. Sign in again and try again"
       },
       "title": "Invite members to {{space}}",
       "description": "Enter one or more email addresses. Separate them with commas, semicolons, or spaces.",

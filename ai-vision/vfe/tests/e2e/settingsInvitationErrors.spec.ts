@@ -204,7 +204,7 @@ const CREATE_ERRORS: MockError[] = [
   {
     key: "SPACE_NOT_FOUND",
     status: 404,
-    translationKey: "spaceSettings.invite.errors.spaceNotFound",
+    translationKey: "error.spaceUnavailableTitle",
   },
   {
     key: "FUTURE_INVITATION_ERROR",
