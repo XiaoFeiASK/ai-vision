@@ -2534,6 +2534,16 @@
     "invite": {
       "copied": "邀请链接已复制",
       "createFailed": "创建邀请失败",
+      "errors": {
+        "alreadyMember": "该邮箱已是该空间成员，无需重复邀请",
+        "alreadyPending": "该邮箱已有待接受的邀请，请重新生成链接或撤销现有邀请",
+        "invalid": "邀请已失效，请刷新列表后重试",
+        "invalidInput": "邀请信息无效，请检查邮箱地址和所选角色后重试",
+        "personalSpaceOnly": "个人空间仅支持所有者，请创建业务空间后再邀请成员",
+        "permissionDenied": "你没有管理该空间成员的权限",
+        "rateLimited": "操作过于频繁，请稍后重试",
+        "sessionExpired": "登录状态已失效，请重新登录后重试"
+      },
       "title": "邀请成员加入「{{space}}」",
       "description": "输入一个或多个邮箱，以逗号、分号或空格分隔。",
       "sending": "发送中…",

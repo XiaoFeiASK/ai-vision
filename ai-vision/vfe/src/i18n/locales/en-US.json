@@ -2542,6 +2542,16 @@
     "invite": {
       "copied": "Invitation link copied",
       "createFailed": "Failed to create invitation",
+      "errors": {
+        "alreadyMember": "This email is already a member of this Space",
+        "alreadyPending": "An invitation is already pending for this email. Generate a new link or revoke the existing invitation",
+        "invalid": "This invitation is no longer valid. Refresh the list and try again",
+        "invalidInput": "The invitation details are invalid. Check the email addresses and selected role, then try again",
+        "personalSpaceOnly": "Personal Spaces only allow the owner. Create a business Space to invite members",
+        "permissionDenied": "You do not have permission to manage members of this Space",
+        "rateLimited": "Too many attempts. Wait a moment and try again",
+        "sessionExpired": "Your session has expired. Sign in again and try again"
+      },
       "title": "Invite members to {{space}}",
       "description": "Enter one or more email addresses. Separate them with commas, semicolons, or spaces.",
       "sending": "Sending…",
