@@ -47,15 +47,9 @@ function parseUrlAgents(value: string | null): string[] {
     .filter(Boolean)
 }
 
-function selectionsEqual(a: string[], b: string[]): boolean {
-  if (a.length !== b.length) return false
-  const setB = new Set(b)
-  return a.every((item) => setB.has(item))
-}
-
 export default function ReceiptPage() {
   const { t } = useTranslation()
-  const { agents, agentTypes } = useAgent()
+  const { agents, agentTypes, loading: agentsLoading } = useAgent()
   const { user } = useUser()
   const { setCustomTime } = useTimeFilter()
   const [searchParams, setSearchParams] = useSearchParams()
@@ -93,60 +87,70 @@ export default function ReceiptPage() {
     [agents, agentTypes]
   )
 
-  // null = not yet initialized from URL/availableAgents
-  const [selectedProducts, setSelectedProducts] = useState<string[] | null>(
-    null
+  const agentsByProduct = useMemo(
+    () => new Map(availableAgents.map((agent) => [agent.agentProduct, agent])),
+    [availableAgents]
   )
 
-  // Initialize selection once agents load. Prefer URL filter; otherwise select first 4.
+  // null awaits initialization. An empty string means the user cleared the selection.
+  const [requestedFilter, setRequestedFilter] = useState<string | null>(null)
+  const agentParam = searchParams.get(URL_PARAM_AGENTS) ?? ""
+
   useEffect(() => {
-    if (selectedProducts !== null) return
-    if (availableAgents.length === 0) return
+    if (requestedFilter !== null || agentsLoading) return
+    const products = parseUrlAgents(agentParam)
+    if (products.length) {
+      const allAvailable = products.every((product) =>
+        agentsByProduct.has(product)
+      )
+      const initial = allAvailable ? products.join(",") : agentParam
+      startTransition(() => setRequestedFilter(initial))
+    } else if (availableAgents.length) {
+      const defaults = availableAgents
+        .slice(0, 4)
+        .map((agent) => agent.agentProduct)
+      startTransition(() => setRequestedFilter(defaults.join(",")))
+    }
+  }, [
+    requestedFilter,
+    agentsLoading,
+    agentParam,
+    availableAgents,
+    agentsByProduct,
+  ])
 
-    const urlAgents = parseUrlAgents(searchParams.get(URL_PARAM_AGENTS))
-    const validUrlAgents = urlAgents.filter((p) =>
-      availableAgents.some((a) => a.agentProduct === p)
-    )
-    const initial =
-      validUrlAgents.length > 0
-        ? validUrlAgents
-        : availableAgents.slice(0, 4).map((a) => a.agentProduct)
-    startTransition(() => setSelectedProducts(initial))
-  }, [availableAgents, searchParams, selectedProducts])
-
-  // Mirror selection back into the URL — replace, not push, to keep history clean.
   useEffect(() => {
-    if (selectedProducts === null) return
-    const currentParam = searchParams.get(URL_PARAM_AGENTS) ?? ""
-    const nextValue = selectedProducts.join(",")
-    if (currentParam === nextValue) return
-
+    if (requestedFilter === null || requestedFilter === agentParam) return
     const next = new URLSearchParams(searchParams)
-    if (nextValue) {
-      next.set(URL_PARAM_AGENTS, nextValue)
+    if (requestedFilter) {
+      next.set(URL_PARAM_AGENTS, requestedFilter)
     } else {
       next.delete(URL_PARAM_AGENTS)
     }
     setSearchParams(next, { replace: true })
-  }, [selectedProducts, searchParams, setSearchParams])
+  }, [requestedFilter, agentParam, searchParams, setSearchParams])
 
-  const selectedDescriptors = useMemo(() => {
-    if (selectedProducts === null) return []
-    const lookup = new Map(availableAgents.map((a) => [a.agentProduct, a]))
-    return selectedProducts
-      .map((p) => lookup.get(p))
-      .filter((a): a is ReceiptAgentDescriptor => Boolean(a))
-  }, [selectedProducts, availableAgents])
+  const { selectedDescriptors, unavailableProducts } = useMemo(() => {
+    const selectedDescriptors: ReceiptAgentDescriptor[] = []
+    const unavailableProducts: string[] = []
+    for (const product of parseUrlAgents(requestedFilter)) {
+      const agent = agentsByProduct.get(product)
+      if (agent) selectedDescriptors.push(agent)
+      else if (!agentsLoading) unavailableProducts.push(product)
+    }
+    return { selectedDescriptors, unavailableProducts }
+  }, [requestedFilter, agentsByProduct, agentsLoading])
+  const selectedProducts =
+    requestedFilter === null
+      ? null
+      : selectedDescriptors.map((agent) => agent.agentProduct)
 
   const { shares, totals, loading, errors, timeRange } = useReceiptData({
     selectedAgents: selectedDescriptors,
   })
 
   const handleSelectionChange = (next: string[]) => {
-    setSelectedProducts((prev) => {
-      if (prev !== null && selectionsEqual(prev, next)) return prev
-      return next
-    })
+    setRequestedFilter(next.join(","))
   }
 
   const rangeStart = useMemo(
@@ -200,6 +204,7 @@ export default function ReceiptPage() {
         <ReceiptToolbar
           availableAgents={availableAgents}
           selectedProducts={effectiveSelected}
+          unavailableProducts={unavailableProducts}
           onChange={handleSelectionChange}
           loading={loading}
           onSave={handleSave}
