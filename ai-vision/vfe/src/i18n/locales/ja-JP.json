@@ -928,7 +928,7 @@
           "invalid_input": "原因分析の入力が不足しているか無効です。原因分析のプロンプトが参照するフィールドを確認してください。",
           "invalid_response": "モデルが返した原因分析の結果の形式が無効です。",
           "judge_unavailable": "原因分析用のモデルを利用できません。",
-          "budget_exhausted": "今回の試行でモデルへのリクエスト数が上限に達しました。"
+          "budget_exhausted": "モデルへのリクエスト数が上限に達したため、原因分析を完了できませんでした。"
         },
         "advanced": "詳細設定",
         "attribution": "原因分析を有効化",
@@ -1892,6 +1892,9 @@
       "metricBad": "異常",
       "metricFailed": "診断失敗",
       "metricReason": "判定理由",
+      "attribution": "問題の原因",
+      "attributionReason": "原因と判断した理由",
+      "probabilityHelp": "モデルが今回の判定ラベルを生成したときの確率です。判定や原因分析の正確さを示すものではありません。",
       "title": "診断の詳細",
       "traceTime": "トレースの時刻",
       "triggerReasons": "実行の根拠",
