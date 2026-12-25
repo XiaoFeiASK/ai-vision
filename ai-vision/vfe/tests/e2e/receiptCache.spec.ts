@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test"
+import { expect, test, type Page } from "@playwright/test"
 import {
   guideAgent,
   guideFixture,
@@ -31,13 +31,33 @@ const summaries: Record<string, Record<string, number>> = {
     cache_creation_tokens: 80,
   },
   "codex.dashboard.summary": {
-    input_token_count: 50,
-    output_token_count: 10,
-    cached_token_count: 15,
+    input_tokens: 50,
+    output_tokens: 10,
+    cache_read_tokens: 15,
   },
 }
 
-test.beforeEach(async ({ page }) => {
+async function downloadReceipt(page: Page) {
+  // Inspect the text passed to the PNG rasterizer and wait for the download.
+  await page.evaluate(() => {
+    const serialize = XMLSerializer.prototype.serializeToString
+    XMLSerializer.prototype.serializeToString = function (node) {
+      if (
+        node instanceof SVGSVGElement &&
+        node.querySelector("foreignObject")
+      ) {
+        sessionStorage.setItem("receiptSvg", node.textContent ?? "")
+      }
+      return serialize.call(this, node)
+    }
+  })
+  const download = page.waitForEvent("download")
+  await page.getByRole("button", { name: "Save receipt" }).click()
+  expect((await download).suggestedFilename()).toMatch(/\.png$/)
+  return page.evaluate(() => sessionStorage.getItem("receiptSvg"))
+}
+
+async function openReceipt(page: Page, selection: string, writes = 80) {
   const state: FixtureState = { runs: 0, unexpected: [] }
   await page.addInitScript(() => localStorage.setItem("language", "en-US"))
   await page.route("**/api/**", async (route) => {
@@ -49,7 +69,11 @@ test.beforeEach(async ({ page }) => {
     if (url.pathname === `/api/v2/spaces/${guideSpace}/agents`) {
       return ok({ agents, agent_types: [] })
     }
-    const row = summaries[body?.queryKey]
+    const summary = summaries[body?.queryKey]
+    const row =
+      summary && "cache_creation_tokens" in summary
+        ? { ...summary, cache_creation_tokens: writes }
+        : summary
     if (url.pathname.endsWith("/signoz/query") && row) {
       return ok({
         queryKey: body.queryKey,
@@ -67,7 +91,8 @@ test.beforeEach(async ({ page }) => {
     )
     await route.fulfill({ status: result.status, json: result.body })
   })
-})
+  await page.goto(`/receipt?spaceId=${guideSpace}&agents=${selection}`)
+}
 
 for (const { selection, input, output, reads, writes } of [
   { selection: "ClaudeCode", input: 100, output: 20, reads: 0, writes: 80 },
@@ -82,7 +107,7 @@ for (const { selection, input, output, reads, writes } of [
   test(`${selection} receipt accounts for cache reads and writes separately`, async ({
     page,
   }) => {
-    await page.goto(`/receipt?spaceId=${guideSpace}&agents=${selection}`)
+    await openReceipt(page, selection)
     const expectMetric = async (label: string, value: number) => {
       const row = page.getByText(label, { exact: true }).locator("..")
       await expect(row.getByText(String(value), { exact: true })).toBeVisible()
@@ -92,5 +117,32 @@ for (const { selection, input, output, reads, writes } of [
     await expectMetric("Output tokens", output)
     await expectMetric("Cache write tokens", writes)
     await expectMetric("Cache read tokens", reads)
+    if (selection.includes("Codex")) {
+      const scope = "Cache writes reported by ClaudeCode"
+      await expect(page.getByText(scope, { exact: true })).toBeVisible()
+      expect(await downloadReceipt(page)).toContain(scope)
+    }
   })
 }
+
+test("Codex-only receipts omit unreported cache writes on screen and in the PNG", async ({
+  page,
+}) => {
+  await openReceipt(page, "Codex")
+  const total = page.getByText("Total tokens", { exact: true }).locator("+ p")
+  await expect(total).toHaveText("60")
+  await expect(page.getByText("Cache write tokens")).toHaveCount(0)
+  const svg = await downloadReceipt(page)
+  expect(svg).toContain("Cache read tokens15")
+  expect(svg).not.toContain("Cache write tokens")
+})
+
+test("explicitly reported zero cache writes remain visible", async ({
+  page,
+}) => {
+  await openReceipt(page, "ClaudeCode", 0)
+  await expect(
+    page.getByText("Cache write tokens").locator("+ span")
+  ).toHaveText("0")
+  expect(await downloadReceipt(page)).toContain("Cache write tokens0")
+})

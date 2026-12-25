@@ -18,6 +18,8 @@
  *   "native input" concept, so both families share one formula afterwards.
  */
 
+import { measurementNumber } from "@/components/bizcharts/helpers/measurements"
+
 export type ReceiptRuntimeFamily = "claude" | "codex"
 
 export interface NormalizedAgentRow {
@@ -27,6 +29,7 @@ export interface NormalizedAgentRow {
   nativeInput: number
   cacheRead: number
   cacheWrite: number
+  cacheWriteReported: boolean
   output: number
   totalTokens: number
   hitRate: number
@@ -66,12 +69,7 @@ export function getReceiptFamily(
 }
 
 function num(value: unknown): number {
-  if (typeof value === "number") return Number.isFinite(value) ? value : 0
-  if (typeof value === "string") {
-    const parsed = Number(value)
-    return Number.isFinite(parsed) ? parsed : 0
-  }
-  return 0
+  return measurementNumber(value) ?? 0
 }
 
 /**
@@ -92,13 +90,18 @@ export function normalizeRow(input: {
 
   let nativeInput: number
   let cacheRead: number
-  let cacheWrite: number
   let output: number
+
+  // An absent write contributes nothing to the sum, but is not a measured zero.
+  const reportedWrite =
+    family === "claude"
+      ? measurementNumber(safeRow.cache_creation_tokens)
+      : null
+  const cacheWrite = reportedWrite ?? 0
 
   if (family === "claude") {
     nativeInput = num(safeRow.input_tokens)
     cacheRead = num(safeRow.cache_read_tokens)
-    cacheWrite = num(safeRow.cache_creation_tokens)
     output = num(safeRow.output_tokens)
   } else {
     // codex.input_token_count includes the cached portion — subtract it back
@@ -106,7 +109,6 @@ export function normalizeRow(input: {
     const rawInput = num(safeRow.input_token_count ?? safeRow.input_tokens)
     cacheRead = num(safeRow.cached_token_count ?? safeRow.cache_read_tokens)
     nativeInput = Math.max(0, rawInput - cacheRead)
-    cacheWrite = 0
     output = num(safeRow.output_token_count ?? safeRow.output_tokens)
   }
 
@@ -121,6 +123,7 @@ export function normalizeRow(input: {
     nativeInput,
     cacheRead,
     cacheWrite,
+    cacheWriteReported: reportedWrite !== null,
     output,
     totalTokens,
     hitRate,

@@ -156,7 +156,8 @@ export function Receipt({
   hasError = false,
   loading = false,
 }: ReceiptProps) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const writeReporters = shares.filter((row) => row.cacheWriteReported)
   const [skeletonTimedOut, setSkeletonTimedOut] = useState(false)
   const handleTimeout = useCallback(() => setSkeletonTimedOut(true), [])
   const noData = totals.totalTokens === 0 && shares.length === 0
@@ -260,10 +261,23 @@ export function Receipt({
               label={t("receipt.cacheReadTokens")}
               value={formatNumber(totals.cacheRead)}
             />
-            <MetricRow
-              label={t("receipt.cacheWriteTokens")}
-              value={formatNumber(totals.cacheWrite)}
-            />
+            {writeReporters.length > 0 && (
+              <div>
+                <MetricRow
+                  label={t("receipt.cacheWriteTokens")}
+                  value={formatNumber(totals.cacheWrite)}
+                />
+                {writeReporters.length < shares.length && (
+                  <p className="text-xs [overflow-wrap:anywhere] text-zinc-600 dark:text-zinc-300">
+                    {t("receipt.cacheWriteScope", {
+                      agents: new Intl.ListFormat(i18n.resolvedLanguage).format(
+                        writeReporters.map((row) => row.agentProduct)
+                      ),
+                    })}
+                  </p>
+                )}
+              </div>
+            )}
             <MetricRow
               label={t("receipt.cacheHitRate")}
               value={formatPercent(totals.hitRate)}

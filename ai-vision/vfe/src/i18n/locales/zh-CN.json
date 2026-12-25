@@ -4757,6 +4757,7 @@
     "outputTokens": "输出 Token",
     "cacheReadTokens": "缓存读取 Token",
     "cacheWriteTokens": "缓存写入 Token",
+    "cacheWriteScope": "仅 {{agents}} 上报了缓存写入量",
     "cacheHitRate": "缓存命中率",
     "totalTokens": "Token 总计",
     "agentShare": "各 Agent 用量占比",

@@ -4770,6 +4770,7 @@
     "outputTokens": "出力 Token",
     "cacheReadTokens": "キャッシュ読み取り Token",
     "cacheWriteTokens": "キャッシュ書き込み Token",
+    "cacheWriteScope": "キャッシュ書き込みの報告元は {{agents}} のみです",
     "cacheHitRate": "キャッシュヒット率",
     "totalTokens": "Token 合計",
     "agentShare": "Agent ごとの使用量の割合",

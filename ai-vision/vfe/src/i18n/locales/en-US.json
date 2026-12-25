@@ -4770,6 +4770,7 @@
     "outputTokens": "Output tokens",
     "cacheReadTokens": "Cache read tokens",
     "cacheWriteTokens": "Cache write tokens",
+    "cacheWriteScope": "Cache writes reported by {{agents}}",
     "cacheHitRate": "Cache hit rate",
     "totalTokens": "Total tokens",
     "agentShare": "Usage share by Agent",
