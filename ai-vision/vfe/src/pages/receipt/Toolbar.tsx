@@ -82,7 +82,9 @@ export function ReceiptToolbar({
                   checked={checked}
                   onCheckedChange={() => toggle(agent.agentProduct)}
                 />
-                <span className="truncate">{agent.agentLabel}</span>
+                <span className="min-w-0 [overflow-wrap:anywhere]">
+                  {agent.agentLabel}
+                </span>
               </label>
             </li>
           )

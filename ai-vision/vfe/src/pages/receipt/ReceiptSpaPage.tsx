@@ -79,7 +79,8 @@ export default function ReceiptSpaPage() {
             user={receiptUser}
             loading={loading}
             hasError={errorCount > 0}
-            failedAgents={errorCount > 0 ? receipt.failedAgents : []}
+            unreportedAgents={receipt.unreportedAgents}
+            failedAgents={receipt.failedAgents}
             onRetry={receipt.retryAgent}
           />
         </div>

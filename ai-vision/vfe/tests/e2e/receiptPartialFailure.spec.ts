@@ -12,17 +12,23 @@ async function openReceipt(
     claudeControl,
     retryGate,
     standalone = false,
+    products = ["Codex", "ClaudeCode"],
+    summary,
   }: {
     claudeControl?: { allowRetry: boolean }
     retryGate?: Promise<void>
     standalone?: boolean
+    products?: string[]
+    summary?: (
+      product: string,
+      attempt: number
+    ) => Record<string, number | null> | null
   } = {}
 ) {
   const state: FixtureState = { runs: 0, unexpected: [] }
-  const requests: Record<string, AgentQueryPayload[]> = {
-    Codex: [],
-    ClaudeCode: [],
-  }
+  const requests: Record<string, AgentQueryPayload[]> = Object.fromEntries(
+    products.map((id) => [id, []])
+  )
   await page.addInitScript(() => localStorage.setItem("language", "en-US"))
   await page.route("**/api/**", async (route) => {
     const request = route.request()
@@ -36,35 +42,39 @@ async function openReceipt(
           uuid: product,
           agent_product: product,
           agent_name: product,
-          runtime_type: product.toLowerCase(),
+          runtime_type: product === "Codex" ? "codex" : "claudecode",
           category: "agent",
         })),
         agent_types: [],
       })
     }
-    const product = url.pathname.match(
-      /agent-products\/(Codex|ClaudeCode)\/signoz\/query$/
+    const encoded = url.pathname.match(
+      /agent-products\/([^/]+)\/signoz\/query$/
     )?.[1]
+    const product = encoded && decodeURIComponent(encoded)
     if (product && body?.queryKey.endsWith(".dashboard.summary")) {
       requests[product].push(body)
-      if (
+      const attempt = requests[product].length
+      const failClaude =
         product === "ClaudeCode" &&
-        (claudeControl
-          ? !claudeControl.allowRetry
-          : requests[product].length !== 2)
-      ) {
+        (claudeControl ? !claudeControl.allowRetry : attempt !== 2)
+      const row = summary
+        ? summary(product, attempt)
+        : failClaude
+          ? null
+          : {
+              input_tokens: product === "Codex" ? 100 : 20,
+              output_tokens: 20,
+              cache_read_tokens: 0,
+              cache_creation_tokens: 0,
+            }
+      if (!row) {
         return route.fulfill({
           status: 503,
           json: { code: 503, message: "Unavailable" },
         })
       }
       if (product === "ClaudeCode") await retryGate
-      const row = {
-        input_tokens: product === "Codex" ? 100 : 20,
-        output_tokens: 20,
-        cache_read_tokens: 0,
-        cache_creation_tokens: 0,
-      }
       return ok({
         queryKey: body.queryKey,
         columns: Object.keys(row).map((key) => ({ key, type: "number" })),
@@ -87,17 +97,7 @@ async function openReceipt(
   return requests
 }
 
-test("partial receipt exports known usage and retries only the unavailable Agent at the original bounds", async ({
-  page,
-}) => {
-  const requests = await openReceipt(page)
-  await expect(page.getByText("100.0%", { exact: true })).toBeVisible()
-  const coverage = "120 known tokens · 1 of 2 Agents loaded"
-  await expect(page.getByText(coverage)).toBeVisible()
-  await expect(page.getByText("Share of known usage")).toBeVisible()
-  const retry = page.getByRole("button", { name: "Retry ClaudeCode" })
-  await expect(retry.locator("..")).toHaveText("ClaudeCodeUnavailableRetry")
-
+async function downloadReceipt(page: Page) {
   // Inspect the actual SVG passed to the PNG rasterizer.
   await page.evaluate(() => {
     const serialize = XMLSerializer.prototype.serializeToString
@@ -114,7 +114,21 @@ test("partial receipt exports known usage and retries only the unavailable Agent
   const download = page.waitForEvent("download")
   await page.getByRole("button", { name: "Save receipt" }).click()
   expect((await download).suggestedFilename()).toMatch(/\.png$/)
-  const svg = await page.evaluate(() => sessionStorage.getItem("receiptSvg"))
+  return page.evaluate(() => sessionStorage.getItem("receiptSvg"))
+}
+
+test("partial receipt exports known usage and retries only the unavailable Agent at the original bounds", async ({
+  page,
+}) => {
+  const requests = await openReceipt(page)
+  await expect(page.getByText("100.0%", { exact: true })).toBeVisible()
+  const coverage = "120 known tokens · 1 of 2 Agents loaded"
+  await expect(page.getByText(coverage)).toBeVisible()
+  await expect(page.getByText("Share of known usage")).toBeVisible()
+  const retry = page.getByRole("button", { name: "Retry ClaudeCode" })
+  await expect(retry.locator("..")).toHaveText("ClaudeCodeUnavailableRetry")
+
+  const svg = await downloadReceipt(page)
   expect(svg).toContain(coverage)
   expect(svg).toContain("ClaudeCodeUnavailable")
   expect(svg).not.toContain("Retry")
@@ -207,4 +221,99 @@ test("the standalone receipt shows known coverage and retries only the failed Ag
   expect(requests.Codex).toHaveLength(codexRequests)
   expect(requests.ClaudeCode).toHaveLength(claudeRequests + 1)
   expect(requests.ClaudeCode.at(-1)!.timeRange).toEqual(lastClaudeBounds)
+})
+
+const missingUsage = {
+  input_tokens: null,
+  output_tokens: null,
+  cache_read_tokens: null,
+  request_count: 0,
+  total_sessions: 0,
+}
+const measured = {
+  input_tokens: 100,
+  output_tokens: 20,
+  cache_read_tokens: 0,
+  cache_creation_tokens: 80,
+}
+
+test("unknown usage and a failed query cannot produce or export a zero receipt", async ({
+  page,
+}) => {
+  await openReceipt(page, {
+    summary: (product) => (product === "Codex" ? missingUsage : null),
+  })
+  await expect(page.getByText("Not reported", { exact: true })).toBeVisible()
+  await expect(
+    page.getByRole("button", { name: "Retry ClaudeCode" })
+  ).toBeVisible()
+  await expect(page.getByText(/known tokens|0\.0%/)).toHaveCount(0)
+  await expect(
+    page.getByRole("button", { name: "Save receipt" })
+  ).toBeDisabled()
+})
+
+test("unknown usage after retry preserves partial coverage in the receipt and export", async ({
+  page,
+}) => {
+  await openReceipt(page, {
+    summary: (product, attempt) => {
+      if (product === "ClaudeCode") return measured
+      return attempt === 1 ? null : missingUsage
+    },
+  })
+  const coverage = "200 known tokens · 1 of 2 Agents loaded"
+  await page.getByRole("button", { name: "Retry Codex" }).click()
+  await expect(page.getByText("Not reported", { exact: true })).toBeVisible()
+  await expect(page.getByText(coverage)).toBeVisible()
+  await expect(page.getByText("0.0%", { exact: true })).toHaveCount(0)
+  const svg = await downloadReceipt(page)
+  expect(svg).toContain(coverage)
+  expect(svg).toContain("CodexNot reported")
+})
+
+test("reported zero usage counts towards coverage", async ({ page }) => {
+  await openReceipt(page, {
+    summary: () => ({
+      input_tokens: 0,
+      output_tokens: 0,
+      cache_read_tokens: 0,
+      cache_creation_tokens: 0,
+    }),
+  })
+  await expect(
+    page.getByText("Total tokens", { exact: true }).locator("+ p")
+  ).toHaveText("0")
+  await expect(page.getByRole("button", { name: "Save receipt" })).toBeEnabled()
+})
+
+test("colliding labels identify each product in the receipt, PNG and retry name", async ({
+  page,
+}) => {
+  const failed = "Ant Claude Code"
+  const success = "Claude Code"
+  const requests = await openReceipt(page, {
+    products: [failed, success],
+    summary: (product, attempt) =>
+      product === failed && attempt === 1 ? null : measured,
+  })
+  const retry = page.getByRole("button", {
+    name: "Retry Claude Code (Ant Claude Code)",
+    exact: true,
+  })
+  await expect(retry).toBeVisible()
+  await expect(
+    page
+      .getByText("Claude Code", { exact: true })
+      .locator("..")
+      .filter({ hasText: "100.0%" })
+  ).toBeVisible()
+  const svg = await downloadReceipt(page)
+  expect(svg).toContain("Claude Code (Ant Claude Code)Unavailable")
+  expect(svg).toContain("Claude Code100.0%")
+  expect(svg).not.toContain("Retry")
+  await retry.click()
+  await expect(page.getByText("400", { exact: true })).toBeVisible()
+  expect(requests[failed]).toHaveLength(2)
+  expect(requests[success]).toHaveLength(1)
 })

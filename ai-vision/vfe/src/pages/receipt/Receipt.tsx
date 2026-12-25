@@ -51,6 +51,7 @@ interface ReceiptProps {
   rangeEnd: Date
   user?: ReceiptUser | null
   hasError?: boolean
+  unreportedAgents: UseReceiptDataReturn["unreportedAgents"]
   failedAgents: UseReceiptDataReturn["failedAgents"]
   onRetry: (product: string) => void
   loading?: boolean
@@ -157,6 +158,7 @@ export function Receipt({
   rangeEnd,
   user,
   hasError = false,
+  unreportedAgents,
   failedAgents,
   onRetry,
   loading = false,
@@ -164,10 +166,69 @@ export function Receipt({
   const { t } = useTranslation()
   const [skeletonTimedOut, setSkeletonTimedOut] = useState(false)
   const handleTimeout = useCallback(() => setSkeletonTimedOut(true), [])
-  const agentCount = shares.length + failedAgents.length
-  const partial = failedAgents.length > 0 && shares.length > 0
+  const missingCount = unreportedAgents.length + failedAgents.length
+  const agentCount = shares.length + missingCount
+  const partial = missingCount > 0 && shares.length > 0
   const noData = totals.totalTokens === 0 && shares.length === 0
   const isFirstLoad = noData && !skeletonTimedOut
+
+  const unavailableRows = (
+    <>
+      {unreportedAgents.map(({ agentProduct, agentLabel }) => (
+        <div
+          key={agentProduct}
+          className="flex flex-wrap items-center gap-2 text-xs"
+        >
+          <span className="mr-auto text-sm font-medium break-all">
+            {agentLabel}
+          </span>
+          <span className="text-zinc-600 dark:text-zinc-300">
+            {t("metrics.notReported")}
+          </span>
+        </div>
+      ))}
+      {failedAgents.map(({ agentProduct, agentLabel, retrying }) => (
+        <div
+          key={agentProduct}
+          className="flex flex-wrap items-center gap-2 text-xs"
+        >
+          <span className="mr-auto text-sm font-medium break-all">
+            {agentLabel}
+          </span>
+          <span className="text-zinc-600 dark:text-zinc-300">
+            {t("receipt.partialResults.unavailable")}
+          </span>
+          <button
+            type="button"
+            className="rounded border border-zinc-300 px-2 py-1 hover:bg-zinc-100 disabled:opacity-60 dark:border-zinc-600 dark:hover:bg-zinc-800"
+            aria-label={t("receipt.partialResults.retry", {
+              agent: agentLabel,
+            })}
+            aria-busy={retrying}
+            disabled={loading || retrying}
+            onClick={() => onRetry(agentProduct)}
+          >
+            {retrying && (
+              <Loader2
+                aria-hidden
+                className="mr-1 inline size-3 animate-spin"
+              />
+            )}
+            {t("common.retry")}
+          </button>
+        </div>
+      ))}
+    </>
+  )
+
+  if (shares.length === 0 && missingCount > 0) {
+    return (
+      <div className="w-full max-w-[420px] space-y-3 rounded-sm bg-card p-7 text-card-foreground">
+        <h2 className="text-sm font-semibold">{t("receipt.title")}</h2>
+        {unavailableRows}
+      </div>
+    )
+  }
 
   const seed = `${rangeStart.getTime()}-${rangeEnd.getTime()}-${shares
     .map((s) => s.agentProduct)
@@ -322,7 +383,7 @@ export function Receipt({
               shares.map((row) => (
                 <div key={row.agentProduct} className="space-y-1.5">
                   <div className="flex items-baseline justify-between text-sm">
-                    <span className="truncate pr-2 font-medium tracking-wide uppercase">
+                    <span className="min-w-0 pr-2 font-medium [overflow-wrap:anywhere]">
                       {row.agentLabel}
                     </span>
                     <span className="tabular-nums">
@@ -342,38 +403,7 @@ export function Receipt({
                 </div>
               ))
             )}
-            {partial &&
-              failedAgents.map(({ agentProduct, agentLabel, retrying }) => (
-                <div
-                  key={agentProduct}
-                  className="flex flex-wrap items-center gap-2 text-xs"
-                >
-                  <span className="mr-auto text-sm font-medium break-all">
-                    {agentLabel}
-                  </span>
-                  <span className="text-zinc-600 dark:text-zinc-300">
-                    {t("receipt.partialResults.unavailable")}
-                  </span>
-                  <button
-                    type="button"
-                    className="rounded border border-zinc-300 px-2 py-1 hover:bg-zinc-100 disabled:opacity-60 dark:border-zinc-600 dark:hover:bg-zinc-800"
-                    aria-label={t("receipt.partialResults.retry", {
-                      agent: agentLabel,
-                    })}
-                    aria-busy={retrying}
-                    disabled={loading || retrying}
-                    onClick={() => onRetry(agentProduct)}
-                  >
-                    {retrying && (
-                      <Loader2
-                        aria-hidden
-                        className="mr-1 inline size-3 animate-spin"
-                      />
-                    )}
-                    {t("common.retry")}
-                  </button>
-                </div>
-              ))}
+            {unavailableRows}
           </div>
 
           <Divider />
