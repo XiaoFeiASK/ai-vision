@@ -68,6 +68,7 @@ async function openReceipt(
   return {
     toolbar,
     save,
+    summaries,
     async expectSelection(value: string | null, expected: string[]) {
       await expect(page).toHaveURL(
         (url) =>
@@ -154,4 +155,45 @@ test("an empty Space preserves the unavailable filter and sends no summaries", a
 test("an empty Space leaves an unfiltered receipt empty", async ({ page }) => {
   const { expectSelection } = await openReceipt(page, undefined, [])
   await expectSelection(null, [])
+})
+
+const commaProduct = "Codex,Team"
+const catalog = [commaProduct, "Codex", "ClaudeCode"]
+
+test("a checkbox selection queries a comma-containing ID intact, including after reload", async ({
+  page,
+}) => {
+  const { toolbar, save, summaries } = await openReceipt(page, "Codex", catalog)
+  await expect(save).toBeEnabled()
+  await toolbar.getByRole("button", { name: "Clear" }).click()
+  await expect(save).toBeDisabled()
+  const checkbox = toolbar.getByRole("checkbox", { name: commaProduct })
+  await checkbox.click()
+  await expect(save).toBeEnabled()
+  await expect(checkbox).toBeChecked()
+  await expect(toolbar.getByRole("status")).toHaveCount(0)
+  expect(summaries).toEqual(["Codex", "Codex%2CTeam"])
+  await page.reload()
+  await expect(save).toBeEnabled()
+  await expect(checkbox).toBeChecked()
+  expect(summaries.at(-1)).toBe("Codex%2CTeam")
+  expect(summaries).toHaveLength(3)
+})
+
+test("default selection queries a comma-containing ID separately from its prefix", async ({
+  page,
+}) => {
+  const { toolbar, save, summaries } = await openReceipt(
+    page,
+    undefined,
+    catalog
+  )
+  await expect(save).toBeEnabled()
+  await expect(toolbar.getByRole("checkbox", { checked: true })).toHaveCount(3)
+  await expect(toolbar.getByRole("status")).toHaveCount(0)
+  expect(summaries.sort()).toEqual(["ClaudeCode", "Codex", "Codex%2CTeam"])
+  await expect(page).toHaveURL(
+    (url) =>
+      url.searchParams.getAll("receiptAgent").join("|") === catalog.join("|")
+  )
 })
