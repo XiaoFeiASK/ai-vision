@@ -4779,8 +4779,9 @@
     "tokens": "Token 数",
     "partialFailure": "一部の Agent データを読み込めませんでした。取得できたデータのみ表示しています。",
     "partialResults": {
-      "coverage_one": "取得済みのトークン数 {{tokens}} · Agent {{total}} 件中 {{loaded}} 件を読み込み済み",
-      "coverage_other": "取得済みのトークン数 {{tokens}} · Agent {{total}} 件中 {{loaded}} 件を読み込み済み",
+      "knownTokens_one": "取得済みのトークン数 {{tokens}}",
+      "knownTokens_other": "取得済みのトークン数 {{tokens}}",
+      "loadedAgents": "Agent {{total}} 件中 {{loaded}} 件を読み込み済み",
       "share": "取得済みの使用量に占める割合",
       "unavailable": "取得できません",
       "retry": "{{agent}} を再試行"

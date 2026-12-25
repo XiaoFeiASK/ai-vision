@@ -12,12 +12,14 @@ async function openReceipt(
     claudeControl,
     retryGate,
     standalone = false,
+    language = "en-US",
     products = ["Codex", "ClaudeCode"],
     summary,
   }: {
     claudeControl?: { allowRetry: boolean }
     retryGate?: Promise<void>
     standalone?: boolean
+    language?: string
     products?: string[]
     summary?: (
       product: string,
@@ -29,7 +31,10 @@ async function openReceipt(
   const requests: Record<string, AgentQueryPayload[]> = Object.fromEntries(
     products.map((id) => [id, []])
   )
-  await page.addInitScript(() => localStorage.setItem("language", "en-US"))
+  await page.addInitScript(
+    (locale) => localStorage.setItem("language", locale),
+    language
+  )
   await page.route("**/api/**", async (route) => {
     const request = route.request()
     const url = new URL(request.url())
@@ -42,7 +47,7 @@ async function openReceipt(
           uuid: product,
           agent_product: product,
           agent_name: product,
-          runtime_type: product === "Codex" ? "codex" : "claudecode",
+          runtime_type: product.startsWith("Codex") ? "codex" : "claudecode",
           category: "agent",
         })),
         agent_types: [],
@@ -236,6 +241,46 @@ const measured = {
   cache_read_tokens: 0,
   cache_creation_tokens: 80,
 }
+
+test("a narrow Chinese receipt keeps the loaded Agent count and unit on one line", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.addInitScript(() => localStorage.setItem("theme", "dark"))
+  await openReceipt(page, {
+    standalone: true,
+    language: "zh-CN",
+    products: ["Codex", "Codex Pro", "Claude Code"],
+    summary: (product) => {
+      if (product === "Codex Pro") return missingUsage
+      if (product === "Claude Code") return null
+      return { input_tokens: 920_000, output_tokens: 500, cache_read_tokens: 0 }
+    },
+  })
+  await expect(page.locator("html")).toHaveClass(/\bdark\b/)
+  const coverage = page.getByRole("status").filter({ hasText: "920,500" })
+  const line = async (text: string) => {
+    const label = coverage.getByText(text, { exact: true })
+    await expect(label).toBeInViewport({ ratio: 1 })
+    return label.evaluate((element) => {
+      const { top, bottom, height } = element.getBoundingClientRect()
+      return {
+        top,
+        bottom,
+        lines: height / parseFloat(getComputedStyle(element).lineHeight),
+        overflow: element.scrollWidth > element.clientWidth,
+      }
+    })
+  }
+  const usage = await line("已知用量 920,500 Token")
+  const loaded = await line("已加载 1 / 3 个 Agent")
+  expect(usage).toMatchObject({ lines: 1, overflow: false })
+  expect(loaded).toMatchObject({ lines: 1, overflow: false })
+  expect(loaded.top).toBeGreaterThanOrEqual(usage.bottom)
+  expect(
+    await page.evaluate(() => document.documentElement.scrollWidth)
+  ).toBeLessThanOrEqual(390)
+})
 
 test("unknown usage and a failed query cannot produce or export a zero receipt", async ({
   page,

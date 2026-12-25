@@ -340,13 +340,23 @@ export function Receipt({
           {/* Total */}
           <div className="py-3 text-center">
             {partial ? (
-              <p role="status" className="text-sm font-semibold tabular-nums">
-                {t("receipt.partialResults.coverage", {
-                  count: totals.totalTokens,
-                  tokens: formatNumber(totals.totalTokens),
-                  loaded: shares.length,
-                  total: agentCount,
-                })}
+              <p
+                role="status"
+                className="@container text-sm font-semibold tabular-nums"
+              >
+                <span className="block max-w-full @xs:inline-block">
+                  {t("receipt.partialResults.knownTokens", {
+                    count: totals.totalTokens,
+                    tokens: formatNumber(totals.totalTokens),
+                  })}
+                </span>
+                <span className="hidden @xs:inline"> · </span>
+                <span className="block max-w-full @xs:inline-block">
+                  {t("receipt.partialResults.loadedAgents", {
+                    loaded: shares.length,
+                    total: agentCount,
+                  })}
+                </span>
               </p>
             ) : (
               <>

@@ -4779,8 +4779,9 @@
     "tokens": "Tokens",
     "partialFailure": "Some Agent data could not be loaded. Only available data is shown.",
     "partialResults": {
-      "coverage_one": "{{tokens}} known token · {{loaded}} of {{total}} Agents loaded",
-      "coverage_other": "{{tokens}} known tokens · {{loaded}} of {{total}} Agents loaded",
+      "knownTokens_one": "{{tokens}} known token",
+      "knownTokens_other": "{{tokens}} known tokens",
+      "loadedAgents": "{{loaded}} of {{total}} Agents loaded",
       "share": "Share of known usage",
       "unavailable": "Unavailable",
       "retry": "Retry {{agent}}"

@@ -4766,7 +4766,8 @@
     "tokens": "Token 数量",
     "partialFailure": "部分 Agent 数据加载失败，仅显示已加载的数据。",
     "partialResults": {
-      "coverage": "已知用量 {{tokens}} Token · 已加载 {{loaded}} / {{total}} 个 Agent",
+      "knownTokens": "已知用量 {{tokens}} Token",
+      "loadedAgents": "已加载 {{loaded}} / {{total}} 个 Agent",
       "share": "已知用量占比",
       "unavailable": "暂不可用",
       "retry": "重试 {{agent}}"
