@@ -7,8 +7,12 @@ import {
   type FixtureState,
 } from "./productGuide.fixtures"
 
-for (const standalone of [false, true]) {
-  test(`${standalone ? "standalone receipt" : "receipt"} shows an error when every query fails, then retries the same selection and bounds, including zero usage`, async ({
+for (const [standalone, product] of [
+  [false, "Codex"],
+  [false, "__proto__"],
+  [true, "__proto__"],
+] as const) {
+  test(`${standalone ? "standalone receipt" : "receipt"} with ${product} shows an error when every query fails, then retries the same selection and bounds, including zero usage`, async ({
     page,
   }) => {
     const state: FixtureState = { runs: 0, unexpected: [] }
@@ -28,8 +32,8 @@ for (const standalone of [false, true]) {
           agents: [
             {
               uuid: guideAgent,
-              agent_product: "Codex",
-              agent_name: "Codex",
+              agent_product: product,
+              agent_name: product,
               runtime_type: "codex",
               category: "agent",
             },
@@ -76,7 +80,7 @@ for (const standalone of [false, true]) {
     await page.goto(
       standalone
         ? "/receipt-spa"
-        : `/receipt?spaceId=${guideSpace}&agents=Codex&range=3h`
+        : `/receipt?spaceId=${guideSpace}&agents=${product}&range=3h`
     )
     const save = page.getByRole("button", { name: "Save receipt" })
     const total = page.getByText("Total tokens", { exact: true })

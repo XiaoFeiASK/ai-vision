@@ -230,19 +230,22 @@ export function useReceiptData({
             family: agent.family,
             row: undefined,
           }),
-          error: err instanceof Error ? err.message : "Query failed",
+          error:
+            err instanceof Error
+              ? err.message || "Query failed"
+              : "Query failed",
         }
       }
     })
 
     void Promise.all(requests).then((settled) => {
       if (seq !== seqRef.current) return
-      const nextRows: NormalizedAgentRow[] = []
-      const nextErrors: Record<string, string> = {}
-      for (const item of settled) {
-        nextRows.push(item.row)
-        if (item.error) nextErrors[item.agent.agentProduct] = item.error
-      }
+      const nextRows = settled.map(({ row }) => row)
+      const nextErrors = Object.fromEntries(
+        settled.flatMap(({ agent, error }) =>
+          error === null ? [] : [[agent.agentProduct, error]]
+        )
+      )
       startTransition(() => {
         setRows(nextRows)
         setErrors(nextErrors)
