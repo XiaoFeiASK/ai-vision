@@ -50,9 +50,10 @@ export default function ReceiptSpaPage() {
     [availableAgents]
   )
 
-  const { shares, totals, loading, errors, timeRange } = useReceiptData({
+  const receipt = useReceiptData({
     selectedAgents,
   })
+  const { shares, totals, loading, errors, timeRange } = receipt
 
   const rangeStart = useMemo(
     () =>
@@ -78,6 +79,8 @@ export default function ReceiptSpaPage() {
             user={receiptUser}
             loading={loading}
             hasError={errorCount > 0}
+            failedAgents={errorCount > 0 ? receipt.failedAgents : []}
+            onRetry={receipt.retryAgent}
           />
         </div>
       </div>

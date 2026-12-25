@@ -12,6 +12,7 @@ import { Loader2, Printer } from "lucide-react"
 
 import { cn } from "@/lib/utils"
 
+import type { UseReceiptDataReturn } from "./hooks/useReceiptData"
 import {
   buildLongCode,
   formatDateOnly,
@@ -50,6 +51,8 @@ interface ReceiptProps {
   rangeEnd: Date
   user?: ReceiptUser | null
   hasError?: boolean
+  failedAgents: UseReceiptDataReturn["failedAgents"]
+  onRetry: (product: string) => void
   loading?: boolean
 }
 
@@ -154,11 +157,15 @@ export function Receipt({
   rangeEnd,
   user,
   hasError = false,
+  failedAgents,
+  onRetry,
   loading = false,
 }: ReceiptProps) {
   const { t } = useTranslation()
   const [skeletonTimedOut, setSkeletonTimedOut] = useState(false)
   const handleTimeout = useCallback(() => setSkeletonTimedOut(true), [])
+  const agentCount = shares.length + failedAgents.length
+  const partial = failedAgents.length > 0 && shares.length > 0
   const noData = totals.totalTokens === 0 && shares.length === 0
   const isFirstLoad = noData && !skeletonTimedOut
 
@@ -230,9 +237,9 @@ export function Receipt({
                 {t("receipt.agentCount")}
               </span>
               <span>
-                {shares.length === 0
+                {agentCount === 0
                   ? "—"
-                  : t("receipt.agentCountValue", { count: shares.length })}
+                  : t("receipt.agentCountValue", { count: agentCount })}
               </span>
             </div>
           </div>
@@ -271,19 +278,36 @@ export function Receipt({
 
           {/* Total */}
           <div className="py-3 text-center">
-            <p className="text-[11px] tracking-[0.3em] text-zinc-500 uppercase dark:text-zinc-400">
-              {t("receipt.totalTokens")}
-            </p>
-            <p className="mt-1 text-2xl font-bold tabular-nums">
-              {formatNumber(totals.totalTokens)}
-            </p>
+            {partial ? (
+              <p role="status" className="text-sm font-semibold tabular-nums">
+                {t("receipt.partialResults.coverage", {
+                  count: totals.totalTokens,
+                  tokens: formatNumber(totals.totalTokens),
+                  loaded: shares.length,
+                  total: agentCount,
+                })}
+              </p>
+            ) : (
+              <>
+                <p className="text-[11px] tracking-[0.3em] text-zinc-500 uppercase dark:text-zinc-400">
+                  {t("receipt.totalTokens")}
+                </p>
+                <p className="mt-1 text-2xl font-bold tabular-nums">
+                  {formatNumber(totals.totalTokens)}
+                </p>
+              </>
+            )}
           </div>
 
           <Divider />
 
           {/* Per-agent breakdown header */}
           <div className="flex justify-between py-3 text-[11px] tracking-widest text-zinc-500 uppercase dark:text-zinc-400">
-            <span>{t("receipt.agentShare")}</span>
+            <span>
+              {t(
+                partial ? "receipt.partialResults.share" : "receipt.agentShare"
+              )}
+            </span>
             <span>{t("receipt.tokens")}</span>
           </div>
 
@@ -318,6 +342,38 @@ export function Receipt({
                 </div>
               ))
             )}
+            {partial &&
+              failedAgents.map(({ agentProduct, agentLabel, retrying }) => (
+                <div
+                  key={agentProduct}
+                  className="flex flex-wrap items-center gap-2 text-xs"
+                >
+                  <span className="mr-auto text-sm font-medium break-all">
+                    {agentLabel}
+                  </span>
+                  <span className="text-zinc-600 dark:text-zinc-300">
+                    {t("receipt.partialResults.unavailable")}
+                  </span>
+                  <button
+                    type="button"
+                    className="rounded border border-zinc-300 px-2 py-1 hover:bg-zinc-100 disabled:opacity-60 dark:border-zinc-600 dark:hover:bg-zinc-800"
+                    aria-label={t("receipt.partialResults.retry", {
+                      agent: agentLabel,
+                    })}
+                    aria-busy={retrying}
+                    disabled={loading || retrying}
+                    onClick={() => onRetry(agentProduct)}
+                  >
+                    {retrying && (
+                      <Loader2
+                        aria-hidden
+                        className="mr-1 inline size-3 animate-spin"
+                      />
+                    )}
+                    {t("common.retry")}
+                  </button>
+                </div>
+              ))}
           </div>
 
           <Divider />
