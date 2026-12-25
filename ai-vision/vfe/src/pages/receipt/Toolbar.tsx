@@ -50,7 +50,7 @@ export function ReceiptToolbar({
           : "receipt.unavailableAgents",
         {
           agents: new Intl.ListFormat(i18n.resolvedLanguage, {
-            type: "unit",
+            style: "narrow",
           }).format(unavailableProducts),
         }
       )}

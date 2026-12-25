@@ -8,11 +8,15 @@ import {
 async function openReceipt(
   page: Page,
   agents?: string,
-  products = ["Codex", "ClaudeCode"]
+  products = ["Codex", "ClaudeCode"],
+  language = "en-US"
 ) {
   const state: FixtureState = { runs: 0, unexpected: [] }
   const summaries: string[] = []
-  await page.addInitScript(() => localStorage.setItem("language", "en-US"))
+  await page.addInitScript(
+    (locale) => localStorage.setItem("language", locale),
+    language
+  )
   await page.route("**/api/**", async (route) => {
     const request = route.request()
     const url = new URL(request.url())
@@ -58,8 +62,8 @@ async function openReceipt(
   await page.goto(`/receipt?${params}`)
   const toolbar = page
     .getByRole("complementary")
-    .filter({ hasText: "Select all" })
-  const save = toolbar.getByRole("button", { name: "Save receipt" })
+    .filter({ hasText: /Select all|全选/ })
+  const save = toolbar.getByRole("button", { name: /Save receipt|保存小票/ })
   if (products.length) {
     await expect(save).toBeVisible()
   } else {
@@ -79,6 +83,33 @@ async function openReceipt(
       expect(state.unexpected).toEqual([])
     },
   }
+}
+
+for (const { requested, notice, queried } of [
+  {
+    requested: "Old,Test,Codex",
+    notice: "已跳过不可用的 Agent：Old、Test。",
+    queried: ["Codex"],
+  },
+  {
+    requested: "Old,Test",
+    notice: "以下 Agent 不可用：Old、Test。请选择其他 Agent 生成小票。",
+    queried: [],
+  },
+]) {
+  test(`Chinese receipt separates missing Agent names for ${requested}`, async ({
+    page,
+  }) => {
+    const { toolbar, save, expectSelection } = await openReceipt(
+      page,
+      requested,
+      ["Codex"],
+      "zh-CN"
+    )
+    await expect(toolbar.getByRole("status")).toHaveText(notice)
+    await expect(save).toBeEnabled({ enabled: queried.length > 0 })
+    await expectSelection(requested, queried)
+  })
 }
 
 test("unavailable Agents wait for a replacement before the first summary", async ({
