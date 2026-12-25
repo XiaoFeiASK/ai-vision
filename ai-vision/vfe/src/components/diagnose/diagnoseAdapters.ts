@@ -9,6 +9,7 @@ import type {
   DiagnosisRecordListItemDTO,
   Diagnoser,
   DiagnoserDTO,
+  MetricAttribution,
   PerMetricEvidence,
   TaskDTO,
   TaskRecord,
@@ -18,6 +19,7 @@ import { isUserSharedSpace } from "./resourceScopes"
 import { specialistLabels } from "./specialistLabels"
 import { builtinRuleSource } from "./builtinDiagnoserPolicy"
 import { builtinResultLabels } from "./diagnosisResultLabels"
+import { diagnosisEvidence } from "./diagnosisEvidence"
 import { coreDiagnoserLabels, savedCoreVariant } from "./diagnosisRunLabels"
 
 /* ── DTO → UI conversion ── */
@@ -75,7 +77,7 @@ export function toRecord(
 function _metricLabels(
   spec: Record<string, unknown> | undefined
 ): Record<string, string> {
-  const labels: Record<string, string> = {}
+  const labels: Record<string, string> = Object.create(null)
   const metrics = spec?.metrics
   if (!Array.isArray(metrics)) return labels
   for (const metric of metrics) {
@@ -89,14 +91,16 @@ function _metricLabels(
 }
 
 function _normalizeMetricResults(
-  metrics: DiagnosisRecordDTO["metrics"]
+  metrics: DiagnosisRecordDTO["metrics"],
+  attributions: ReadonlyMap<string, MetricAttribution>
 ): Record<string, PerMetricEvidence> | undefined {
-  const result: Record<string, PerMetricEvidence> = {}
+  const result: Record<string, PerMetricEvidence> = Object.create(null)
   for (const metric of metrics) {
     result[metric.name] = {
       verdict: metric.verdict,
       reason: metric.reason || null,
       evidence: metric.evidence,
+      attribution: attributions.get(metric.name),
     }
   }
   return Object.keys(result).length > 0 ? result : undefined
@@ -131,7 +135,8 @@ export function toDetail(
       ? (ev.agent_run as Record<string, unknown>)
       : undefined
   const snap = dto.trace_snapshot ?? {}
-  const perMetric = _normalizeMetricResults(dto.metrics)
+  const { probability, attributions } = diagnosisEvidence(dto)
+  const perMetric = _normalizeMetricResults(dto.metrics, attributions)
 
   const evidence: DiagnosisEvidence = {
     hitMetrics: _hitMetricKeys(dto.metrics),
@@ -139,6 +144,7 @@ export function toDetail(
       frozen ? { metrics: frozen.metrics } : undefined
     ),
     perMetric,
+    verdictProbability: probability,
     renderedPrompt:
       typeof run?.rendered_prompt === "string"
         ? run.rendered_prompt

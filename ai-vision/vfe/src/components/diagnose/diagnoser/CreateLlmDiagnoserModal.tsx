@@ -41,7 +41,8 @@ import { LazyCodeMirrorEditor } from "./LazyCodeMirrorEditor"
 import { PromptSection } from "./PromptSection"
 import { DiagnoserFormSection } from "./DiagnoserFormSection"
 import { TrialResultView as LlmTrialResultView } from "./TrialResultView"
-import { isValidatedTrial, trialAttribution } from "./trialResult"
+import { isValidatedTrial } from "./trialResult"
+import { diagnosisEvidence } from "../diagnosisEvidence"
 import { MetricDefinitionEditor } from "./MetricDefinitionEditor"
 import {
   buildLlmDiagnoserSpec,
@@ -393,9 +394,11 @@ export function CreateLlmDiagnoserModal({
   const trialResult =
     trialOutcome?.fingerprint === trialFingerprint ? trialOutcome.result : null
   const trialLoading = pendingTrial === trialFingerprint
-  const attributionFailed = trialResult?.metrics.some(
-    (metric) => trialAttribution(trialResult, metric)?.failure
-  )
+  const attributionFailed =
+    trialResult &&
+    Array.from(diagnosisEvidence(trialResult).attributions.values()).some(
+      (cause) => cause.status !== "succeeded"
+    )
   useLayoutEffect(() => {
     // Returning to an old draft must not revive its result or pending callbacks.
     // eslint-disable-next-line react-hooks/set-state-in-effect -- Trial ownership ends with its input/context lifecycle.

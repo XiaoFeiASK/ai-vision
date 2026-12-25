@@ -6,8 +6,10 @@
  * mobile sharing.
  */
 
-import { useEffect, useMemo } from "react"
+import { useEffect, useMemo, useState } from "react"
+import { useTranslation } from "react-i18next"
 
+import { Button } from "@/components/ui/button"
 import { useAgent } from "@/contexts/AgentContext"
 import { useUser } from "@/contexts/UserContext"
 import { useTimeFilter } from "@/contexts/TimeFilterContext"
@@ -22,6 +24,7 @@ import {
 const DEFAULT_AGENT_COUNT = 4
 
 export default function ReceiptSpaPage() {
+  const { t } = useTranslation()
   const { agents, agentTypes } = useAgent()
   const { user } = useUser()
   const { setCustomTime } = useTimeFilter()
@@ -50,8 +53,10 @@ export default function ReceiptSpaPage() {
     [availableAgents]
   )
 
+  const [retryTick, setRetryTick] = useState(0)
   const receipt = useReceiptData({
     selectedAgents,
+    retryTick,
   })
   const { shares, totals, loading, errors, timeRange } = receipt
 
@@ -66,23 +71,41 @@ export default function ReceiptSpaPage() {
   )
 
   const errorCount = Object.keys(errors).length
+  const allFailed =
+    selectedAgents.length > 0 &&
+    selectedAgents.every(({ agentProduct }) =>
+      Object.hasOwn(errors, agentProduct)
+    )
 
   return (
     <div className="min-h-dvh bg-zinc-50 px-4 py-3 sm:px-6 sm:py-4 dark:bg-zinc-950">
       <div className="mx-auto flex max-w-[420px] flex-col items-center">
         <div className="w-full">
-          <Receipt
-            totals={totals}
-            shares={shares}
-            rangeStart={rangeStart}
-            rangeEnd={rangeEnd}
-            user={receiptUser}
-            loading={loading}
-            hasError={errorCount > 0}
-            unreportedAgents={receipt.unreportedAgents}
-            failedAgents={receipt.failedAgents}
-            onRetry={receipt.retryAgent}
-          />
+          {allFailed ? (
+            <div className="flex flex-col items-center gap-4 rounded-2xl border bg-card px-6 py-20 text-center text-sm text-card-foreground">
+              <p role="alert">{t("receipt.loadFailed")}</p>
+              <Button
+                variant="outline"
+                disabled={loading}
+                onClick={() => setRetryTick((tick) => tick + 1)}
+              >
+                {loading ? t("receipt.generating") : t("common.retry")}
+              </Button>
+            </div>
+          ) : (
+            <Receipt
+              totals={totals}
+              shares={shares}
+              rangeStart={rangeStart}
+              rangeEnd={rangeEnd}
+              user={receiptUser}
+              loading={loading}
+              hasError={errorCount > 0}
+              unreportedAgents={receipt.unreportedAgents}
+              failedAgents={receipt.failedAgents}
+              onRetry={receipt.retryAgent}
+            />
+          )}
         </div>
       </div>
     </div>

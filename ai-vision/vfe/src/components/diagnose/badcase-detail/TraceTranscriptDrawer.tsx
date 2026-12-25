@@ -339,6 +339,7 @@ function TraceTranscriptDrawerContent({
             key,
           verdict: metric.verdict,
           reason: metric.reason,
+          attribution: metric.attribution,
         }))
     }
     return (evidenceHitMetrics ?? []).map((metric) => ({
@@ -695,6 +696,7 @@ function TraceTranscriptDrawerContent({
               {(detail || evidenceHitMetrics) && (
                 <DiagnosisConclusionSection
                   verdict={detail?.verdict}
+                  verdictProbability={detail?.evidence.verdictProbability}
                   summary={evidenceOverview}
                   metrics={diagnosisMetrics}
                   diagnosisInput={diagnosisInput}

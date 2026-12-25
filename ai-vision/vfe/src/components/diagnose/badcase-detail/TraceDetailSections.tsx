@@ -18,13 +18,20 @@ import { useTranslation } from "react-i18next"
 
 import { cn } from "@/lib/utils"
 
-import type { BadCaseDetail, DiagnosisVerdict } from "../types"
+import { DiagnosisAttribution } from "../common/DiagnosisAttribution"
+import { VerdictProbability } from "../common/VerdictProbability"
+import type {
+  BadCaseDetail,
+  DiagnosisVerdict,
+  MetricAttribution,
+} from "../types"
 
 export interface DiagnosisMetricConclusion {
   id: string
   name: string
   verdict?: DiagnosisVerdict
   reason?: string | null
+  attribution?: MetricAttribution
 }
 
 export function DiagnosisInputToggle({ prompt }: { prompt?: string | null }) {
@@ -85,11 +92,13 @@ export function DiagnosisVerdictBadge({
 
 export function DiagnosisConclusionSection({
   verdict,
+  verdictProbability,
   summary,
   metrics,
   diagnosisInput,
 }: {
   verdict?: DiagnosisVerdict
+  verdictProbability?: number | null
   summary?: string | null
   metrics: DiagnosisMetricConclusion[]
   diagnosisInput?: string | null
@@ -109,6 +118,10 @@ export function DiagnosisConclusionSection({
             {summary}
           </p>
         ) : null}
+        <VerdictProbability value={verdictProbability ?? null} />
+        {metrics.length === 1 && metrics[0].attribution && (
+          <DiagnosisAttribution attribution={metrics[0].attribution} />
+        )}
         {metrics.length > 1 ? (
           <div className="flex flex-col gap-2">
             <span className="text-xs font-medium text-muted-foreground">
@@ -119,7 +132,7 @@ export function DiagnosisConclusionSection({
             {metrics.map((metric) => (
               <div key={metric.id} className="rounded-md bg-muted/30 px-3 py-2">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-xs font-medium text-foreground">
+                  <span className="text-xs font-medium [overflow-wrap:anywhere] text-foreground">
                     {metric.name}
                   </span>
                   {metric.verdict === "bad" || metric.verdict === "failed" ? (
@@ -146,6 +159,11 @@ export function DiagnosisConclusionSection({
                     </p>
                   </div>
                 ) : null}
+                {metric.attribution && (
+                  <div className="mt-2">
+                    <DiagnosisAttribution attribution={metric.attribution} />
+                  </div>
+                )}
               </div>
             ))}
           </div>
@@ -320,6 +338,7 @@ export function SnapshotOnlySections({
     <div className="flex flex-col gap-4">
       <DiagnosisConclusionSection
         verdict={detail.verdict}
+        verdictProbability={detail.evidence.verdictProbability}
         summary={evidenceOverview || detail.summary}
         metrics={diagnosisMetrics}
         diagnosisInput={diagnosisInput}

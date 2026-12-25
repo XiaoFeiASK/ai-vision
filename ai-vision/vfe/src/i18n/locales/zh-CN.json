@@ -951,7 +951,7 @@
           "invalid_input": "归因所需的输入缺失或无效，请检查归因提示词引用的字段。",
           "invalid_response": "模型返回的归因结果格式无效。",
           "judge_unavailable": "归因模型暂时不可用。",
-          "budget_exhausted": "本次试跑的模型请求次数已达上限。"
+          "budget_exhausted": "模型请求次数已达上限，归因未完成。"
         },
         "advanced": "高级设置",
         "attribution": "开启归因",
@@ -1905,6 +1905,9 @@
       "metricBad": "异常",
       "metricFailed": "诊断失败",
       "metricReason": "判定原因",
+      "attribution": "问题归因",
+      "attributionReason": "归因理由",
+      "probabilityHelp": "模型生成本次判定标签时的原始概率。它不能说明判定或归因的准确率。",
       "title": "诊断详情",
       "traceTime": "轨迹时间",
       "triggerReasons": "触发依据",
@@ -4746,6 +4749,7 @@
   },
   "receipt": {
     "generating": "正在生成小票…",
+    "loadFailed": "无法加载所选 Agent 的 Token 用量。",
     "title": "Token 用量小票",
     "customer": "用户",
     "period": "统计期间",

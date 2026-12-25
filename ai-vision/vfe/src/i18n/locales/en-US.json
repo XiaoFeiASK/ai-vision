@@ -949,7 +949,7 @@
           "invalid_input": "Attribution input is missing or invalid. Check the fields referenced in the attribution prompts.",
           "invalid_response": "The model returned an invalid attribution response.",
           "judge_unavailable": "The attribution model is unavailable.",
-          "budget_exhausted": "This trial reached the model request limit."
+          "budget_exhausted": "Attribution could not finish because the model request limit was reached."
         },
         "advanced": "Advanced settings",
         "attribution": "Enable attribution",
@@ -1913,6 +1913,9 @@
       "metricBad": "Abnormal",
       "metricFailed": "Diagnosis Failed",
       "metricReason": "Decision Reason",
+      "attribution": "Issue attribution",
+      "attributionReason": "Attribution reason",
+      "probabilityHelp": "The raw probability the model assigned to this verdict label. It does not measure the accuracy of the verdict or attribution.",
       "title": "Diagnosis Details",
       "traceTime": "Trace Time",
       "triggerReasons": "Trigger Reasons",
@@ -4759,6 +4762,7 @@
   },
   "receipt": {
     "generating": "Generating receipt…",
+    "loadFailed": "Could not load token usage for the selected Agents.",
     "title": "Token usage receipt",
     "customer": "User",
     "period": "Period",

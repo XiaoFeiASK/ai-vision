@@ -17,6 +17,14 @@ const monthLabel = "2026-10-01 00:00 ~ 2026-10-31 23:59"
 const presetLabel = "Last 3 hours"
 const summaryKey = "codex.dashboard.summary"
 const summaryPath = `/api/v2/spaces/${guideSpace}/agent-products/Codex/signoz/query`
+const claudePath = `/api/v2/spaces/${guideSpace}/agent-products/ClaudeCode/signoz/query`
+const claudeAgent = {
+  uuid: "22222222-2222-4222-8222-222222222222",
+  agent_product: "ClaudeCode",
+  agent_name: "ClaudeCode",
+  runtime_type: "claudecode",
+  category: "agent",
+}
 const summaryRow = {
   input_tokens: 100,
   output_tokens: 20,
@@ -28,8 +36,9 @@ const summaryRow = {
 
 async function openReceipt(
   page: Page,
-  timeParams: Record<string, string> = {},
-  fixedNow = now
+  params: Record<string, string> = {},
+  fixedNow = now,
+  extraAgents: (typeof claudeAgent)[] = []
 ) {
   const state: FixtureState = { runs: 0, unexpected: [] }
   const summaries: AgentQueryPayload[] = []
@@ -51,11 +60,16 @@ async function openReceipt(
             runtime_type: "codex",
             category: "agent",
           },
+          ...extraAgents,
         ],
         agent_types: [],
       })
     }
-    if (url.pathname === summaryPath && body?.queryKey === summaryKey) {
+    if (
+      (url.pathname === summaryPath && body?.queryKey === summaryKey) ||
+      (url.pathname === claudePath &&
+        body?.queryKey === "claude_code.dashboard.summary")
+    ) {
       summaries.push(body)
       return ok({
         queryKey: body.queryKey,
@@ -78,12 +92,13 @@ async function openReceipt(
   })
 
   await page.goto(
-    `/receipt?${new URLSearchParams({ spaceId: guideSpace, ...timeParams })}`
+    `/receipt?${new URLSearchParams({ spaceId: guideSpace, ...params })}`
   )
 
   const header = page.locator("header")
   return {
     header,
+    summaries,
     async expectRange(
       label: string,
       params: Record<string, string>,
@@ -134,6 +149,44 @@ async function chooseShortPreset(
   await picker.getByRole("tab", { name: "Quick select" }).click()
   await picker.getByRole("button", { name: presetLabel }).click()
 }
+
+test("duplicate receipt agents count Codex once", async ({ page }) => {
+  const receipt = await openReceipt(
+    page,
+    { agents: "Codex,Codex", range: "3h" },
+    now,
+    [claudeAgent]
+  )
+  await expect(page.getByText("100.0%", { exact: true })).toBeVisible()
+  await receipt.expectSummaries([presetStart, now])
+  await receipt.expectRange(
+    presetLabel,
+    { range: "3h" },
+    "2026-10-28 ~ 2026-10-28"
+  )
+  await expect(page.getByText("1 / 2", { exact: true })).toBeVisible()
+  await expect(page.locator("p").filter({ hasText: /^120$/ })).toBeVisible()
+})
+
+test("duplicate receipt agents preserve first-seen order after trimming", async ({
+  page,
+}) => {
+  const receipt = await openReceipt(
+    page,
+    { agents: " ClaudeCode ,Codex,, ClaudeCode,Codex ", range: "3h" },
+    now,
+    [claudeAgent]
+  )
+  await expect(page.getByText("50.0%", { exact: true })).toHaveCount(2)
+  await expect(page).toHaveURL(
+    (url) => url.searchParams.get("agents") === "ClaudeCode,Codex"
+  )
+  expect(receipt.summaries.map((summary) => summary.queryKey).sort()).toEqual([
+    "claude_code.dashboard.summary",
+    summaryKey,
+  ])
+  await expect(page.locator("p").filter({ hasText: /^240$/ })).toBeVisible()
+})
 
 test("a receipt without URL time defaults to the month and keeps a selected preset", async ({
   page,
