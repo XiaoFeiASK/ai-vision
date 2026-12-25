@@ -257,8 +257,12 @@ export function Receipt({
               value={formatNumber(totals.output)}
             />
             <MetricRow
-              label={t("receipt.cacheTokens")}
+              label={t("receipt.cacheReadTokens")}
               value={formatNumber(totals.cacheRead)}
+            />
+            <MetricRow
+              label={t("receipt.cacheWriteTokens")}
+              value={formatNumber(totals.cacheWrite)}
             />
             <MetricRow
               label={t("receipt.cacheHitRate")}
