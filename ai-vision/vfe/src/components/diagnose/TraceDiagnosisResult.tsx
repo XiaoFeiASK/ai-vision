@@ -5,6 +5,9 @@ import { BadCaseStatusBadge } from "./badcase/BadCaseStatusBadge"
 import { quickOutcome, sourceSpanId } from "./quickDiagnosis"
 import { diagnosisExecutionMessage } from "./executionMessage"
 import { builtinResultLabels } from "./diagnosisResultLabels"
+import { diagnosisEvidence } from "./diagnosisEvidence"
+import { DiagnosisAttribution } from "./common/DiagnosisAttribution"
+import { VerdictProbability } from "./common/VerdictProbability"
 import type { DiagnosisRecordDTO, TaskDTO } from "./types"
 
 export function TraceDiagnosisResult({
@@ -87,6 +90,7 @@ export function TraceDiagnosisResult({
               : null
           const spanId = sourceSpanId(record)
           const resultLabels = builtinResultLabels(record, t)
+          const { probability, attributions } = diagnosisEvidence(record)
           const failed = record.execution.status === "failed"
           const summary = failed
             ? diagnosisExecutionMessage(record.execution, t)
@@ -136,6 +140,14 @@ export function TraceDiagnosisResult({
                 >
                   {reason}
                 </p>
+              ))}
+              <VerdictProbability value={probability} />
+              {Array.from(attributions, ([name, attribution]) => (
+                <DiagnosisAttribution
+                  key={name}
+                  metric={record.metrics.length > 1 ? name : undefined}
+                  attribution={attribution}
+                />
               ))}
               <div className="flex flex-wrap items-center gap-3 text-xs">
                 <button

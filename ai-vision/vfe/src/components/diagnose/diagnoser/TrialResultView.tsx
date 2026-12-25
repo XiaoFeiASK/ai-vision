@@ -3,7 +3,9 @@ import type { TrialResponse } from "../types"
 import { diagnosisExecutionMessage } from "../executionMessage"
 import { RuleTrialEvidence } from "./RuleTrialEvidence"
 import { SpecialistTrialEvidence } from "./SpecialistTrialEvidence"
-import { trialAttribution } from "./trialResult"
+import { diagnosisEvidence } from "../diagnosisEvidence"
+import { DiagnosisAttribution } from "../common/DiagnosisAttribution"
+import { VerdictProbability } from "../common/VerdictProbability"
 
 const specialistNextSteps = new Set([
   "missing_required_request",
@@ -97,11 +99,7 @@ export function TrialResultView({
     )
   }
 
-  const probability = result.execution.evidence?.label_probability
-  const score =
-    probability && typeof probability === "object" && "value" in probability
-      ? probability.value
-      : undefined
+  const { probability, attributions } = diagnosisEvidence(result)
   return (
     <div className="grid gap-3 rounded-md border bg-muted/10 p-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -114,12 +112,7 @@ export function TrialResultView({
           </span>
         ) : null}
       </div>
-      {typeof score === "number" && (
-        <p className="text-xs text-muted-foreground">
-          {t("diagnose.diagnoser.llmExecution.logprobs")} ·{" "}
-          {(score * 100).toFixed(1)}%
-        </p>
-      )}
+      <VerdictProbability value={probability} />
       {ruleEvidence &&
         result.execution.evidence &&
         Object.keys(result.execution.evidence).length > 0 && (
@@ -132,11 +125,11 @@ export function TrialResultView({
             </div>
           </details>
         )}
-      {result.metrics.map((metric) => {
-        const cause = trialAttribution(result, metric)
+      {result.metrics.map((metric, index) => {
+        const cause = attributions.get(metric.name)
         return (
           <div
-            key={metric.name}
+            key={`${metric.name}:${index}`}
             className="grid gap-2 border-t pt-3 first:border-t-0 first:pt-0"
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -187,27 +180,7 @@ export function TrialResultView({
                 </p>
               </div>
             ) : null}
-            {cause && (
-              <div className="text-sm">
-                <p className="text-xs text-muted-foreground">
-                  {t("diagnose.diagnoser.llmExecution.attributionTitle")}
-                </p>
-                {cause.failure ? (
-                  <p className="text-[var(--color-warning)]">
-                    {t(
-                      `diagnose.diagnoser.llmExecution.attributionErrors.${cause.failure}`
-                    )}
-                  </p>
-                ) : (
-                  <p>
-                    {cause.classification === "unknown"
-                      ? t("diagnose.diagnoser.llmExecution.unknown")
-                      : cause.classification}
-                  </p>
-                )}
-                {cause.reason && <p>{cause.reason}</p>}
-              </div>
-            )}
+            {cause && <DiagnosisAttribution attribution={cause} />}
             {ruleEvidence && <RuleTrialEvidence evidence={metric.evidence} />}
             {showEvidence &&
               (metric.verdict === "good" || metric.verdict === "bad") && (

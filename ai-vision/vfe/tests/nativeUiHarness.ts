@@ -276,7 +276,8 @@ export function nativeUiHarness(boundaries: Record<string, unknown> = {}) {
     "./rootCompletion.ts": "components/traces-otel/rootCompletion.ts",
     "./spanStatus": "components/traces-otel/spanStatus.ts",
     "./spanStatus.ts": "components/traces-otel/spanStatus.ts",
-    "@/components/traces-otel/spanStatus": "components/traces-otel/spanStatus.ts",
+    "@/components/traces-otel/spanStatus":
+      "components/traces-otel/spanStatus.ts",
     "./toolSpanPresentation": "components/traces-otel/toolSpanPresentation.ts",
     "./toolSpanPresentation.ts":
       "components/traces-otel/toolSpanPresentation.ts",
@@ -296,6 +297,16 @@ export function nativeUiHarness(boundaries: Record<string, unknown> = {}) {
     "@/components/traces/shared/modelSpanPresentation":
       "components/traces/shared/modelSpanPresentation.ts",
     "./diagnosisScope": "components/diagnose/diagnosisScope.ts",
+    "../diagnosisEvidence": "components/diagnose/diagnosisEvidence.ts",
+    "./diagnosisEvidence": "components/diagnose/diagnosisEvidence.ts",
+    "./common/DiagnosisAttribution":
+      "components/diagnose/common/DiagnosisAttribution.tsx",
+    "../common/DiagnosisAttribution":
+      "components/diagnose/common/DiagnosisAttribution.tsx",
+    "./common/VerdictProbability":
+      "components/diagnose/common/VerdictProbability.tsx",
+    "../common/VerdictProbability":
+      "components/diagnose/common/VerdictProbability.tsx",
     "./ManagementFields": "components/diagnose/diagnoser/ManagementFields.tsx",
     "./management": "components/diagnose/diagnoser/management.ts",
     "./diagnoser/management": "components/diagnose/diagnoser/management.ts",
