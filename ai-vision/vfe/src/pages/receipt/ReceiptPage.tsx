@@ -23,6 +23,7 @@ import { useTranslation } from "react-i18next"
 import { useSearchParams } from "react-router-dom"
 import { toast } from "sonner"
 
+import { Button } from "@/components/ui/button"
 import { useAgent } from "@/contexts/AgentContext"
 import { useUser } from "@/contexts/UserContext"
 import { useTimeFilter } from "@/contexts/TimeFilterContext"
@@ -61,6 +62,7 @@ export default function ReceiptPage() {
   const { setCustomTime } = useTimeFilter()
   const [searchParams, setSearchParams] = useSearchParams()
   const timeInitialized = useRef(false)
+  const [retryTick, setRetryTick] = useState(0)
 
   useEffect(() => {
     // Router updates can recreate setCustomTime. Default only on page entry.
@@ -141,6 +143,7 @@ export default function ReceiptPage() {
 
   const { shares, totals, loading, errors, timeRange } = useReceiptData({
     selectedAgents: selectedDescriptors,
+    retryTick,
   })
 
   const handleSelectionChange = (next: string[]) => {
@@ -162,7 +165,13 @@ export default function ReceiptPage() {
 
   const errorCount = Object.keys(errors).length
   const effectiveSelected = selectedProducts ?? []
-  const hasData = effectiveSelected.length > 0 && shares.length > 0
+  const allFailed =
+    selectedDescriptors.length > 0 &&
+    selectedDescriptors.every(({ agentProduct }) =>
+      Object.hasOwn(errors, agentProduct)
+    )
+  const hasData =
+    effectiveSelected.length > 0 && !allFailed && shares.length > 0
 
   // Image export — wraps Receipt in a padded snapshot target so the layered
   // box-shadow has room to render in the PNG instead of being clipped.
@@ -212,6 +221,17 @@ export default function ReceiptPage() {
           {availableAgents.length > 0 && effectiveSelected.length === 0 ? (
             <div className="flex w-full max-w-[420px] items-center justify-center rounded-2xl border border-dashed border-zinc-300 bg-white px-6 py-20 text-sm text-zinc-500 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-400">
               {t("receipt.selectOne")}
+            </div>
+          ) : allFailed ? (
+            <div className="flex w-full max-w-[420px] flex-col items-center gap-4 rounded-2xl border bg-card px-6 py-20 text-center text-sm text-card-foreground">
+              <p role="alert">{t("receipt.loadFailed")}</p>
+              <Button
+                variant="outline"
+                disabled={loading}
+                onClick={() => setRetryTick((tick) => tick + 1)}
+              >
+                {loading ? t("receipt.generating") : t("common.retry")}
+              </Button>
             </div>
           ) : (
             <div ref={captureRef} className="px-4 pb-6">

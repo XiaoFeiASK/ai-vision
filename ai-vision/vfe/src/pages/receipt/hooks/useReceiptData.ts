@@ -59,6 +59,8 @@ export interface ReceiptAgentDescriptor {
 export interface UseReceiptDataInput {
   /** Agents the user has selected (filtered to supported runtimes by the caller). */
   selectedAgents: ReceiptAgentDescriptor[]
+  /** Retry the same absolute bounds, even for a relative preset. */
+  retryTick?: number
 }
 
 export interface UseReceiptDataReturn {
@@ -138,6 +140,7 @@ export function buildReceiptAgents(
 
 export function useReceiptData({
   selectedAgents,
+  retryTick,
 }: UseReceiptDataInput): UseReceiptDataReturn {
   const { currentSpace } = useSpace()
   const {
@@ -227,19 +230,22 @@ export function useReceiptData({
             family: agent.family,
             row: undefined,
           }),
-          error: err instanceof Error ? err.message : "Query failed",
+          error:
+            err instanceof Error
+              ? err.message || "Query failed"
+              : "Query failed",
         }
       }
     })
 
     void Promise.all(requests).then((settled) => {
       if (seq !== seqRef.current) return
-      const nextRows: NormalizedAgentRow[] = []
-      const nextErrors: Record<string, string> = {}
-      for (const item of settled) {
-        nextRows.push(item.row)
-        if (item.error) nextErrors[item.agent.agentProduct] = item.error
-      }
+      const nextRows = settled.map(({ row }) => row)
+      const nextErrors = Object.fromEntries(
+        settled.flatMap(({ agent, error }) =>
+          error === null ? [] : [[agent.agentProduct, error]]
+        )
+      )
       startTransition(() => {
         setRows(nextRows)
         setErrors(nextErrors)
@@ -247,7 +253,7 @@ export function useReceiptData({
       })
     })
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [spaceId, selectionKey, timeKey, queryRefreshTick])
+  }, [spaceId, selectionKey, timeKey, queryRefreshTick, retryTick])
 
   const totals = useMemo(
     () => (rows.length ? aggregateTotals(rows) : EMPTY_TOTALS),

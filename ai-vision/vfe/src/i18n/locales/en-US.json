@@ -4762,6 +4762,7 @@
   },
   "receipt": {
     "generating": "Generating receipt…",
+    "loadFailed": "Could not load token usage for the selected Agents.",
     "title": "Token usage receipt",
     "customer": "User",
     "period": "Period",
