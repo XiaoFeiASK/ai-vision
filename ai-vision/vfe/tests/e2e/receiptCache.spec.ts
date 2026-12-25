@@ -6,23 +6,6 @@ import {
   type FixtureState,
 } from "./productGuide.fixtures"
 
-const agents = [
-  {
-    uuid: guideAgent,
-    agent_product: "ClaudeCode",
-    agent_name: "ClaudeCode",
-    runtime_type: "claudecode",
-    category: "agent",
-  },
-  {
-    uuid: "22222222-2222-4222-8222-222222222222",
-    agent_product: "Codex",
-    agent_name: "Codex",
-    runtime_type: "codex",
-    category: "agent",
-  },
-]
-
 const summaries: Record<string, Record<string, number>> = {
   "claude_code.dashboard.summary": {
     input_tokens: 100,
@@ -52,14 +35,38 @@ async function downloadReceipt(page: Page) {
     }
   })
   const download = page.waitForEvent("download")
-  await page.getByRole("button", { name: "Save receipt" }).click()
+  await page.getByRole("button", { name: /Save receipt|保存小票/ }).click()
   expect((await download).suggestedFilename()).toMatch(/\.png$/)
   return page.evaluate(() => sessionStorage.getItem("receiptSvg"))
 }
 
-async function openReceipt(page: Page, selection: string, writes = 80) {
+async function openReceipt(
+  page: Page,
+  selection: string,
+  { writes = 80, language = "en-US", claudeProduct = "ClaudeCode" } = {}
+) {
+  const agents = [
+    {
+      uuid: guideAgent,
+      agent_product: claudeProduct,
+      agent_name: claudeProduct,
+      runtime_type: "claudecode",
+      category: "agent",
+    },
+    {
+      uuid: "22222222-2222-4222-8222-222222222222",
+      agent_product: "Codex",
+      agent_name: "Codex",
+      runtime_type: "codex",
+      category: "agent",
+    },
+  ]
+
   const state: FixtureState = { runs: 0, unexpected: [] }
-  await page.addInitScript(() => localStorage.setItem("language", "en-US"))
+  await page.addInitScript(
+    (locale) => localStorage.setItem("language", locale),
+    language
+  )
   await page.route("**/api/**", async (route) => {
     const request = route.request()
     const url = new URL(request.url())
@@ -125,6 +132,32 @@ for (const { selection, input, output, reads, writes } of [
   })
 }
 
+test("the cache-write source uses the breakdown label on the page and in the PNG", async ({
+  page,
+}) => {
+  const query = page.waitForRequest(
+    (request) =>
+      new URL(request.url()).pathname ===
+      `/api/v2/spaces/${guideSpace}/agent-products/Ant%20Claude%20Code/signoz/query`
+  )
+  await openReceipt(page, "Codex,Ant Claude Code", {
+    writes: 24_000,
+    language: "zh-CN",
+    claudeProduct: "Ant Claude Code",
+  })
+  await query
+  await expect(
+    page.getByRole("checkbox", { name: "Claude Code" })
+  ).toBeChecked()
+  await expect(page.getByText("Claude Code", { exact: true })).toHaveCount(2)
+  const scope = "仅 Claude Code 上报了缓存写入量"
+  await expect(page.getByText(scope, { exact: true })).toBeVisible()
+  const svg = await downloadReceipt(page)
+  expect(svg).toContain("缓存写入 Token24,000")
+  expect(svg).toContain(scope)
+  expect(svg).not.toContain("Ant Claude Code")
+})
+
 test("Codex-only receipts omit unreported cache writes on screen and in the PNG", async ({
   page,
 }) => {
@@ -140,7 +173,7 @@ test("Codex-only receipts omit unreported cache writes on screen and in the PNG"
 test("explicitly reported zero cache writes remain visible", async ({
   page,
 }) => {
-  await openReceipt(page, "ClaudeCode", 0)
+  await openReceipt(page, "ClaudeCode", { writes: 0 })
   await expect(
     page.getByText("Cache write tokens").locator("+ span")
   ).toHaveText("0")

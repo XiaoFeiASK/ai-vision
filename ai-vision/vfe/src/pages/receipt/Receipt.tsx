@@ -271,7 +271,7 @@ export function Receipt({
                   <p className="text-xs [overflow-wrap:anywhere] text-zinc-600 dark:text-zinc-300">
                     {t("receipt.cacheWriteScope", {
                       agents: new Intl.ListFormat(i18n.resolvedLanguage).format(
-                        writeReporters.map((row) => row.agentProduct)
+                        writeReporters.map((row) => row.agentLabel)
                       ),
                     })}
                   </p>
