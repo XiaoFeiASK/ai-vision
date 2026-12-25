@@ -57,7 +57,12 @@ function load(
   new Function("require", "exports", code)((name: string) => {
     if (name in boundaries) return boundaries[name]
     if (name === "react-i18next")
-      return { useTranslation: () => ({ t: (key: string) => key }) }
+      return {
+        useTranslation: () => ({
+          t: (key: string) => key,
+          i18n: { resolvedLanguage: "en-US" },
+        }),
+      }
     if (name === "react-router-dom")
       return {
         Link: ({ to, ...props }: Record<string, unknown>) =>
@@ -883,6 +888,40 @@ function transcriptRecord(
   }
 }
 
+function attributedRecord() {
+  const reason = "The order status was never checked."
+  return {
+    ...transcriptRecord(),
+    definition: null,
+    summary: reason,
+    metrics: [
+      {
+        name: "accuracy",
+        verdict: "bad",
+        reason,
+        evidence: { classification: "primary-only" },
+      },
+    ],
+    execution: {
+      status: "succeeded",
+      code: "",
+      msg: "",
+      evidence: {
+        label_probability: { source: "llm", value: 0.9512294245 },
+        classification: {
+          metrics: {
+            accuracy: {
+              status: "succeeded",
+              classification: "Missing lookup",
+              classification_reason: "The reply needed a live order lookup.",
+            },
+          },
+        },
+      },
+    },
+  }
+}
+
 function loadTranscriptDrawer(
   toast: Partial<
     Record<"info" | "success" | "error", (message: string) => void>
@@ -1028,7 +1067,7 @@ test("a failed feedback write preserves the draft for retry and a successful wri
 for (const outcome of ["202 accepted", "503 visibility timeout"]) {
   test(`feedback ${outcome} blocks duplicate writes until the protected read confirms it`, async () => {
     await withQuickDOM(async ({ dom, client, render, settle, button }) => {
-      const record = transcriptRecord({}, { can_feedback: true })
+      const record = { ...attributedRecord(), can_feedback: true }
       const confirmed = {
         ...record,
         review_status: "confirmed",
@@ -1088,6 +1127,7 @@ for (const outcome of ["202 accepted", "503 visibility timeout"]) {
       })
       await settle()
       assert.doesNotMatch(body.textContent ?? "", /feedbackSyncing/)
+      assert.match(body.textContent ?? "", /95\.1%.*Missing lookup/)
       assert.equal(button(feedbackButtons.confirm), undefined)
       assert.equal(writes, 1)
     })
@@ -1293,13 +1333,13 @@ test("opening a history record starts a new read while an earlier detail request
     assert.equal(reads, 2)
     await act(async () => {
       old.resolve(
-        success(transcriptRecord(undefined, { summary: "Earlier attempt" }))
+        success({ ...attributedRecord(), summary: "Earlier attempt" })
       )
       await tick()
     })
     assert.doesNotMatch(
       dom.window.document.body.textContent ?? "",
-      /Earlier attempt/
+      /Earlier attempt|Missing lookup|95\.1%/
     )
     await act(async () => {
       current.resolve(
@@ -1489,14 +1529,27 @@ test("trace transcript overview remains live, but its late response cannot enter
     let projectionReads = 0
     globalThis.fetch = async (url) => {
       if (String(url).endsWith("records/record-safe"))
-        return success(transcriptRecord())
+        return success(attributedRecord())
       projectionReads++
       return projectionReads === 1
         ? success(liveTranscriptFixture)
         : lateLive.promise
     }
     const Drawer = loadTranscriptDrawer()
-    await render(createElement(Drawer, transcriptTraceProps))
+    await render(
+      createElement(Drawer, {
+        ...transcriptTraceProps,
+        overviewEvidence: {
+          summary: "Aggregate",
+          hitMetrics: [{ name: "accuracy", desc: "Accuracy" }],
+        },
+      })
+    )
+    assert.match(dom.window.document.body.textContent ?? "", /Aggregate/)
+    assert.doesNotMatch(
+      dom.window.document.body.textContent ?? "",
+      /diagnose.detail.attribution|llmExecution.logprobs/
+    )
     assert.match(
       dom.window.document.body.textContent ?? "",
       /INERT_UNMASKED_TRANSCRIPT_FIXTURE/
@@ -1522,6 +1575,10 @@ test("trace transcript overview remains live, but its late response cannot enter
       await tick()
     })
     await settle()
+    assert.match(
+      dom.window.document.body.textContent ?? "",
+      /95\.1%.*Missing lookup/
+    )
     assert.doesNotMatch(
       dom.window.document.body.textContent ?? "",
       /INERT_UNMASKED/
@@ -1539,7 +1596,7 @@ test("record transcript drops the previous Agent body while its new scoped Recor
     globalThis.fetch = async (url) => {
       if (String(url).endsWith("records/record-safe"))
         return ++recordReads === 1
-          ? success(transcriptRecord())
+          ? success(attributedRecord())
           : delayedOtherAgent.promise
       projectionReads++
       return success(liveTranscriptFixture)
@@ -1561,7 +1618,7 @@ test("record transcript drops the previous Agent body while its new scoped Recor
     )
     assert.doesNotMatch(
       dom.window.document.body.textContent ?? "",
-      /\[PROTECTED\]|INERT_UNMASKED/
+      /\[PROTECTED\]|INERT_UNMASKED|Missing lookup|95\.1%/
     )
     await act(async () => {
       delayedOtherAgent.resolve(
@@ -4309,6 +4366,160 @@ const raceRecord = (index: number) => ({
   ...privateRecord,
   uuid: `r${index}`,
   summary: `Visible server record ${index}`,
+})
+
+test("trial, protected snapshot and inline result show the same named LLM evidence", async () => {
+  await withQuickDOM(async ({ dom, render }) => {
+    const { TrialResultView } = load(
+      "components/diagnose/diagnoser/TrialResultView.tsx"
+    ) as typeof import("../src/components/diagnose/diagnoser/TrialResultView.tsx")
+    const { TraceDiagnosisResult } = load(
+      "components/diagnose/TraceDiagnosisResult.tsx"
+    ) as typeof import("../src/components/diagnose/TraceDiagnosisResult.tsx")
+    const Drawer = loadTranscriptDrawer()
+    const record = attributedRecord()
+    let reads = 0
+    globalThis.fetch = async (url) => {
+      reads++
+      assert.ok(String(url).endsWith("/records/record-safe"))
+      return success(record)
+    }
+    const body = dom.window.document.body
+    for (const element of [
+      createElement(TrialResultView, { result: record as never }),
+      createElement(TraceDiagnosisResult, {
+        task: recordRaceTask("succeeded", 0) as never,
+        records: [record] as never,
+        total: 1,
+        onOpenRecord: () => {},
+      }),
+      createElement(Drawer, {
+        ...transcriptTraceProps,
+        recordUuid: record.uuid,
+      }),
+    ]) {
+      await render(element)
+      const text = body.textContent ?? ""
+      assert.ok(text.includes(record.summary))
+      assert.match(text, /95\.1%/)
+      assert.match(text, /Missing lookup/)
+      assert.match(text, /The reply needed a live order lookup\./)
+      assert.doesNotMatch(text, /primary-only/)
+    }
+    assert.match(body.textContent ?? "", /feedbackReadOnly/)
+    assert.equal(reads, 1, "only the snapshot view needs a record GET")
+  })
+})
+
+test("an unavailable attribution does not replace another finding or change the primary verdict", async () => {
+  await withQuickDOM(async ({ dom, render }) => {
+    const Drawer = loadTranscriptDrawer()
+    const record = attributedRecord()
+    globalThis.fetch = async () => success(record)
+    const open = async () => {
+      await render(null)
+      await render(
+        createElement(Drawer, {
+          ...transcriptTraceProps,
+          recordUuid: record.uuid,
+        })
+      )
+      const text = dom.window.document.body.textContent ?? ""
+      assert.ok(text.includes(record.summary))
+      assert.doesNotMatch(text, /primary-only|untrusted placeholder/)
+      return text
+    }
+    const causes = record.execution.evidence.classification.metrics
+    const extra = { ...record.metrics[0], name: "context", verdict: "good" }
+    record.metrics.push(extra)
+    const mixed = await open()
+    assert.match(mixed, /Missing lookup/)
+    assert.doesNotMatch(mixed, /95\.1%/)
+    extra.verdict = "bad"
+    for (const status of [
+      "invalid_input",
+      "invalid_response",
+      "judge_unavailable",
+      "budget_exhausted",
+    ]) {
+      Object.assign(causes, {
+        context: { status, classification: "untrusted placeholder" },
+      })
+      const text = await open()
+      assert.ok(
+        text.includes(
+          `diagnose.diagnoser.llmExecution.attributionErrors.${status}`
+        )
+      )
+      assert.match(text, /Missing lookup/)
+      assert.doesNotMatch(text, /95\.1%/)
+    }
+    record.metrics.pop()
+    causes.accuracy.status = "judge_unavailable"
+    const failed = await open()
+    assert.match(failed, /95\.1%.*attributionErrors\.judge_unavailable/)
+    assert.doesNotMatch(failed, /Missing lookup/)
+  })
+})
+
+test("repeated primary reasons keep each metric's attribution and untrusted text separate", async () => {
+  await withQuickDOM(async ({ dom, render }) => {
+    const { TraceDiagnosisResult } = load(
+      "components/diagnose/TraceDiagnosisResult.tsx"
+    ) as typeof import("../src/components/diagnose/TraceDiagnosisResult.tsx")
+    const Drawer = loadTranscriptDrawer()
+    const record = attributedRecord()
+    const labels = record.execution.evidence.classification
+    const reason = "<img src='unexpected'>" + " Long plain text".repeat(20)
+    Object.assign(labels, {
+      metrics: {
+        passing: {
+          ...labels.metrics.accuracy,
+          classification: "must stay hidden",
+        },
+        context: {
+          status: "succeeded",
+          classification: "unknown",
+          classification_reason: reason,
+        },
+        ...labels.metrics,
+      },
+    })
+    record.metrics.push(
+      { ...record.metrics[0], name: "context" },
+      { ...record.metrics[0], name: "passing", verdict: "good" }
+    )
+    globalThis.fetch = async () => success(record)
+    const body = dom.window.document.body
+    for (const element of [
+      createElement(TraceDiagnosisResult, {
+        task: recordRaceTask("succeeded", 0) as never,
+        records: [record] as never,
+        total: 1,
+        onOpenRecord: () => {},
+      }),
+      createElement(Drawer, {
+        ...transcriptTraceProps,
+        recordUuid: record.uuid,
+      }),
+    ]) {
+      await render(element)
+      assert.match(
+        body.textContent ?? "",
+        /accuracy.*Missing lookup.*context.*unknown/
+      )
+      assert.doesNotMatch(
+        body.textContent ?? "",
+        /95\.1%|must stay hidden|primary-only/
+      )
+      const expansion = body.querySelector("details")
+      assert.ok(expansion)
+      await act(async () => expansion.querySelector("summary")!.click())
+      assert.ok(expansion.open)
+      assert.ok(expansion.textContent?.includes(reason))
+      assert.equal(expansion.querySelector("img"), null)
+    }
+  })
 })
 
 test("Quick result cards identify their own Trace and keep source navigation tied to that record", async () => {

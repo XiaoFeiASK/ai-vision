@@ -273,13 +273,25 @@ export interface DiagnosisEvidence {
   hitMetrics: string[]
   metricLabels?: Record<string, string>
   perMetric?: Record<string, PerMetricEvidence>
+  verdictProbability: number | null
   renderedPrompt?: string
 }
+
+export type MetricAttribution =
+  | { status: "succeeded"; classification: string; reason: string }
+  | {
+      status:
+        | "invalid_input"
+        | "invalid_response"
+        | "judge_unavailable"
+        | "budget_exhausted"
+    }
 
 export interface PerMetricEvidence {
   verdict: DiagnosisVerdict
   reason?: string | null
   evidence: Record<string, unknown>
+  attribution?: MetricAttribution
 }
 
 export interface BusinessImpactData {
