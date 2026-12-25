@@ -59,6 +59,8 @@ export interface ReceiptAgentDescriptor {
 export interface UseReceiptDataInput {
   /** Agents the user has selected (filtered to supported runtimes by the caller). */
   selectedAgents: ReceiptAgentDescriptor[]
+  /** Retry the same absolute bounds, even for a relative preset. */
+  retryTick?: number
 }
 
 export interface UseReceiptDataReturn {
@@ -138,6 +140,7 @@ export function buildReceiptAgents(
 
 export function useReceiptData({
   selectedAgents,
+  retryTick,
 }: UseReceiptDataInput): UseReceiptDataReturn {
   const { currentSpace } = useSpace()
   const {
@@ -247,7 +250,7 @@ export function useReceiptData({
       })
     })
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [spaceId, selectionKey, timeKey, queryRefreshTick])
+  }, [spaceId, selectionKey, timeKey, queryRefreshTick, retryTick])
 
   const totals = useMemo(
     () => (rows.length ? aggregateTotals(rows) : EMPTY_TOTALS),

@@ -4746,6 +4746,7 @@
   },
   "receipt": {
     "generating": "正在生成小票…",
+    "loadFailed": "无法加载所选 Agent 的 Token 用量。",
     "title": "Token 用量小票",
     "customer": "用户",
     "period": "统计期间",

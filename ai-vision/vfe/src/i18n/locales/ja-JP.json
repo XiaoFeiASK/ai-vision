@@ -4759,6 +4759,7 @@
   },
   "receipt": {
     "generating": "レシートを作成中…",
+    "loadFailed": "選択したエージェントのトークン使用量を読み込めませんでした。",
     "title": "Token 使用量レシート",
     "customer": "ユーザー",
     "period": "集計期間",
