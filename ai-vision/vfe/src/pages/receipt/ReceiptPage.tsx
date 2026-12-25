@@ -41,10 +41,11 @@ const URL_PARAM_AGENTS = "agents"
 
 function parseUrlAgents(value: string | null): string[] {
   if (!value) return []
-  return value
+  const products = value
     .split(",")
     .map((p) => p.trim())
     .filter(Boolean)
+  return [...new Set(products)]
 }
 
 function selectionsEqual(a: string[], b: string[]): boolean {
