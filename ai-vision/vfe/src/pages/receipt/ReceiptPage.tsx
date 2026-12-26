@@ -160,10 +160,12 @@ export default function ReceiptPage() {
       ? null
       : selectedDescriptors.map((agent) => agent.agentProduct)
 
-  const { shares, totals, loading, errors, timeRange } = useReceiptData({
+  const receipt = useReceiptData({
     selectedAgents: selectedDescriptors,
     retryTick,
   })
+
+  const { shares, totals, loading, errors, timeRange } = receipt
 
   const handleSelectionChange = (next: string[]) => {
     setRequestedProducts(next)
@@ -201,6 +203,7 @@ export default function ReceiptPage() {
     try {
       const { toPng } = await import("html-to-image")
       const dataUrl = await toPng(node, {
+        filter: (element) => !(element instanceof HTMLButtonElement),
         pixelRatio: 2,
         cacheBust: true,
         backgroundColor: "transparent",
@@ -260,6 +263,9 @@ export default function ReceiptPage() {
                 user={receiptUser}
                 loading={loading}
                 hasError={errorCount > 0}
+                unreportedAgents={receipt.unreportedAgents}
+                failedAgents={receipt.failedAgents}
+                onRetry={receipt.retryAgent}
               />
             </div>
           )}

@@ -4780,6 +4780,14 @@
     "agentShare": "Agent ごとの使用量の割合",
     "tokens": "Token 数",
     "partialFailure": "一部の Agent データを読み込めませんでした。取得できたデータのみ表示しています。",
+    "partialResults": {
+      "knownTokens_one": "取得済みのトークン数 {{tokens}}",
+      "knownTokens_other": "取得済みのトークン数 {{tokens}}",
+      "loadedAgents": "Agent {{total}} 件中 {{loaded}} 件を読み込み済み",
+      "share": "取得済みの使用量に占める割合",
+      "unavailable": "取得できません",
+      "retry": "{{agent}} を再試行"
+    },
     "noAgents": "このスペースには Token レシートを作成できる Claude / Codex 系の Agent がありません。",
     "agents": "Agent を選択",
     "selectAll": "すべて選択",

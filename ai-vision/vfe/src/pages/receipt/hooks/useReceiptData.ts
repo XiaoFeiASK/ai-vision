@@ -11,6 +11,7 @@
 
 import { startTransition, useEffect, useMemo, useRef, useState } from "react"
 
+import { measurementNumber } from "@/components/bizcharts/helpers/measurements"
 import { useSpace } from "@/contexts/SpaceContext"
 import type { Agent } from "@/contexts/AgentContext"
 import { useTimeFilter } from "@/contexts/TimeFilterContext"
@@ -59,11 +60,24 @@ export interface ReceiptAgentDescriptor {
 export interface UseReceiptDataInput {
   /** Agents the user has selected (filtered to supported runtimes by the caller). */
   selectedAgents: ReceiptAgentDescriptor[]
-  /** Retry the same absolute bounds, even for a relative preset. */
+  /** Retry all selected Agents with the same absolute bounds. */
   retryTick?: number
 }
 
+interface FailedAgent extends ReceiptAgentDescriptor {
+  error: string
+  retrying: boolean
+}
+
+type AgentResult =
+  | { row: NormalizedAgentRow }
+  | { unreported: ReceiptAgentDescriptor }
+  | { failure: FailedAgent }
+
 export interface UseReceiptDataReturn {
+  unreportedAgents: ReceiptAgentDescriptor[]
+  failedAgents: FailedAgent[]
+  retryAgent: (product: string) => void
   rows: NormalizedAgentRow[]
   shares: AgentShareRow[]
   totals: ReceiptTotals
@@ -135,6 +149,16 @@ export function buildReceiptAgents(
       family,
     })
   }
+  const counts = new Map<string, number>()
+  for (const { agentLabel } of result) {
+    counts.set(agentLabel, (counts.get(agentLabel) ?? 0) + 1)
+  }
+  for (const agent of result) {
+    const { agentLabel, agentProduct } = agent
+    if (counts.get(agentLabel) !== 1 && agentLabel !== agentProduct) {
+      agent.agentLabel = `${agentLabel} (${agentProduct})`
+    }
+  }
   return result
 }
 
@@ -167,15 +191,12 @@ export function useReceiptData({
     [isCustom, fromTimestamp, toTimestamp, timeRange, queryRefreshTick]
   )
 
-  const [rows, setRows] = useState<NormalizedAgentRow[]>([])
-  const [errors, setErrors] = useState<Record<string, string>>({})
+  const [results, setResults] = useState<AgentResult[]>([])
   const [loading, setLoading] = useState(false)
-  const seqRef = useRef(0)
+  const controllerRef = useRef<AbortController | null>(null)
   const prevRefreshTickRef = useRef(refreshTick)
 
-  const selectionKey = selectedAgents
-    .map((a) => `${a.agentProduct}@${a.family}`)
-    .join("|")
+  const selectionKey = JSON.stringify(selectedAgents)
   const timeKey = timeRangeKey(queryTimeRange)
 
   // The picker can advance refreshTick before the new URL bounds arrive.
@@ -187,73 +208,111 @@ export function useReceiptData({
     }
   }, [refreshTick])
 
+  async function loadAgent(
+    agent: ReceiptAgentDescriptor,
+    signal: AbortSignal
+  ): Promise<AgentResult> {
+    try {
+      const result = await executeSectionQuery({
+        spaceId,
+        agentProduct: agent.agentProduct,
+        spec: SUMMARY_BY_FAMILY[agent.family],
+        scope,
+        timeRange: queryTimeRange,
+        signal,
+      })
+      // A successful aggregate query may have no measurements. Check the
+      // raw counters before normalization supplies arithmetic defaults.
+      const row = result.rows[0]
+      const codex = agent.family === "codex"
+      const input = codex
+        ? (row?.input_token_count ?? row?.input_tokens)
+        : row?.input_tokens
+      const output = codex
+        ? (row?.output_token_count ?? row?.output_tokens)
+        : row?.output_tokens
+      if (
+        measurementNumber(input) === null ||
+        measurementNumber(output) === null
+      ) {
+        return { unreported: agent }
+      }
+      return { row: normalizeRow({ ...agent, row }) }
+    } catch (err) {
+      return {
+        failure: {
+          ...agent,
+          error:
+            err instanceof Error
+              ? err.message || "Query failed"
+              : "Query failed",
+          retrying: false,
+        },
+      }
+    }
+  }
+
   useEffect(() => {
     if (!spaceId || selectedAgents.length === 0) {
       startTransition(() => {
-        setRows([])
-        setErrors({})
+        setResults([])
         setLoading(false)
       })
       return
     }
 
-    const seq = ++seqRef.current
+    const controller = new AbortController()
+    controllerRef.current = controller
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setLoading(true)
-
-    const requests = selectedAgents.map(async (agent) => {
-      const spec = SUMMARY_BY_FAMILY[agent.family]
-      try {
-        const result = await executeSectionQuery({
-          spaceId,
-          agentProduct: agent.agentProduct,
-          spec,
-          scope,
-          timeRange: queryTimeRange,
-        })
-        return {
-          agent,
-          row: normalizeRow({
-            agentProduct: agent.agentProduct,
-            agentLabel: agent.agentLabel,
-            family: agent.family,
-            row: result.rows[0],
-          }),
-          error: null as string | null,
-        }
-      } catch (err) {
-        return {
-          agent,
-          row: normalizeRow({
-            agentProduct: agent.agentProduct,
-            agentLabel: agent.agentLabel,
-            family: agent.family,
-            row: undefined,
-          }),
-          error:
-            err instanceof Error
-              ? err.message || "Query failed"
-              : "Query failed",
-        }
-      }
-    })
-
+    const requests = selectedAgents.map((agent) =>
+      loadAgent(agent, controller.signal)
+    )
     void Promise.all(requests).then((settled) => {
-      if (seq !== seqRef.current) return
-      const nextRows = settled.map(({ row }) => row)
-      const nextErrors = Object.fromEntries(
-        settled.flatMap(({ agent, error }) =>
-          error === null ? [] : [[agent.agentProduct, error]]
-        )
-      )
+      if (controller.signal.aborted) return
       startTransition(() => {
-        setRows(nextRows)
-        setErrors(nextErrors)
+        setResults(settled)
         setLoading(false)
       })
     })
+    return () => controller.abort()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [spaceId, selectionKey, timeKey, queryRefreshTick, retryTick])
+
+  const { rows, unreportedAgents, failedAgents, errors } = useMemo(() => {
+    const rows: NormalizedAgentRow[] = []
+    const unreportedAgents: ReceiptAgentDescriptor[] = []
+    const failedAgents: FailedAgent[] = []
+    for (const result of results) {
+      if ("row" in result) rows.push(result.row)
+      else if ("unreported" in result) unreportedAgents.push(result.unreported)
+      else failedAgents.push(result.failure)
+    }
+    const errors = Object.fromEntries(
+      failedAgents.map((agent) => [agent.agentProduct, agent.error])
+    )
+    return { rows, unreportedAgents, failedAgents, errors }
+  }, [results])
+
+  async function retryAgent(product: string) {
+    const signal = controllerRef.current?.signal
+    const agent = failedAgents.find((item) => item.agentProduct === product)
+    if (!signal || signal.aborted || loading || !agent || agent.retrying) return
+
+    // Merge by product so retries for different Agents can finish in either order.
+    function replaceFailure(next: AgentResult) {
+      setResults((current) =>
+        current.map((item) =>
+          "failure" in item && item.failure.agentProduct === product
+            ? next
+            : item
+        )
+      )
+    }
+    replaceFailure({ failure: { ...agent, retrying: true } })
+    const result = await loadAgent(agent, signal)
+    if (!signal.aborted) replaceFailure(result)
+  }
 
   const totals = useMemo(
     () => (rows.length ? aggregateTotals(rows) : EMPTY_TOTALS),
@@ -267,6 +326,9 @@ export function useReceiptData({
     totals,
     loading,
     errors,
+    unreportedAgents,
+    failedAgents,
+    retryAgent,
     spaceId,
     timeRange: queryTimeRange,
     scope,
