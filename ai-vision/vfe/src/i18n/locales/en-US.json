@@ -4786,6 +4786,8 @@
     "saved": "Receipt image saved",
     "saveFailed": "Failed to save receipt image",
     "saveFailedWithReason": "Failed to save receipt image: {{message}}",
+    "unavailableAgents": "Unavailable Agents: {{agents}}. Select another Agent to generate a receipt.",
+    "skippedAgents": "Skipped unavailable Agents: {{agents}}.",
     "selectOne": "Select at least one Agent"
   },
   "charts": {

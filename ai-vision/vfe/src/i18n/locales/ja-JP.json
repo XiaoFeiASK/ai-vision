@@ -4786,6 +4786,8 @@
     "saved": "レシート画像を保存しました",
     "saveFailed": "レシート画像を保存できませんでした",
     "saveFailedWithReason": "レシート画像を保存できませんでした：{{message}}",
+    "unavailableAgents": "次の Agent は利用できません：{{agents}}。レシートを作成するには別の Agent を選択してください。",
+    "skippedAgents": "利用できない Agent をスキップしました：{{agents}}。",
     "selectOne": "Agent を 1 つ以上選択してください"
   },
   "charts": {

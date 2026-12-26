@@ -20,6 +20,7 @@ import type { ReceiptAgentDescriptor } from "./hooks/useReceiptData"
 interface ReceiptToolbarProps {
   availableAgents: ReceiptAgentDescriptor[]
   selectedProducts: string[]
+  unavailableProducts: string[]
   onChange: (next: string[]) => void
   loading?: boolean
   onSave?: () => void
@@ -30,16 +31,35 @@ interface ReceiptToolbarProps {
 export function ReceiptToolbar({
   availableAgents,
   selectedProducts,
+  unavailableProducts,
   onChange,
   loading = false,
   onSave,
   saving = false,
   canSave = false,
 }: ReceiptToolbarProps) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const feedback = unavailableProducts.length > 0 && (
+    <p
+      role="status"
+      className="text-sm [overflow-wrap:anywhere] text-muted-foreground"
+    >
+      {t(
+        selectedProducts.length || !availableAgents.length
+          ? "receipt.skippedAgents"
+          : "receipt.unavailableAgents",
+        {
+          agents: new Intl.ListFormat(i18n.resolvedLanguage, {
+            style: "narrow",
+          }).format(unavailableProducts),
+        }
+      )}
+    </p>
+  )
   if (availableAgents.length === 0) {
     return (
       <div className="w-full max-w-[420px] rounded-xl border border-dashed border-zinc-300 bg-white px-4 py-3 text-sm text-zinc-500 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-400">
+        {feedback}
         {t("receipt.noAgents")}
       </div>
     )
@@ -70,6 +90,8 @@ export function ReceiptToolbar({
           </span>
         )}
       </div>
+
+      {feedback}
 
       {/* Agent list */}
       <ul className="flex flex-col gap-2">

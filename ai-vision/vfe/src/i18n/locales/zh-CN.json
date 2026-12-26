@@ -4773,6 +4773,8 @@
     "saved": "已保存小票图片",
     "saveFailed": "保存图片失败",
     "saveFailedWithReason": "保存图片失败：{{message}}",
+    "unavailableAgents": "以下 Agent 不可用：{{agents}}。请选择其他 Agent 生成小票。",
+    "skippedAgents": "已跳过不可用的 Agent：{{agents}}。",
     "selectOne": "请至少选择一个 Agent"
   },
   "charts": {
