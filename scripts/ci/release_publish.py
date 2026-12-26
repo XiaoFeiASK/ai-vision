@@ -23,6 +23,7 @@ from product_registry import (
     validate_data_backend_mirror,
 )
 import public_registry
+import release_hooks
 from release_assets import DATABASES, IMAGE_VARS, file_sha256, release_asset_names
 from release_reuse import validate_build
 from release_plan import (
@@ -142,6 +143,10 @@ def validate_bundle(directory, source_sha, build_id, *, repository=PUBLIC_REPOSI
     }
     if set(entries) != actual_files:
         raise ValueError("checksums must cover every release asset exactly once")
+    if "rust_hooks" in plan or "rust_hooks" in manifest:
+        if ("rust_hooks" not in plan or manifest.get("rust_hooks") !=
+                release_hooks.receipt(directory / release_hooks.ARCHIVE, plan["rust_hooks"])):
+            raise ValueError("release hook provenance differs from the build plan or archive")
     for filename, checksum in entries.items():
         if file_sha256(directory / filename) != checksum:
             raise ValueError(f"release checksum mismatch: {filename}")

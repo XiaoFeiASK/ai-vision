@@ -370,7 +370,11 @@ packages after acceptance. Database references stay pinned to OceanBase's upstre
 The latest published versioned product Release supplies the default image reuse
 baseline, or `reuse_release` selects one explicitly. Reuse requires verified
 unchanged tracked build-context fingerprints and retains each component's actual
-original build identity; `force_rebuild` bypasses it. Source checks and actual
+original build identity. The [Rust hook planner](release_hooks.py) uses the same
+published ancestor to recover all 13 native binaries together. Missing proof
+or changed inputs rebuild the hooks and backend. A verified match retains the
+original build ID, commit and per-file digests in `release-manifest.json`.
+`force_rebuild` bypasses both forms of reuse. Source checks and actual
 CE/seekdb smoke are rerun for the new combination. The smoke qualifies Linux
 amd64 only, not upgrade, other platforms, Kubernetes or model quality.
 

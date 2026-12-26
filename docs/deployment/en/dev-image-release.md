@@ -48,7 +48,7 @@ PRs select Linux basic checks by changed paths, including version/release PRs. I
 ## Candidate validation and publication
 
 1. Resolve the exact source SHA and approve an immutable upstream SigNoz index. Scheduled and manual rolling Daily, Stable and RC builds use the index recorded in [the dependency lock](../../../deploy/config/release-dependencies.json) for the numeric product version. For public candidates, stage and verify the same index as `ghcr.io/antgroup/ai-vision/data-backend`.
-2. Before a manual candidate run, confirm basic CI passed on the selected source. The workflow builds plugins and the matching ordinary CLI.
+2. Before a manual candidate run, confirm basic CI passed on the selected source. The workflow assembles the plugin bundle and builds the matching ordinary CLI.
 3. Build changed product-owned images on Linux amd64/arm64 builders, or verify both architectures reused from a published Release. Record their actual build identities and digests under unique candidate tags.
 4. Assemble checksummed CLI/assets, `release-manifest.json` and both pinned vars files. The manifest binds `source_repository`, `release_tag`, `product_version`, source SHA and original build ID.
 5. Verify anonymous access to all five public candidate image references. The SDK, browser, diagnostics and native Agent suites share the manifest's verified data-backend mirror. They check the running image IDs before ingestion and exercise the current backend source against that mirror. Deploy the packaged Linux amd64 CLI and exact release images separately against OceanBase CE and seekdb. Require health, authentication, OTLP ingestion and API readback (including native memory operations), recast persistence, image identity and cleanup checks.
@@ -114,17 +114,18 @@ PR, Daily, other release versions, and the standalone test workflow are unchange
 
 Release-tier macOS source tests run by default. If hosted capacity blocks those
 jobs, a maintainer can explicitly set `skip_macos_source_tests=true` when manually
-running **CI** (release tier) or **Release images**. This does not skip Mac
-artifact builds, architecture and minimum-OS checks, or release approval.
+running **CI** (release tier) or **Release images**. This option leaves artifact
+selection, architecture and minimum-OS checks, and release approval unchanged.
 For a tagged release, first stop any still-active automatic run for that tag and
 verify the release was not published. Then manually dispatch **Release images**
 on the same tag with `publish=true` and the explicit skip. Review the omission in
 the workflow summary and disclose it in the release notes.
 
-Formal releases and previews build the ARM64 macOS CLI and Rust hooks on
-`macos-26` by default. If capacity blocks packaging, manually dispatch
-**Release images** with `use_macos_15_arm64=true`. This selects `macos-15`
-for those two builds only. Automatic tag runs, Daily and Dev are unchanged.
+Formal releases and previews build the macOS ARM64 CLI and any new Rust hooks
+on `macos-26` by default. If capacity blocks packaging, manually dispatch
+**Release images** with `use_macos_15_arm64=true` to use `macos-15` for these
+builds. When the workflow reuses verified hooks, only the CLI needs this runner.
+Automatic tag runs, Daily and Dev are unchanged.
 
 - For a branch preview, set `release_preview=true` and `publish=false`.
 - If a tag run stalls during qualification, stop it and confirm publication
@@ -132,10 +133,14 @@ for those two builds only. Automatic tag runs, Daily and Dev are unchanged.
   still requires independent approval. For an interrupted publication, follow
   [the recovery procedure](#recover-a-formal-release-publication).
 
-On either runner the workflow checks the shipped binaries before upload.
-They must be ARM64 and declare a minimum macOS version no higher than 12.0
-for the Go CLI or 11.0 for all three Rust hooks. The Go CLI requires macOS 12
-Monterey or later. Runner selection is independent of `skip_macos_source_tests`.
+On either runner the workflow checks the ARM64 architecture and minimum macOS
+version before upload. The Go CLI requires macOS 12 Monterey or later and must
+declare a minimum version no higher than 12.0. All three Rust hooks must declare
+11.0 or lower. The release planner checks the same architecture and version
+limits before reusing ARM64 hooks. If any hook requires a newer macOS version,
+the workflow rebuilds the full hook set.
+
+Runner selection is independent of `skip_macos_source_tests`.
 Release-tier macOS ARM64 source checks still use macOS 26, including the Native
 checks and the evidence consumed by Weaver. These source jobs share a
 `queue: max` group and request one hosted macOS ARM64 runner at a time. A failed packaged
@@ -294,6 +299,24 @@ longer confirm its registration, generate a new command from the
 ## Reuse, failures and recovery
 
 The latest published versioned product Release is the default reuse baseline; `reuse_release` selects one explicitly. CI verifies its manifest, checksum and source tag. Unchanged tracked build contexts may retain their image digest and actual original identity; missing metadata or changed inputs trigger a new build. `force_rebuild=true` refreshes builds/base images. Source and deployment test success are never reused.
+
+The workflow summary reports the original Rust hook build ID and commit.
+Candidates can reuse all 13 binaries together from a published ancestor when
+the tracked inputs match. The workflow checks the archive and each file against
+the release manifest, stages only the hooks and checks the merged bundle again.
+
+If the `rust_hooks` record lacks a required field or the Release no longer lists
+`plugin-dist.tar.gz`, the workflow rebuilds the hooks and the backend that serves
+them. Other eligible images remain reusable. Invalid build identities, conflicting
+checksums and failures downloading a listed archive stop qualification.
+
+Installer checks run in the Node plugin job on every build, including reuse.
+Fresh hook builds also run developer replay checks on Linux x64 and native
+production checks on each target.
+
+Use `force_rebuild=true` to refresh the toolchain or unpinned dependencies.
+Reusing hooks removes both Mac hook jobs. Both Mac CLI jobs, Node plugin builds,
+source test selection, deployment acceptance and independent approval remain.
 
 Release source checks require the candidate image set from the registry verification job. If preparation or registry verification fails, fix that step before rerunning qualification. The packaged deployment smokes separately verify Langfuse v1 readback without source mounts.
 

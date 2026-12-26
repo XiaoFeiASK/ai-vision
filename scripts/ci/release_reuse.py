@@ -19,6 +19,7 @@ from product_registry import (
     validate_data_backend_mirror,
 )
 from release_plan import IMAGES, VERSION, require_digest, require_platforms
+import release_hooks
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "build"))
 from build_info import make_info
@@ -101,9 +102,10 @@ def published_manifest(root, tag, *, allow_ineligible=False, repository=PUBLIC_R
     release = json.loads(run("gh", "api", f"repos/{repository}/releases/tags/{tag}"))
     if release.get("draft") is not False or release.get("tag_name") != tag or not release.get("published_at"):
         raise ValueError("reuse requires an already published versioned Release")
-    if not any(asset.get("name") == "release-manifest.json" for asset in release.get("assets", [])):
+    assets = {asset.get("name") for asset in release.get("assets", [])}
+    if "release-manifest.json" not in assets:
         return None  # A legacy Release has no reusable image metadata.
-    if not any(asset.get("name") == "SHA256SUMS" for asset in release.get("assets", [])):
+    if "SHA256SUMS" not in assets:
         raise ValueError("prior published manifest has no checksum asset")
     with tempfile.TemporaryDirectory(prefix="aivision-reuse-") as directory:
         run("gh", "release", "download", tag, "--repo", repository,
@@ -111,12 +113,19 @@ def published_manifest(root, tag, *, allow_ineligible=False, repository=PUBLIC_R
         payload = (Path(directory) / "release-manifest.json").read_bytes()
         if len(payload) > 64 * 1024:
             raise ValueError("prior release manifest exceeds the runtime size limit")
-        matches = [line.split("  ", 1)[0] for line in
-                   (Path(directory) / "SHA256SUMS").read_text().splitlines()
-                   if line.endswith("  release-manifest.json")]
+        checksums = (Path(directory) / "SHA256SUMS").read_text().splitlines()
+        matches = [line.split("  ", 1)[0] for line in checksums if line.endswith("  release-manifest.json")]
         if matches != [hashlib.sha256(payload).hexdigest()]:
             raise ValueError("prior published manifest checksum does not match")
         manifest = json.loads(payload)
+        hooks = release_hooks.hook_evidence(manifest)
+        if "archive_sha256" in hooks:
+            matches = [line.split("  ", 1)[0] for line in checksums if line.endswith("  " + release_hooks.ARCHIVE)]
+            if matches != [hooks["archive_sha256"]]:
+                raise ValueError("prior plugin archive checksum differs from its manifest")
+        if release_hooks.ARCHIVE not in assets:
+            # The remaining image evidence is still usable. A listed asset must download successfully.
+            manifest.pop("rust_hooks", None)
     if manifest.get("product_version") != tag[1:]:
         raise ValueError("prior published manifest version differs from its Release")
     if manifest.get("source_repository") != repository or manifest.get("release_tag") != tag:
@@ -201,7 +210,10 @@ def prepare(root, directory, prior=None, *, force=False, repository=PUBLIC_REPOS
             product_version=plan["product_version"],
             snapshot_date=plan.get("snapshot_date"), daily_revision=plan.get("daily_revision", "1"))
         ref = None
-        if prior and not force:
+        # A reused backend serves the hooks baked into that image. A new
+        # hook build must also refresh the image, even on a source-only retry.
+        rebuild_backend = name == "aivision-be" and "rust_hooks" in plan and "files" not in plan["rust_hooks"]
+        if prior and not force and not rebuild_backend:
             previous = prior.get("component_inputs", {}).get(name)
             previous_build = prior.get("component_builds", {}).get(name)
             # Legacy manifests remain installable, but cannot prove reusable inputs.
@@ -257,6 +269,7 @@ def main():
     parser.add_argument("--directory", type=Path, required=True)
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[2])
     parser.add_argument("--release", default="")
+    parser.add_argument("--hooks-dir", type=Path)
     parser.add_argument("--force", action="store_true")
     parser.add_argument("--component", choices=IMAGES)
     parser.add_argument("--arch", choices=("amd64", "arm64"))
@@ -271,11 +284,23 @@ def main():
         plan["reuse_release"] = selected or None
         coverage, reason = sdk_coverage(args.root, args.directory, plan, prior, force=args.force)
         plan.update(sdk_coverage=coverage, sdk_coverage_reason=reason)
+        reuse_hooks = False
+        if args.hooks_dir:
+            hooks = release_hooks.plan_hooks(args.root, plan, prior, args.hooks_dir, repository)
+            plan["rust_hooks"] = hooks
+            reuse_hooks = "files" in hooks
+            action = "Reuse" if reuse_hooks else "Build"
+            message = f"{action} Rust hooks from {hooks['source_sha']} (build {hooks['build_id']})."
+            print(message)
+            if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
+                with open(summary, "a", encoding="utf-8") as stream:
+                    stream.write(message + "\n")
         plan_path.write_text(json.dumps(plan, indent=2) + "\n")
         prepare(args.root, args.directory, prior, force=args.force, repository=repository)
         if output := os.environ.get("GITHUB_OUTPUT"):
             with open(output, "a", encoding="utf-8") as stream:
                 stream.write(f"sdk_coverage={coverage}\nsdk_coverage_reason={reason}\n")
+                stream.write(f"reuse_hooks={str(reuse_hooks).lower()}\n")
     else:
         data = json.loads((args.directory / "component-plan.json").read_text())[args.component]
         if not data["ref"]:

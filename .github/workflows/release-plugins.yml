@@ -4,7 +4,8 @@ name: Release agent plugins
 # run on, so the deployment host never needs a Rust/Node toolchain and users on
 # any OS/arch find a matching download in dist/<key>/latest.json.
 #
-# Rust hooks (claude-code / codex / kimi) are compiled natively per architecture.
+# The product workflow can supply a complete set of verified published Rust
+# hooks. Otherwise claude-code, codex and kimi build natively per architecture.
 # Windows x64 builds the Codex hook only.
 # Linux builds and checks run in manylinux_2_28 to cap the glibc requirement.
 # Node plugins are platform-independent tarballs. The
@@ -26,6 +27,10 @@ on:
         default: false
   workflow_call:
     inputs:
+      reuse_hooks:
+        description: Merge the verified Rust hooks staged by the product release workflow
+        type: boolean
+        default: false
       formal_release:
         description: Enforce the macOS ARM64 release baseline for tagged releases and previews
         type: boolean
@@ -47,6 +52,7 @@ env:
 
 jobs:
   rust-hooks:
+    if: ${{ inputs.linux_amd64_only || !inputs.reuse_hooks }}
     name: hooks ${{ matrix.target }}
     strategy:
       fail-fast: false
@@ -98,10 +104,6 @@ jobs:
             ${{ env.PLUGINS_DIR }}/kimi/kimihooks
           key: ${{ matrix.target }}-${{ matrix.glibc || 'native' }}
 
-      - name: Test installer checks
-        working-directory: ${{ env.PLUGINS_DIR }}
-        run: make test-onboarding
-
       - name: Test metrics runtime authorization
         if: matrix.target == 'x86_64-unknown-linux-gnu'
         working-directory: ${{ env.PLUGINS_DIR }}
@@ -139,6 +141,7 @@ jobs:
           python3 ../../scripts/ci/check_macos_arm64_release.py "${binaries[@]}"
 
       - name: Verify replay modes and statistics
+        if: matrix.target == 'x86_64-unknown-linux-gnu'
         working-directory: ${{ env.PLUGINS_DIR }}
         run: make test-privacy-replay
 
@@ -150,7 +153,7 @@ jobs:
           retention-days: 14
 
   windows-codex:
-    if: ${{ !inputs.linux_amd64_only }}
+    if: ${{ !inputs.linux_amd64_only && !inputs.reuse_hooks }}
     name: Codex hook (Windows x64)
     runs-on: windows-2025
     timeout-minutes: 30
@@ -206,6 +209,10 @@ jobs:
         with:
           node-version: 22
 
+      - name: Test installer checks
+        working-directory: ${{ env.PLUGINS_DIR }}
+        run: make test-onboarding
+
       - name: Build Node plugins
         working-directory: ${{ env.PLUGINS_DIR }}
         run: |
@@ -229,9 +236,12 @@ jobs:
     name: merge dist
     needs: [rust-hooks, windows-codex, node-plugins]
     if: >-
-      !cancelled() && needs.rust-hooks.result == 'success' && needs.node-plugins.result == 'success' &&
-      (needs.windows-codex.result == 'success' ||
-       (inputs.linux_amd64_only && needs.windows-codex.result == 'skipped'))
+      !cancelled() && needs.node-plugins.result == 'success' &&
+      ((inputs.linux_amd64_only && needs.rust-hooks.result == 'success' && needs.windows-codex.result == 'skipped') ||
+       (!inputs.linux_amd64_only && inputs.reuse_hooks &&
+        needs.rust-hooks.result == 'skipped' && needs.windows-codex.result == 'skipped') ||
+       (!inputs.linux_amd64_only && !inputs.reuse_hooks &&
+        needs.rust-hooks.result == 'success' && needs.windows-codex.result == 'success'))
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     steps:

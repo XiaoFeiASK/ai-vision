@@ -47,7 +47,7 @@ PR 按改动路径选择 Linux 基础检查，包括版本和 release PR。集�
 ## 候选验收与发布
 
 1. 确定准确的源码 SHA 和已批准的上游 SigNoz 镜像索引 digest。定时和手动滚动 Daily、正式版和 RC 读取[依赖锁文件](../../../deploy/config/release-dependencies.json)中对应基础版本的固定索引。公开候选将同一索引复制到 `ghcr.io/antgroup/ai-vision/data-backend` 并回读校验。
-2. 发起手动候选前，确认所选源码通过基础 CI。工作流构建插件及配套普通 CLI。
+2. 发起手动候选前，确认所选源码通过基础 CI。工作流组装插件包并构建配套普通 CLI。
 3. 在 Linux amd64／arm64 构建器上构建变化的自有镜像，或验证从已发布 Release 复用的两个架构。记录实际构建身份和 digest，使用唯一候选 tag。
 4. 生成带校验和的 CLI／制品、`release-manifest.json` 和两份固定变量文件。manifest 绑定 `source_repository`、`release_tag`、`product_version`、源码 SHA 和原始 build ID。
 5. 验证五个公开候选镜像引用均可匿名读取。SDK、浏览器、诊断和原生 Agent 测试使用同一份候选清单，在写入数据前核对运行容器的镜像 ID，验证当前后端源码与候选 data-backend 镜像的兼容性。制品验收使用打包后的 Linux amd64 CLI 和准确发布镜像，分别部署 OceanBase CE 和 seekdb，验证健康、认证、OTLP 写入和 API 回读（含原生记忆操作）、重新部署后的数据持久性、镜像身份及清理。
@@ -108,15 +108,15 @@ Nemo Relay 场景）。SDK 到浏览器验收以及 OceanBase 和 seekdb 制品�
 
 正式发布级别默认运行 macOS 源码测试。如果托管 runner 容量不足，维护者可以在手动
 运行 **CI**（release 级别）或 **Release images** 时显式设置
-`skip_macos_source_tests=true`。此选项不跳过 Mac 制品构建、架构和最低系统版本
+`skip_macos_source_tests=true`。此选项不影响制品复用、架构和最低系统版本
 校验，也不影响发布审批。正式标签发布时，先停止同标签仍在运行的自动任务，
 并确认版本尚未发布；然后在同一标签手动运行 **Release images**，设置
 `publish=true` 并显式选择跳过。在工作流摘要中核对跳过项，并在发布说明中披露。
 
-正式发布和预演默认在 `macos-26` 上打包 macOS ARM64 CLI 和 Rust hook。
+正式发布和预演默认在 `macos-26` 上构建 macOS ARM64 CLI 和需要重新编译的 Rust hook。
 如果打包任务因容量不足无法启动，可手动运行 **Release images** 并设置
-`use_macos_15_arm64=true`。只有这两项构建会改用 `macos-15`。
-自动标签构建、Daily 和 Dev 保持不变。
+`use_macos_15_arm64=true`，让这些构建改用 `macos-15`。复用已验证的 hook 时，
+只有 CLI 构建需要这台机器。自动标签构建、Daily 和 Dev 保持不变。
 
 - 分支预演时，设置 `release_preview=true` 和 `publish=false`。
 - 如果标签构建阻塞在验收阶段，先停止该任务，确认尚未开始发布，再在同一标签上
@@ -125,8 +125,10 @@ Nemo Relay 场景）。SDK 到浏览器验收以及 OceanBase 和 seekdb 制品�
 
 两种机器都要在上传前校验实际交付的二进制文件。架构必须为 ARM64，声明的最低
 macOS 版本对 Go CLI 不得高于 12.0，对三个 Rust hook 均不得高于 11.0。
-Go CLI 需要 macOS 12 Monterey 或更高版本。机器选择与 `skip_macos_source_tests`
-相互独立。正式发布的 macOS ARM64 源码检查仍在 macOS 26 上运行，
+Go CLI 需要 macOS 12 Monterey 或更高版本。复用 ARM64 hook 前，发布流程会按相同标准
+检查架构和最低系统版本。只要有一个 hook 要求更高的 macOS 版本，就会重新构建整套 hook。
+
+构建机选择与 `skip_macos_source_tests` 相互独立。正式发布的 macOS ARM64 源码检查仍在 macOS 26 上运行，
 其中包括 Native 检查及 Weaver 使用的证据。这些源码作业
 共用一个 `queue: max` 队列，每次只申请一台托管 macOS ARM64 runner。数据库制品 smoke 失败时，
 Actions 记录最后观测到的部署阶段和固定错误类别，原始日志留在 runner 内。
@@ -258,6 +260,14 @@ aiv logs --namespace aivision -n 80 backend
 ## 复用、失败与恢复
 
 默认复用基线是最近发布的带版本号产品 Release，`reuse_release` 可明确指定。CI 校验 manifest、校验和和源码 tag。构建上下文未变时可保留镜像 digest 与真实原始身份；元数据缺失或输入改变时重新构建。`force_rebuild=true` 用于刷新构建／基础镜像。源码测试和部署验收结论始终重新获取。
+
+工作流摘要会列出 Rust hook 的原始构建 ID 和提交。受版本控制的构建输入未变，且已发布的基线提交属于候选的祖先时，才可整组复用全部 13 个二进制文件。工作流按发布清单核对压缩包和每个文件的校验和，只取出 hook，合包后再次校验。
+
+如果 `rust_hooks` 记录缺少必填字段，或 Release 的附件列表中没有 `plugin-dist.tar.gz`，工作流会重新构建 hook 和提供下载的后端镜像，其他符合条件的镜像仍可复用。构建身份无效、校验和冲突或已列出的附件下载失败，都会中止验收。
+
+每次构建都会在 Node 插件任务中运行安装器检查，复用 hook 时也会执行。重新构建 hook 时，还会在 Linux x64 上运行开发用回放测试，并在各目标平台上检查原生生产制品。
+
+需要刷新工具链或未固定版本的依赖时，设置 `force_rebuild=true`。复用可省去两个 Mac hook 作业。两种架构的 Mac CLI 构建、Node 插件构建、源码测试选择、部署验收和独立审批保持不变。
 
 发布流程中的源码检查依赖镜像仓库校验任务输出的候选镜像列表。如果准备或校验失败，先修复对应步骤再重新验收。制品部署冒烟测试会在不挂载源码的环境下单独验证 Langfuse v1 回读。
 

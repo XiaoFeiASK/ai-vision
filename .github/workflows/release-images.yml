@@ -13,7 +13,7 @@ on:
   workflow_dispatch:
     inputs:
       skip_macos_source_tests:
-        description: Skip macOS source tests only; Mac builds and compatibility checks still run.
+        description: Skip macOS source tests only. New Mac binaries still require native checks.
         type: boolean
         default: false
       use_macos_15_arm64:
@@ -43,11 +43,11 @@ on:
         type: string
         required: false
       reuse_release:
-        description: Prior versioned published Release for unchanged images; default is the latest published versioned Release
+        description: Published versioned Release to check for unchanged images and Rust hooks. Defaults to the latest versioned Release.
         type: string
         required: false
       force_rebuild:
-        description: Rebuild all owned images, including unchanged contexts, to refresh base images or build dependencies
+        description: Rebuild all owned images and Rust hooks, even when their inputs are unchanged
         type: boolean
         default: false
       snapshot_date:
@@ -152,6 +152,7 @@ jobs:
       tier: ${{ steps.plan.outputs.tier }}
       personal_edition: ${{ steps.plan.outputs.personal_edition }}
       sdk_coverage: ${{ steps.reuse.outputs.sdk_coverage }}
+      reuse_hooks: ${{ steps.reuse.outputs.reuse_hooks }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -257,9 +258,17 @@ jobs:
           FORCE_REBUILD: ${{ inputs.force_rebuild }}
         run: |
           set -euo pipefail
-          args=()
+          args=(--hooks-dir "$RUNNER_TEMP/reused-hooks")
           if [[ "$FORCE_REBUILD" == true ]]; then args+=(--force); fi
           python3 scripts/ci/release_reuse.py prepare --directory "$RUNNER_TEMP/release-plan" --release "$REUSE_RELEASE" "${args[@]}"
+      - name: Stage verified Rust hooks for the plugin merge
+        if: steps.reuse.outputs.reuse_hooks == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: plugin-dist-${{ github.run_attempt }}-reused-hooks
+          path: ${{ runner.temp }}/reused-hooks/
+          if-no-files-found: error
+          retention-days: 14
       - uses: actions/upload-artifact@v4
         with:
           name: release-plan-${{ github.run_attempt }}
@@ -271,6 +280,7 @@ jobs:
     needs: [prepare]
     uses: ./.github/workflows/release-plugins.yml
     with:
+      reuse_hooks: ${{ needs.prepare.outputs.reuse_hooks == 'true' }}
       formal_release: ${{ needs.prepare.outputs.tier == 'release' }}
       use_macos_15_arm64: >-
         ${{ github.event_name == 'workflow_dispatch' && needs.prepare.outputs.tier == 'release' &&

@@ -150,6 +150,16 @@ class ReuseTests(unittest.TestCase):
             self.assertEqual(result[name]["identity"], self.prior["component_builds"][name])
             self.assertNotEqual(result[name]["identity"]["source_sha"], self.sha())
 
+    def test_new_hooks_refresh_the_backend_even_with_an_unchanged_image_context(self):
+        path = self.directory / "release-plan.json"
+        plan = json.loads(path.read_text())
+        plan["rust_hooks"] = dict(source_sha=self.sha(), build_id=plan["build_id"], context_sha256="d" * 64)
+        path.write_text(json.dumps(plan))
+        images = prepare(self.root, self.directory, self.prior)
+        self.assertIsNone(images["aivision-be"]["ref"])
+        self.assertEqual(images["aivision-be"]["identity"]["source_sha"], self.sha())
+        self.assertTrue(all(images[name]["ref"] for name in IMAGES if name != "aivision-be"))
+
     def test_changed_context_rebuilds_all_affected_components(self):
         (self.root / "ai-vision/vfe/Dockerfile").write_text("FROM scratch\nLABEL changed=true\n")
         self.commit()
@@ -245,6 +255,12 @@ class ReuseTests(unittest.TestCase):
         with patch("release_reuse.run", side_effect=gh), patch("release_publish.require_live_tag") as source:
             self.assertEqual(published_manifest(self.root, tag), manifest)
             source.assert_called_once_with(PUBLIC_REPOSITORY, tag, self.prior["source_sha"])
+        manifest["rust_hooks"] = {"archive_sha256": "b" * 64}
+        payload = json.dumps(manifest).encode()
+        checksum = hashlib.sha256(payload).hexdigest()
+        with patch("release_reuse.run", side_effect=gh):
+            with self.assertRaisesRegex(ValueError, "plugin archive checksum"):
+                published_manifest(self.root, tag)
         release["assets"] = []
         with patch("release_reuse.run", side_effect=gh):
             self.assertIsNone(published_manifest(self.root, tag))

@@ -9,6 +9,7 @@ import re
 from pathlib import Path
 import tarfile
 
+import release_hooks
 import windows_release_cli
 
 from product_registry import product_image_repositories, validate_data_backend_mirror
@@ -159,6 +160,8 @@ def assemble(directory, image_refs, *, source_sha, build_id, repository, require
         "required_artifact_smoke": ["linux/amd64/oceanbase", "linux/amd64/seekdb"],
         "workflow_url": f"https://github.com/{repository}/actions/runs/{build_id.split('.')[0]}/attempts/{build_id.split('.')[1]}",
     }
+    if "rust_hooks" in plan:
+        manifest["rust_hooks"] = release_hooks.receipt(directory / release_hooks.ARCHIVE, plan["rust_hooks"])
     if require_windows:
         manifest["cli_platforms"] = windows_release_cli.PLATFORMS
     if "personal_edition" in plan:
