@@ -1024,6 +1024,25 @@ class PilotSemanticsTests(SimpleTestCase):
             self.assertEqual(span["status"]["code"], 0)
             self.assertNotIn("pilot.tool.outcome", span["attributes"])
 
+    def test_script_stdout_is_not_a_transport_exit_code(self):
+        header = "Script completed\nWall time 0.1 seconds\nOutput:\n"
+        for line, status, expected in (
+            ("Exit code: 1", "success", "ok"),
+            ("Exit code: 0", None, None),
+            ("Exit code: 1", "failed", "error"),
+        ):
+            with self.subTest(line=line, status=status):
+                blocks = [
+                    {"type": "text", "content": header},
+                    {"type": "text", "content": line},
+                ]
+                record = tool("exec", json.dumps(blocks))
+                if status:
+                    record["tool.result.status"] = status
+                fields = self.normalize([record], product="Codex")[0]["attributes"]
+                self.assertEqual(fields.get("pilot.tool.outcome"), expected)
+                self.assertNotIn("code.tool.exit_code", fields)
+
     def test_wrapped_failure_and_cancelled_attempts(self):
         error = '{"error":"controlled"}'
         for raw in (
