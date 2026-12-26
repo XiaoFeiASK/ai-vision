@@ -10,7 +10,7 @@ import subprocess
 from tempfile import TemporaryDirectory
 import time
 
-from smoke import docker, inspect, require
+from smoke import OWNER, docker, inspect, require
 
 
 # Only the failing installer subprocess sees this Docker wrapper. Exercise the
@@ -19,6 +19,16 @@ from smoke import docker, inspect, require
 # creation and before start. Its image and the source data remain untouched.
 DOCKER = """#!/bin/sh
 set -eu
+if [ "$#" -eq 3 ] && [ "$1" = rename ] && [ "$2" = "$ORIGINAL" ] && [ "$3" = "$BACKUP" ]; then
+    case "$FAULT" in
+        before_cutover) ;;
+        after_cutover) "$ENGINE" "$@" ;;
+        *) exec "$ENGINE" "$@" ;;
+    esac
+    # Hold the installer inside check_output, with no Docker mutation in flight.
+    touch "$HOME/at-cutover"
+    exec sleep 60
+fi
 if [ "$FAULT" = low_disk ] && [ "$1" = exec ] && [ "$2" = "$ORIGINAL" ] && [ "$3" = sh ]; then
     image=$("$ENGINE" inspect --format '{{.Image}}' "$ORIGINAL")
     exec "$ENGINE" run --rm --pull never --network none --entrypoint sh --shm-size 1m \
@@ -70,21 +80,37 @@ def verify_diagnostics(home, name, stderr, fault):
                 and record["health"] in ("starting", "unhealthy"), "Expected an unready migration container.")
 
 
-def interrupt(args, env, home, name, original):
-    # Wait for a real start, then kill only our installer, outside any Docker
-    # mutation. A fresh process must discover the state from Docker alone.
+def interrupt(args, env, home, name, original, fault):
+    # A private session lets us terminate the installer and its waiting wrapper
+    # together. A fresh process must discover the state from Docker alone.
+    at_cutover = fault in ("before_cutover", "after_cutover")
     log = home / "progress"
-    with log.open("w") as stream, subprocess.Popen(args, env=env, stdout=stream, stderr=subprocess.STDOUT) as process:
+    with log.open("w") as stream, subprocess.Popen(
+        args, env=env, stdout=stream, stderr=subprocess.STDOUT, start_new_session=True
+    ) as process:
         try:
             deadline = time.monotonic() + 2400
-            while f"Waiting for {name}-upgrade-check to become healthy" not in log.read_text():
+            while True:
                 require(process.poll() is None and time.monotonic() < deadline,
                         "Installer did not reach the interruption point.")
+                if at_cutover:
+                    if (home / "at-cutover").is_file():
+                        break
+                elif f"Waiting for {name}-upgrade-check to become healthy" in log.read_text():
+                    break
                 time.sleep(0.2)
         finally:
             if process.poll() is None:
-                process.kill()
+                os.killpg(process.pid, signal.SIGKILL)
         require(process.wait() == -signal.SIGKILL, "Installer was not interrupted.")
+    if at_cutover:
+        marker = "-before-upgrade" if fault == "after_cutover" else "-upgrading"
+        require(inspect("container", name + marker, ".Id") == original
+                and inspect("container", original, ".State.Running") is False
+                and inspect("container", name, ".State.Status") == "created"
+                and inspect("container", name, ".Config.Labels").get(OWNER) == name,
+                "The interruption missed the requested cutover boundary.")
+        return inspect("container", name, ".Id")
     require(inspect("container", name + "-upgrading", ".Id") == original
             and inspect("container", original, ".State.Running") is False
             and inspect("container", name + "-upgrade-check", ".State.Running") is True,
@@ -95,21 +121,27 @@ def fail_upgrade(installer, directory, name, original, fault, env):
     with TemporaryDirectory() as temp:
         home = Path(temp).resolve()
         env = {**env, "HOME": str(home), "DOCKER_CONFIG": env.get("DOCKER_CONFIG", str(Path.home() / ".docker"))}
-        if fault in ("low_disk", "migration_failure"):
+        interrupted = fault in ("interruption", "before_cutover", "after_cutover")
+        probe_env = env.copy()
+        if fault in ("low_disk", "migration_failure", "before_cutover", "after_cutover"):
             wrapper = home / "docker"
             wrapper.write_text(DOCKER)
             wrapper.chmod(0o700)
             (home / "probe.py").write_text(MIGRATION)
-            env.update(PATH=str(home) + os.pathsep + env["PATH"], ENGINE=shutil.which("docker"),
-                       ORIGINAL=original, SOURCE_VOLUME=name + "-data", STAGE=name + "-upgrade-check", FAULT=fault)
+            probe_env.update(PATH=str(home) + os.pathsep + env["PATH"], ENGINE=shutil.which("docker"),
+                             ORIGINAL=original, BACKUP=name + "-before-upgrade", SOURCE_VOLUME=name + "-data",
+                             STAGE=name + "-upgrade-check", FAULT=fault)
         base = [*installer, "--name", name, "--timeout", "1" if fault == "health_failure" else "600"]
         args = [*base, "--from-dir", str(directory), "--upgrade"]
-        if fault == "interruption":
-            interrupt(args, env, home, name, original)
+        if interrupted:
+            live = interrupt(args, probe_env, home, name, original, fault)
             args = [*base, "--recover-upgrade"]
-        result = subprocess.run(args, env=env, timeout=2400, capture_output=True, text=True)
-        if fault == "interruption":
+        result = subprocess.run(args, env=env if interrupted else probe_env, timeout=2400, capture_output=True, text=True)
+        if interrupted:
             require(result.returncode == 0, "Recovery after interruption failed.")
+            if fault == "after_cutover":
+                require(inspect("container", name, ".Id") == live,
+                        "Recovery did not resume the committed container.")
         else:
             reason = {
                 "ownership": "Expected an installer-managed container",

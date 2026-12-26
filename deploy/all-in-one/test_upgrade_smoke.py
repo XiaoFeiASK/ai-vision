@@ -3,6 +3,7 @@
 from contextlib import redirect_stderr
 from io import StringIO
 import json
+import os
 from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
@@ -21,14 +22,15 @@ class UpgradeSmokeTests(unittest.TestCase):
         self.data.email, self.data.password, self.data.user_id = "user", "password", "account"
         self.data.scope, self.data.space = "/spaces/space", "space"
         self.data.key = "original-key"
-        self.data.agent = {"name": "Personal app", "agent_product": "langfuse", "agent_uuid": "agent"}
+        self.data.agent = {"name": "Personal app", "agent_product": "langfuse", "agent_uuid": "agent",
+                           "metadata": {"framework": "LlamaIndex", "owner": "Personal app"}}
         self.data.price = {"uuid": "rule", "rates": {"input": "1.5", "output": "2"}}
         self.data.demo = {**self.data.agent, "trace_id": "demo", "span_count": 1}
         self.data.task, self.data.record = {}, "diagnosis"
         self.data.traces = []
         self.rows = {
             "/spaces": {"items": [{"space_id": "space", "type": 1}]},
-            "/spaces/space/agents": [{**self.data.agent, "metadata": {}}],
+            "/spaces/space/agents": [self.data.agent.copy()],
             "/spaces/space/model-pricing": {"rules": [self.data.price]},
         }
         self.traces = {"demo": ["a" * 16]}
@@ -93,6 +95,12 @@ class UpgradeSmokeTests(unittest.TestCase):
         with self.assertRaisesRegex(smoke.QualificationError, "pricing"):
             self.data.read()
 
+    def test_agent_identity_alone_cannot_hide_reset_configuration(self):
+        self.data.read()
+        self.rows["/spaces/space/agents"][0]["metadata"] = {"framework": "LangChain"}
+        with self.assertRaisesRegex(smoke.QualificationError, "Agent configuration"):
+            self.data.read()
+
     def test_reuse_of_the_source_volume_fails_before_data_checks(self):
         with patch("smoke.inspect", side_effect=[
             {"Running": True, "Health": {"Status": "healthy"}}, "target-image",
@@ -127,6 +135,43 @@ class UpgradeSmokeTests(unittest.TestCase):
 
 
 class RecoveryEvidenceTests(unittest.TestCase):
+    @unittest.skipUnless(os.name == "posix", "The Linux upgrade probe uses a private process group")
+    def test_cutover_interruptions_straddle_only_the_commit_rename(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            engine = root / "docker"
+            engine.write_text('#!/bin/sh\nset -eu\ntest "$1" = rename\necho "$3" > "$STATE"\n')
+            engine.chmod(0o700)
+            installer = root / "installer"
+            installer.write_text("""#!/bin/sh
+set -eu
+case "$*" in
+    *--recover-upgrade) test -z "${FAULT:-}"; cp "$STATE" "$STATE.recovered" ;;
+    *--upgrade)
+        docker rename old smoke-upgrading
+        docker rename old smoke-before-upgrade
+        exit 1 ;;
+esac
+""")
+            state = root / "state"
+            env = {**os.environ, "STATE": str(state), "PATH": str(root) + os.pathsep + os.environ["PATH"]}
+
+            def inspect(kind, resource, key):
+                self.assertEqual(kind, "container")
+                return {
+                    (state.read_text().strip(), ".Id"): "old",
+                    ("old", ".State.Running"): False,
+                    ("smoke", ".State.Status"): "created",
+                    ("smoke", ".Config.Labels"): {smoke.OWNER: "smoke"},
+                    ("smoke", ".Id"): "new",
+                }[resource, key]
+
+            for fault, marker in (("before_cutover", "smoke-upgrading"), ("after_cutover", "smoke-before-upgrade")):
+                with self.subTest(fault=fault), patch.object(upgrade_faults, "inspect", side_effect=inspect), \
+                        patch.object(upgrade_faults.shutil, "which", return_value=str(engine)):
+                    upgrade_faults.fail_upgrade(["sh", str(installer)], root, "smoke", "old", fault, env)
+                    self.assertEqual((root / "state.recovered").read_text().strip(), marker)
+
     def test_unrelated_installer_error_does_not_count_as_a_refusal(self):
         failed = subprocess.CompletedProcess([], 1, stderr="Failed to load image.")
         with patch.object(subprocess, "run", return_value=failed):

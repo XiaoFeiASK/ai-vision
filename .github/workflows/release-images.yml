@@ -16,6 +16,10 @@ on:
         description: Skip macOS source tests only; Mac builds and compatibility checks still run.
         type: boolean
         default: false
+      use_macos_15_arm64:
+        description: Use macOS 15 for ARM64 CLI and hook builds in formal previews and tagged releases only
+        type: boolean
+        default: false
       publish:
         description: Explicitly publish this run after qualification; false only creates a reviewable candidate
         type: boolean
@@ -267,7 +271,10 @@ jobs:
     needs: [prepare]
     uses: ./.github/workflows/release-plugins.yml
     with:
-      use_macos_26_arm64: ${{ needs.prepare.outputs.tier == 'release' }}
+      formal_release: ${{ needs.prepare.outputs.tier == 'release' }}
+      use_macos_15_arm64: >-
+        ${{ github.event_name == 'workflow_dispatch' && needs.prepare.outputs.tier == 'release' &&
+        inputs.use_macos_15_arm64 == true }}
     permissions:
       contents: read
 
@@ -275,7 +282,10 @@ jobs:
     needs: [prepare, plugins]
     uses: ./.github/workflows/release-cli.yml
     with:
-      use_macos_26_arm64: ${{ needs.prepare.outputs.tier == 'release' }}
+      formal_release: ${{ needs.prepare.outputs.tier == 'release' }}
+      use_macos_15_arm64: >-
+        ${{ github.event_name == 'workflow_dispatch' && needs.prepare.outputs.tier == 'release' &&
+        inputs.use_macos_15_arm64 == true }}
       plugin_dist: true
       product_version: ${{ needs.prepare.outputs.product_version }}
       run_number: ${{ needs.prepare.outputs.run_number }}

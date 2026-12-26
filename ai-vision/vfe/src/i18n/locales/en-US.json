@@ -7288,8 +7288,10 @@
     "save": "Back up the original and check for changes. Replace its entire contents, save and restart Pilot. Do not share the credentials."
   },
   "pilotOnboarding": {
-    "supplementalHttp": "Send dashboard events over HTTP",
-    "supplementalHttpHelp": "Events may include file paths. Unchecking disables HTTP reporting for all apps in this Pilot instance.",
+    "supplementalHttp": "Enable dashboard statistics",
+    "supplementalHttpHelp": "Pilot sends events over HTTP to track sessions, model calls, and token usage. Without these events, the dashboard may be empty, but agent trace collection continues.",
+    "httpNoteLabel": "Note:",
+    "httpNote": "This setting applies to all apps in this Pilot instance. Events may include file paths.",
     "checkPilotTitle": "Check Pilot",
     "checkAgentTitle": "Check {{name}}",
     "checkSelectedAgentTitle": "Check your integration",

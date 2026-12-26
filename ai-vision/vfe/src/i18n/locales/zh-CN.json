@@ -7274,8 +7274,10 @@
     "save": "备份原文件，确认没有其他修改后，全选原文件内容并粘贴替换，保存后重启 Pilot。配置包含凭证，请勿分享。"
   },
   "pilotOnboarding": {
-    "supplementalHttp": "通过 HTTP 补充上报看板事件",
-    "supplementalHttpHelp": "事件可能包含文件路径。取消勾选会关闭当前 Pilot 实例中所有应用的 HTTP 上报。",
+    "supplementalHttp": "开启数据看板统计",
+    "supplementalHttpHelp": "通过 HTTP 上报会话数、模型调用次数、Token 用量等统计事件。关闭后，数据看板可能无数据，但不影响 Agent 轨迹采集。",
+    "httpNoteLabel": "注意：",
+    "httpNote": "此设置对当前 Pilot 实例的所有应用生效，上报内容可能包含文件路径。",
     "checkPilotTitle": "检查 Pilot",
     "checkAgentTitle": "检查 {{name}}",
     "checkSelectedAgentTitle": "检查接入方式",

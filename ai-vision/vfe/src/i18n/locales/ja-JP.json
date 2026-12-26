@@ -7288,8 +7288,10 @@
     "save": "元ファイルをバックアップし、変更がないことを確認して内容全体を置き換え、保存後に Pilot を再起動してください。認証情報は共有しないでください。"
   },
   "pilotOnboarding": {
-    "supplementalHttp": "ダッシュボード用イベントを HTTP で送信",
-    "supplementalHttpHelp": "ファイルパスが含まれる場合があります。チェックを外すと、この Pilot の全アプリで HTTP 送信が停止します。",
+    "supplementalHttp": "ダッシュボードの集計を有効にする",
+    "supplementalHttpHelp": "セッション数、モデル呼び出し回数、トークン使用量などの集計用イベントを HTTP で送信します。無効にするとダッシュボードにデータが表示されない場合がありますが、エージェントのトレース収集には影響しません。",
+    "httpNoteLabel": "注意：",
+    "httpNote": "この設定は現在の Pilot インスタンスのすべてのアプリに適用されます。送信内容にファイルパスが含まれる場合があります。",
     "checkPilotTitle": "Pilot を確認",
     "checkAgentTitle": "{{name}} を確認",
     "checkSelectedAgentTitle": "接続方法の確認",

@@ -163,10 +163,15 @@ class PluginBuildScopeTests(unittest.TestCase):
         self.assertEqual(plugin_job['uses'], './.github/workflows/release-plugins.yml')
         self.assertNotIn('linux_amd64_only', plugin_job.get('with', {}))
 
-    def test_formal_release_can_route_only_arm64_macos_packaging_to_macos_26(self):
+    def test_only_manual_formal_builds_can_override_the_arm64_runner(self):
         workflows = ROOT / '.github/workflows'
-        caller_jobs = yaml.safe_load((workflows / 'release-images.yml').read_text())['jobs']
-        option = 'use_macos_26_arm64'
+        caller = yaml.safe_load((workflows / 'release-images.yml').read_text())
+        caller_jobs = caller['jobs']
+        option = 'use_macos_15_arm64'
+        manual = caller.get('on', caller.get(True))['workflow_dispatch']['inputs']
+        self.assertEqual(manual[option]['type'], 'boolean')
+        self.assertIs(manual[option]['default'], False)
+        self.assertNotIn('formal_release', manual)
         self.assertEqual(
             {job for job, definition in caller_jobs.items() if option in definition.get('with', {})},
             {'plugins', 'cli'},
@@ -178,19 +183,42 @@ class PluginBuildScopeTests(unittest.TestCase):
             with self.subTest(workflow=filename):
                 document = yaml.safe_load((workflows / filename).read_text())
                 events = document.get('on', document.get(True))
-                declaration = events['workflow_call']['inputs'][option]
-                self.assertEqual(declaration['type'], 'boolean')
-                self.assertIs(declaration['default'], False)
-                self.assertFalse(declaration.get('required', False))
-                self.assertNotIn(option, (events['workflow_dispatch'] or {}).get('inputs', {}))
+                for key in ('formal_release', option):
+                    declaration = events['workflow_call']['inputs'][key]
+                    self.assertEqual(declaration['type'], 'boolean')
+                    self.assertIs(declaration['default'], False)
+                    self.assertFalse(declaration.get('required', False))
+                    self.assertNotIn(key, (events['workflow_dispatch'] or {}).get('inputs', {}))
                 self.assertEqual(caller_jobs[caller_job]['uses'], './.github/workflows/' + filename)
-                self.assertEqual(caller_jobs[caller_job]['with'][option],
-                                 "${{ needs.prepare.outputs.tier == 'release' }}")
+                passed = caller_jobs[caller_job]['with']
+                self.assertEqual(passed['formal_release'], "${{ needs.prepare.outputs.tier == 'release' }}")
+                self.assertEqual(passed[option], "${{ github.event_name == 'workflow_dispatch' && "
+                                 "needs.prepare.outputs.tier == 'release' && inputs.use_macos_15_arm64 == true }}")
+                job = document['jobs'][build_job]
+                rows = matrix_rows(False) if caller_job == 'plugins' else job['strategy']['matrix']['include']
+                self.assertEqual([row['runner'] for row in rows if row[platform_key] == 'darwin/arm64'],
+                                 ['macos-15'])
                 self.assertEqual(
-                    document['jobs'][build_job]['runs-on'],
+                    job['runs-on'],
                     "${{ matrix." + platform_key + " == 'darwin/arm64' && "
-                    "inputs.use_macos_26_arm64 && 'macos-26' || matrix.runner }}",
+                    "inputs.formal_release && !inputs.use_macos_15_arm64 && 'macos-26' || matrix.runner }}",
                 )
+
+    def test_both_formal_runners_check_the_shipped_arm64_binaries(self):
+        prepare = step_named('rust-hooks', 'Preserve the macOS ARM64 deployment target')
+        verify = step_named('rust-hooks', 'Verify the shipped ARM64 macOS deployment target')
+        for step in (prepare, verify):
+            self.assertEqual(step['if'], "matrix.platform == 'darwin/arm64' && inputs.formal_release")
+        self.assertIn('test "$(uname -m)" = arm64', prepare['run'])
+        self.assertIn('MACOSX_DEPLOYMENT_TARGET=11.0', prepare['run'])
+        self.assertIn('test "${#binaries[@]}" -eq 3', verify['run'])
+        self.assertIn('check_macos_arm64_release.py "${binaries[@]}"', verify['run'])
+
+        cli = yaml.safe_load((WORKFLOW.parent / 'release-cli.yml').read_text())
+        build = next(step for step in cli['jobs']['build']['steps'] if step.get('name') == 'Test and build')
+        self.assertEqual(build['env']['VERIFY_MACOS_ARM64_BASELINE'],
+                         "${{ matrix.hook_platform == 'darwin/arm64' && inputs.formal_release }}")
+        self.assertIn('check_macos_arm64_release.py --artifact cli dist/aiv', build['run'])
 
     def test_real_merge_shell_verifies_selected_or_complete_scope_before_archiving(self):
         for selected, expected in ((True, ['linux-gnu/x64']), (False, [

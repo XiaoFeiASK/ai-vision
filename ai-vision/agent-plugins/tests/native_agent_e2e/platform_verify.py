@@ -174,6 +174,18 @@ def _io(span,direction):
     return next((_decoded(a[k]) for k in keys if k in a),None)
 
 
+def _session_io_matches(row, field, root):
+    value_key, source_key = field + 'Value', field + 'Source'
+    if value_key not in row or source_key not in row:
+        return False
+    value, source = row[value_key], row[source_key]
+    expected = _io(root, field)
+    if expected is None:
+        return value is None and source is None
+    return (value is not None and _decoded(value) == expected
+            and isinstance(source, dict) and source.get('traceId') == root['trace_id'])
+
+
 def _user(span):
     a=span.get('attributes',{})
     # user.id is a reserved collector identity, deliberately scrubbed from
@@ -484,10 +496,9 @@ def verify_platform(report,target,*,query=None,poll_seconds=0):
                                     and _known_parts_equal(row.get('usage',{}),spans))
         else:
             roots=sorted((s for s in spans if not s.get('parent_span_id')),key=lambda s:s['start_time_unix_nano'])
-            check('platform.session.io.fields',bool(roots) and _decoded(row.get('inputValue'))==_io(roots[0],'input')
-                  and _decoded(row.get('outputValue'))==_io(roots[-1],'output')
-                  and row.get('inputSource',{}).get('traceId')==roots[0]['trace_id']
-                  and row.get('outputSource',{}).get('traceId')==roots[-1]['trace_id'])
+            check('platform.session.io.fields',bool(roots)
+                  and _session_io_matches(row, 'input', roots[0])
+                  and _session_io_matches(row, 'output', roots[-1]))
     status,public=query(target,'/api/public/sessions/'+urllib.parse.quote(session,safe=''),basic=True)
     session_traces=public.get('traces',[]) if isinstance(public,dict) else []
     ids=[r.get('id') for r in session_traces]

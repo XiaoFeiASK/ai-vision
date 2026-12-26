@@ -26,8 +26,12 @@ on:
         default: false
   workflow_call:
     inputs:
-      use_macos_26_arm64:
-        description: Use the macOS 26 ARM64 runner for release packaging
+      formal_release:
+        description: Enforce the macOS ARM64 release baseline for tagged releases and previews
+        type: boolean
+        default: false
+      use_macos_15_arm64:
+        description: Use the matrix macOS 15 runner for formal ARM64 packaging
         type: boolean
         default: false
       linux_amd64_only:
@@ -59,7 +63,7 @@ jobs:
             {"runner":"macos-15","target":"aarch64-apple-darwin","platform":"darwin/arm64","container":"","glibc":""},
             {"runner":"macos-15-intel","target":"x86_64-apple-darwin","platform":"darwin/x64","container":"","glibc":""}
           ]') }}
-    runs-on: ${{ matrix.platform == 'darwin/arm64' && inputs.use_macos_26_arm64 && 'macos-26' || matrix.runner }}
+    runs-on: ${{ matrix.platform == 'darwin/arm64' && inputs.formal_release && !inputs.use_macos_15_arm64 && 'macos-26' || matrix.runner }}
     timeout-minutes: 30
     container: ${{ matrix.container }}
     defaults:
@@ -104,7 +108,7 @@ jobs:
         run: make test-metrics-auth
 
       - name: Preserve the macOS ARM64 deployment target
-        if: matrix.platform == 'darwin/arm64' && inputs.use_macos_26_arm64
+        if: matrix.platform == 'darwin/arm64' && inputs.formal_release
         run: |
           test "$(uname -m)" = arm64
           echo 'MACOSX_DEPLOYMENT_TARGET=11.0' >> "$GITHUB_ENV"
@@ -126,7 +130,7 @@ jobs:
         run: make verify-hook-dist PLATFORM='${{ matrix.platform }}' MAX_GLIBC='${{ matrix.glibc }}'
 
       - name: Verify the shipped ARM64 macOS deployment target
-        if: matrix.platform == 'darwin/arm64' && inputs.use_macos_26_arm64
+        if: matrix.platform == 'darwin/arm64' && inputs.formal_release
         working-directory: ${{ env.PLUGINS_DIR }}
         run: |
           set -euo pipefail

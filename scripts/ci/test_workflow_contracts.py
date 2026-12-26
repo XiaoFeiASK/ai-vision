@@ -1281,7 +1281,7 @@ class CallerContractTests(unittest.TestCase):
         for name in ("cli", "plugins"):
             self.assertNotIn(flag, release["jobs"][name]["with"])
             self.assertEqual(
-                release["jobs"][name]["with"]["use_macos_26_arm64"], "${{ needs.prepare.outputs.tier == 'release' }}",
+                release["jobs"][name]["with"]["formal_release"], "${{ needs.prepare.outputs.tier == 'release' }}",
             )
         self.assertEqual(release["jobs"]["publish-stable"]["environment"], "release")
         native = workflow("native-agent-e2e.yml")["jobs"]

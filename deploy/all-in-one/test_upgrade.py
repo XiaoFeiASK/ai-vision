@@ -15,6 +15,7 @@ from test_personal_smoke import installer as aio
 
 NAME, SOURCE = "personal", "a" * 64
 TARGET, PLATFORM = "v0.8.1", "linux/arm64"
+COPY = "personal-data-v0-8-1"
 
 
 def container(name, volume, state="running"):
@@ -54,6 +55,7 @@ class UpgradeTests(unittest.TestCase):
         self.wait = self.mock("wait_healthy")
         self.ports = self.mock("check_ports")
         self.volume_labels = {aio.OWNER: NAME, aio.RELEASE: "v0.7.1"}
+        self.copy_exists, self.copy_owner, self.copy_users = False, SOURCE, ""
         self.users, self.free = SOURCE, 2 ** 31
         self.commands = []
 
@@ -64,10 +66,19 @@ class UpgradeTests(unittest.TestCase):
         self.commands.append(cmd)
         if cmd[:2] == ("image", "inspect"):
             return json.dumps(["AIVISION_RELEASE_MANIFEST_BASE64=" + self.encoded])
+        if cmd[:2] == ("volume", "ls"):
+            return COPY if self.copy_exists else ""
         if cmd[:2] == ("volume", "inspect"):
-            labels = self.volume_labels if cmd[-1] == NAME + "-data" else aio.upgrade_labels(NAME, SOURCE)
+            labels = self.volume_labels if cmd[-1] == NAME + "-data" else aio.upgrade_labels(NAME, self.copy_owner)
+            if "--format" in cmd:
+                return json.dumps(labels)
             return json.dumps([{"Driver": "local", "Labels": labels}])
+        if cmd == ("volume", "rm", COPY):
+            self.copy_exists = False
+            self.free = 2 ** 31
         if cmd[:2] == ("container", "ls"):
+            if "volume=" + COPY in cmd:
+                return self.copy_users
             return self.users
         if cmd[0] == "exec":
             return f"1024 /data\n{self.free}"
@@ -102,6 +113,41 @@ class UpgradeTests(unittest.TestCase):
             self.run_upgrade()
         recovery.assert_called_once_with(NAME, PLATFORM, 60)
         self.assertNotIn(("start", "live"), self.commands)
+
+    def test_migration_exhausts_space_after_preflight(self):
+        def fill_disk(*args):
+            self.free, self.copy_exists = 0, True
+            helper = {"Id": "copy", "Config": {"Labels": aio.upgrade_labels(NAME, SOURCE)}}
+            self.info.side_effect = {
+                "personal-upgrading": container("personal-upgrading", "personal-data", "exited"),
+                "personal-upgrade-copy": helper,
+            }.get
+            raise ValueError("migration ran out of space")
+
+        def readiness(*args):
+            if not self.free:
+                raise ValueError("original database cannot start on a full disk")
+
+        self.migrate.side_effect = fill_disk
+        self.wait.side_effect = readiness
+        with self.assertRaisesRegex(ValueError, "migration ran out of space"):
+            self.run_upgrade()
+        self.wait.assert_called_once_with(SOURCE, "personal-upgrading", 300)
+        removal = self.commands.index(("volume", "rm", COPY))
+        self.assertLess(self.commands.index(("container", "rm", "--force", "copy")), removal)
+        self.assertLess(removal, self.commands.index(("start", SOURCE)))
+        self.assertNotIn(("volume", "rm", "personal-data"), self.commands)
+        self.assertEqual(self.commands[-1], ("rename", SOURCE, NAME))
+
+    def test_recovery_preserves_foreign_and_in_use_copies(self):
+        self.info.side_effect = {"personal-upgrading": container(
+            "personal-upgrading", "personal-data", "exited")}.get
+        for owner, users in (("c" * 64, ""), (SOURCE, "other-container")):
+            with self.subTest(owner=owner, users=users):
+                self.copy_exists, self.copy_owner, self.copy_users = True, owner, users
+                with self.assertRaises(ValueError):
+                    aio.recover_upgrade(NAME, PLATFORM, 20)
+                self.assertFalse(any("rm" in c or c[0] in ("start", "rename") for c in self.commands))
 
     def test_ports_and_config_preserved_and_ambiguous_start_never_rolls_back(self):
         recovery = self.mock("recover_upgrade")
@@ -142,11 +188,24 @@ class UpgradeTests(unittest.TestCase):
     def test_restart_failure_keeps_recovery_marker_and_names_the_command(self):
         self.info.side_effect = {"personal-upgrading": container(
             "personal-upgrading", "personal-data", "exited")}.get
-        self.output.side_effect = [json.dumps([{"Driver": "local", "Labels": self.volume_labels}]),
-                                   SOURCE, subprocess.CalledProcessError(1, "docker start")]
+        self.copy_exists = True
+
+        def fail_start(*args):
+            result = self.docker(*args)
+            if args[1:] == ("start", SOURCE):
+                raise subprocess.CalledProcessError(1, "docker start")
+            return result
+
+        self.output.side_effect = fail_start
         with self.assertRaisesRegex(ValueError, "original ports.*--recover-upgrade --name personal"):
             aio.recover_upgrade(NAME, PLATFORM, 20)
         self.assertEqual(self.output.call_args.args, ("docker", "start", SOURCE))
+        self.assertFalse(self.copy_exists)
+        self.assertNotIn(("rename", SOURCE, NAME), self.commands)
+        self.output.side_effect = self.docker
+        aio.recover_upgrade(NAME, PLATFORM, 20)
+        self.assertEqual(self.commands.count(("volume", "rm", COPY)), 1)
+        self.assertEqual(self.commands[-1], ("rename", SOURCE, NAME))
 
     def test_recovery_keeps_the_committed_copy_after_new_writes(self):
         live = container(NAME, "personal-data-v0-8-1", "exited")

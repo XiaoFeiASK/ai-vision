@@ -63,7 +63,7 @@ def api_fixture(report, mutation=None):
         return {'id':s['span_id'],'traceId':s['trace_id'],'parentObservationId':s['parent_span_id'] or None,
                 'name':s['name'],'type':{'CHAT':'AGENT','LLM':'GENERATION','TOOL':'TOOL'}[a['gen_ai.span.kind']],
                 'model':a.get('gen_ai.request.model'),'input':json.loads(a['gen_ai.input.messages']),
-                'output':json.loads(a['gen_ai.output.messages']),'startTime':iso(s['start_time_unix_nano']),
+                'output':json.loads(a.get('gen_ai.output.messages','null')),'startTime':iso(s['start_time_unix_nano']),
                 'endTime':iso(s['end_time_unix_nano']),'usage':{
                     **({'input':12,'output':3,'total':15} if measured else dict.fromkeys(('input','output','total'),0)),'unit':'TOKENS'},
                 'usageDetails':details}
@@ -71,7 +71,7 @@ def api_fixture(report, mutation=None):
         own=[s for s in spans if s['trace_id']==tid]; root=own[0]
         return {'id':tid,'name':root['name'],'sessionId':'session-a','userId':None if mutation=='native_privacy' else 'business-user',
                 'input':json.loads(root['attributes']['gen_ai.input.messages']),
-                'output':json.loads(root['attributes']['gen_ai.output.messages']),
+                'output':json.loads(root['attributes'].get('gen_ai.output.messages','null')),
                 'timestamp':iso(root['start_time_unix_nano']),'observations':[public_obs(s) for s in own]}
     trace_ids=sorted({s['trace_id'] for s in spans})
     requests=[]
@@ -118,8 +118,10 @@ def api_fixture(report, mutation=None):
             if mutation=='optional_zero': value.update(cacheReadInput=0,cacheWriteInput=0,reasoning=0)
             return 200,{'code':0,'data':{'data':[{'id':'session-a','usage':value}]}}
         if path.endswith('/sessions/io'):
+            output = public_trace(trace_ids[-1])['output']
             return 200,{'code':0,'data':{'data':[{'id':'session-a','inputValue':public_trace(trace_ids[0])['input'],
-                    'outputValue':public_trace(trace_ids[-1])['output'],'inputSource':{'traceId':trace_ids[0]},'outputSource':{'traceId':trace_ids[-1]}}]}}
+                    'outputValue':output,'inputSource':{'traceId':trace_ids[0]},
+                    'outputSource':None if output is None else {'traceId':trace_ids[-1]}}]}}
         if path.startswith('/api/public/sessions/'):
             return 200,{'id':'session-a','projectId':'agent-a','traces':[public_trace(t) for t in trace_ids]}
         if path.endswith('/traces/metrics'):
@@ -163,6 +165,48 @@ class PlatformTests(unittest.TestCase):
         # Raw binding has separate real capture controls below and in integrity tests.
         self.raw_patch=patch('evidence_integrity.exports_match_raw',return_value=True)
         self.raw_patch.start(); self.addCleanup(self.raw_patch.stop)
+
+    def test_last_turn_without_output_requires_null_source(self):
+        report = fixture()
+        roots = [s for s in report['exports'][0]['spans'] if not s['parent_span_id']]
+        roots[-1]['attributes'].pop('gen_ai.output.messages')
+        delegate = api_fixture(report)
+        result = verify_platform(report, TARGET, query=delegate)
+        self.assertTrue(result['verified'], result['failures'])
+
+        missing = object()
+        for field, value in (('inputSource', None), ('inputSource', {'traceId': roots[-1]['trace_id']}),
+                             ('outputSource', {'traceId': roots[-1]['trace_id']}), ('outputValue', 'null'),
+                             ('outputSource', missing), ('outputValue', missing)):
+            with self.subTest(field=field, value=value):
+                def query(target, path, **kwargs):
+                    status, payload = delegate(target, path, **kwargs)
+                    if path.endswith('/sessions/io'):
+                        row = payload['data']['data'][0]
+                        if value is missing:
+                            row.pop(field)
+                        else:
+                            row[field] = value
+                    return status, payload
+                wrong = verify_platform(report, TARGET, query=query)
+                self.assertFalse(wrong['verified'])
+                self.assertFalse(wrong['checks']['platform.session.io.fields'])
+
+    def test_empty_output_still_requires_the_last_trace_as_source(self):
+        report = fixture()
+        roots = [s for s in report['exports'][0]['spans'] if not s['parent_span_id']]
+        roots[-1]['attributes']['gen_ai.output.messages'] = '[]'
+        delegate = api_fixture(report)
+        self.assertTrue(verify_platform(report, TARGET, query=delegate)['verified'])
+
+        def wrong_source(target, path, **kwargs):
+            status, payload = delegate(target, path, **kwargs)
+            if path.endswith('/sessions/io'):
+                payload['data']['data'][0]['outputSource'] = {'traceId': roots[0]['trace_id']}
+            return status, payload
+
+        result = verify_platform(report, TARGET, query=wrong_source)
+        self.assertFalse(result['checks']['platform.session.io.fields'])
 
     def test_authenticated_user_missing_wrong_or_untyped_on_any_span_is_rejected(self):
         for value in ('missing', 'foreign-user', None, True, 1):

@@ -789,18 +789,27 @@ def recover_upgrade(name, target, timeout):
     # original. Wait for that operation before declaring recovery complete.
     if source["State"]["Running"]:
         output("docker", "stop", "--time", "120", original)
+    # Copying or migrating can exhaust the free space measured at preflight.
+    # Reclaim the unpublished copy before the original database needs to write.
+    volume = upgraded_volume(name)
+    if volume in output("docker", "volume", "ls", "--format", "{{.Name}}").splitlines():
+        if upgrade_origin(name) != original:
+            raise ValueError(f"Refusing to remove unrelated volume {volume}.")
+        if output("docker", "container", "ls", "--all", "--filter", f"volume={volume}", "--format", "{{.ID}}"):
+            raise ValueError(f"Refusing to remove volume {volume} while it is still in use.")
+        output("docker", "volume", "rm", volume)
     try:
         output("docker", "start", original)
     except subprocess.CalledProcessError as error:
         raise ValueError(f"Could not restart {name}-upgrading. Check the original ports and run "
                          f"--recover-upgrade --name {name}.") from error
     wait_healthy(original, name + "-upgrading", max(timeout, 300))
-    for kind, resource in (("network", name + "-upgrade-network"), ("volume", upgraded_volume(name))):
-        if resource in output("docker", kind, "ls", "--format", "{{.Name}}").splitlines():
-            labels = json.loads(output("docker", kind, "inspect", "--format", "{{json .Labels}}", resource))
-            if not matches_upgrade(labels, name, original):
-                raise ValueError(f"Refusing to remove unrelated {kind} {resource}.")
-            output("docker", kind, "rm", resource)
+    network = name + "-upgrade-network"
+    if network in output("docker", "network", "ls", "--format", "{{.Name}}").splitlines():
+        labels = json.loads(output("docker", "network", "inspect", "--format", "{{json .Labels}}", network))
+        if not matches_upgrade(labels, name, original):
+            raise ValueError(f"Refusing to remove unrelated network {network}.")
+        output("docker", "network", "rm", network)
     output("docker", "rename", original, name)
     print(f"Restored the original {name} with {name}-data. Retry --upgrade when ready.")
 

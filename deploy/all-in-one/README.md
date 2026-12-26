@@ -95,8 +95,11 @@ the previous installer to exit and run the same v0.8.1 installer locally.
 python3 install-all-in-one.py --recover-upgrade --name aiv-all-in-one
 ```
 
-While `<name>-upgrading` exists, recovery discards the unpublished copy and
-restarts the original instance. Retry the upgrade after resolving the failure.
+While `<name>-upgrading` exists, recovery removes the upgrade helpers and
+checks that the unpublished volume belongs to this upgrade and is unused.
+It frees that space before restarting the original database. If the restart
+fails, keep the original `<name>-data` volume, resolve the startup error
+and run the recovery command again. Retry the upgrade after recovery.
 Once the source becomes `<name>-before-upgrade`, recovery only resumes the
 upgraded container. It may already have accepted new writes. If that fails,
 preserve both volumes, inspect `docker logs <name>` and resolve the startup
@@ -124,15 +127,20 @@ python3 deploy/all-in-one/upgrade_smoke.py --source-tag v0.7.1 \
 ```
 
 Use `--source-dir` instead of `--source-tag` for trusted offline source assets.
-The check creates a disposable instance. It verifies that mismatched ownership,
-a shared volume and insufficient space block an upgrade without a restart.
+The check creates two disposable instances in sequence. On the first, it
+verifies that mismatched ownership, a shared volume and insufficient space
+block an upgrade without a restart.
 The space test measures a small tmpfs to avoid filling the host disk. The
 test injects a failing Django migration into the isolated container, forces a
 readiness timeout and interrupts the installer during a separate upgrade.
 After each recovery it checks the original container, settings, private
 diagnostics, saved records and authenticated reads and writes. It then upgrades
-and recreates the instance, verifies telemetry settings and uses the original
-SpaceKey to ingest and read a new Trace at each step. A successful run removes
+and recreates the instance. On the second instance it interrupts the installer
+immediately before the cutover rename and verifies recovery of the original.
+It retries, interrupts immediately after the rename and verifies that recovery
+resumes the committed container. Both paths check non-default Agent settings,
+telemetry and retained Traces, and use the original SpaceKey to ingest and read
+a new Trace after recovery, upgrade and recreation. A successful run removes
 its resources. A failed run leaves its uniquely named resources for inspection.
 
 ## Prepare an offline candidate from a qualified release build

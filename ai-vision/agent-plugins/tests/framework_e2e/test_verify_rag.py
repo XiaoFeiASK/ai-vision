@@ -720,8 +720,15 @@ class SourceReportTests(unittest.TestCase):
 
 class PlatformContractTests(unittest.TestCase):
     def platform_input(self, mutation=None, *, chat_values=(13, 5, 18), nested_billable=False,
-                       root_status=None, child_status=None, trace_errors=0):
+                       root_status=None, child_status=None, trace_errors=0, session_input=None, no_output=False):
         report, exports = literal_report()
+        root = report["sessions"][0]["roots"][0]
+        root["input"] = session_input
+        if session_input is not None:
+            exports[0]["spans"][0]["attributes"]["langfuse.observation.input"] = json.dumps(session_input)
+        if no_output:
+            root["output"] = None
+            exports[0]["spans"][0]["attributes"].pop("langfuse.observation.output")
         for span in exports[0]["spans"]:
             span.update(start_time_unix_nano=1000000000, end_time_unix_nano=1002000000)
         target = {"endpoint": "http://fake-platform.invalid", "space_id": "space-literal", "agent_uuid": "agent-literal", "agent_product": "framework", "space_key": "test-only-not-a-secret", "authenticated_user_id": "authenticated-framework-user"}
@@ -781,7 +788,11 @@ class PlatformContractTests(unittest.TestCase):
             if path.endswith("/sessions/usage"):
                 return 200, {"code": 0, "data": {"data": [{"id": "s1", "usage": canonical_usage(source)}]}}
             if path.endswith("/sessions/io"):
-                return 200, {"code": 0, "data": {"data": [{"id": "s1", "inputValue": None, "outputValue": report["sessions"][0]["roots"][0]["output"], "inputSource": {"traceId": "a" * 32}, "outputSource": {"traceId": "b" * 32 if mutation == "session_scope" else "a" * 32}}]}}
+                tid = "b" * 32 if mutation == "session_scope" else "a" * 32
+                row = {"id": "s1", "inputValue": session_input,
+                       "inputSource": None if session_input is None else {"traceId": "a" * 32},
+                       "outputValue": root["output"], "outputSource": None if no_output else {"traceId": tid}}
+                return 200, {"code": 0, "data": {"data": [row]}}
             if path.endswith("/traces/metrics"):
                 chat_usage = dict(zip(("input", "output", "total"), chat_values))
                 groups = ([{"dimension": "model", "value": "fake", "callCount": 1, "usage": dict(chat_usage)}, {"dimension": "model", "value": None, "callCount": 1, "usage": {"input": None, "output": None, "total": None}}] if body["groupBy"] == "model" else [{"dimension": "provider", "value": None, "callCount": 2, "usage": {"input": None, "output": None, "total": None}}])
@@ -797,7 +808,7 @@ class PlatformContractTests(unittest.TestCase):
         def v1_rows():
             return [{"id": s["span_id"], "traceId": s["trace_id"], "name": s["name"], "parentObservationId": s.get("parent_span_id"), "type": observation_type(s), "model": s["attributes"].get("langfuse.observation.model.name"), "input": json.loads(s["attributes"]["langfuse.observation.input"]) if "langfuse.observation.input" in s["attributes"] else None, "output": json.loads(s["attributes"]["langfuse.observation.output"]) if "langfuse.observation.output" in s["attributes"] else None, "level": s["attributes"].get("langfuse.observation.level", "DEFAULT"), "startTime": "1970-01-01T00:00:01.000000000Z", "endTime": "1970-01-01T00:00:01.002000000Z", "usageDetails": {k: v for k, v in span_usage(s).items() if v is not None}, "usage": {"input": (chat_values[0] or 0) if s["span_id"] == "5" * 16 else 0, "output": (chat_values[1] or 0) if s["span_id"] == "5" * 16 else 0, "total": (chat_values[2] or 0) if s["span_id"] == "5" * 16 else 0, "unit": "TOKENS", "inputCost": None, "outputCost": None, "totalCost": None}} for s in source]
         def trace_fields():
-            return {"id": "a" * 32, "timestamp": "1970-01-01T00:00:01.000000000Z", "name": "literal trace", "input": None, "output": report["sessions"][0]["roots"][0]["output"], "sessionId": "s1", "userId": "fake-rag-user", "release": "literal-release", "version": "literal-version", "metadata": {"corpus": "synthetic"}, "tags": ["rag"], "public": False, "environment": "test"}
+            return {"id": "a" * 32, "timestamp": "1970-01-01T00:00:01.000000000Z", "name": "literal trace", "input": session_input, "output": root["output"], "sessionId": "s1", "userId": "fake-rag-user", "release": "literal-release", "version": "literal-version", "metadata": {"corpus": "synthetic"}, "tags": ["rag"], "public": False, "environment": "test"}
         return report, exports, {"lf4": target}, query
 
     def test_native_v1_pagination_sessions_metrics_and_isolation(self):
@@ -805,6 +816,30 @@ class PlatformContractTests(unittest.TestCase):
         result = verify_platform_report(report, exports, targets, query=query, poll_seconds=0)
         self.assertTrue(result["platform_query_verified"], result["failures"])
         self.assertIn("/trace?spaceId=", result["ui_urls"][0])
+
+    def test_tool_exception_requires_explicit_null_output_and_source(self):
+        report, exports, targets, upstream = self.platform_input(
+            root_status="ERROR", trace_errors=1, session_input={"request": "Orion"}, no_output=True)
+        result = verify_platform_report(report, exports, targets, query=upstream, poll_seconds=0)
+        self.assertTrue(result["platform_query_verified"], result["failures"])
+
+        missing = object()
+        for field, value in (("inputSource", None), ("inputSource", {"traceId": "b" * 32}),
+                             ("outputSource", {"traceId": "a" * 32}), ("outputValue", "null"),
+                             ("outputSource", missing), ("outputValue", missing)):
+            with self.subTest(field=field, value=value):
+                def query(target, path, **kwargs):
+                    status, payload = upstream(target, path, **kwargs)
+                    if path.endswith("/sessions/io"):
+                        row = payload["data"]["data"][0]
+                        if value is missing:
+                            row.pop(field)
+                        else:
+                            row[field] = value
+                    return status, payload
+                wrong = verify_platform_report(report, exports, targets, query=query, poll_seconds=0)
+                self.assertFalse(wrong["platform_query_verified"])
+                self.assertFalse(wrong["checks"]["platform.session.0.io"])
 
     def test_error_trace_metrics_follow_the_root_and_reject_wrong_totals(self):
         for root, child, expected in (("UNSET", "ERROR", 0), ("OK", "ERROR", 0), ("ERROR", "OK", 1)):

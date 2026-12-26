@@ -240,6 +240,10 @@ function PilotConfiguration({
           <span className="block text-muted-foreground">
             {t("pilotOnboarding.supplementalHttpHelp")}
           </span>
+          <span className="mt-1 block text-muted-foreground">
+            <strong>{t("pilotOnboarding.httpNoteLabel")}</strong>{" "}
+            {t("pilotOnboarding.httpNote")}
+          </span>
         </span>
       </label>
       {viewExistingCredential && (

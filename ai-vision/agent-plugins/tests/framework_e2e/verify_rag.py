@@ -1019,6 +1019,19 @@ def compare_v1_observations(expected, actual):
     return failures
 
 
+def _session_io_matches(row, field, root):
+    value_key, source_key = field + "Value", field + "Source"
+    if field not in root or source_key not in row:
+        return False
+    expected, source = root[field], row[source_key]
+    if expected is None:
+        # A missing value or a legacy JSON string cannot prove an explicit null.
+        return value_key in row and row[value_key] is None and source is None
+    value = row.get(value_key, row.get(field))
+    return (value is not None and decoded(value) == decoded(expected)
+            and isinstance(source, dict) and source.get("traceId") == root["trace_id"])
+
+
 def verify_platform_report(report, exports, targets, *, query=http_query, poll_seconds=60):
     """Read the actual platform APIs; never write telemetry or configuration."""
     checks, failures, urls = {}, [], []
@@ -1108,9 +1121,8 @@ def verify_platform_report(report, exports, targets, *, query=http_query, poll_s
         roots = session.get("roots", [])
         first = min(roots, key=lambda r: r.get("start_ns", 0)) if roots else {}
         last = max(roots, key=lambda r: r.get("start_ns", 0)) if roots else {}
-        check("platform.session." + str(n) + ".io", decoded(live.get("inputValue", live.get("input"))) == decoded(first.get("input")) and
-              decoded(live.get("outputValue", live.get("output"))) == decoded(last.get("output")) and
-              live.get("inputSource", {}).get("traceId") == first.get("trace_id") and live.get("outputSource", {}).get("traceId") == last.get("trace_id"))
+        check("platform.session." + str(n) + ".io",
+              _session_io_matches(live, "input", first) and _session_io_matches(live, "output", last))
         status, live_session = query(target, "/api/public/sessions/" + urllib.parse.quote(session["session_id"], safe=""), basic=True)
         public_traces = live_session.get("traces", [])
         public_ids = [trace.get("id") for trace in public_traces]

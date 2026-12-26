@@ -11,8 +11,12 @@ on:
   workflow_dispatch:
   workflow_call:
     inputs:
-      use_macos_26_arm64:
-        description: Use the macOS 26 ARM64 runner for release packaging
+      formal_release:
+        description: Enforce the macOS ARM64 release baseline for tagged releases and previews
+        type: boolean
+        default: false
+      use_macos_15_arm64:
+        description: Use the matrix macOS 15 runner for formal ARM64 packaging
         type: boolean
         default: false
       plugin_dist:
@@ -61,7 +65,7 @@ jobs:
             os: darwin
             arch: arm64
             hook_platform: darwin/arm64
-    runs-on: ${{ matrix.hook_platform == 'darwin/arm64' && inputs.use_macos_26_arm64 && 'macos-26' || matrix.runner }}
+    runs-on: ${{ matrix.hook_platform == 'darwin/arm64' && inputs.formal_release && !inputs.use_macos_15_arm64 && 'macos-26' || matrix.runner }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -76,7 +80,7 @@ jobs:
         working-directory: aivision-cli
         env:
           CGO_ENABLED: '0'
-          VERIFY_MACOS_ARM64_BASELINE: ${{ matrix.hook_platform == 'darwin/arm64' && inputs.use_macos_26_arm64 }}
+          VERIFY_MACOS_ARM64_BASELINE: ${{ matrix.hook_platform == 'darwin/arm64' && inputs.formal_release }}
           PRODUCT_VERSION: ${{ inputs.product_version }}
           RELEASE_RUN_NUMBER: ${{ inputs.run_number }}
           RELEASE_CHANNEL: ${{ inputs.channel }}
