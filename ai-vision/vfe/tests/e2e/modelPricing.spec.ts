@@ -1307,7 +1307,7 @@ for (const [language, currency, amount] of [
     )
     await dialog.locator("#pricing-provider").fill("openai")
     await dialog.locator("#pricing-model").fill("catalog-model")
-    await dialog.locator("#rate-input").fill("1.25")
+    await dialog.locator("#rate-input").fill(" 1.234 ")
     await dialog.locator("#rate-output").fill("5")
     await dialog.locator("#pricing-effective").fill("2026-10-01T00:00")
     await dialog
@@ -1316,7 +1316,9 @@ for (const [language, currency, amount] of [
         exact: true,
       })
       .click()
-    await expect(dialog.getByTestId("pricing-rule-review")).toContainText(
+    const review = dialog.getByTestId("pricing-rule-review")
+    await expect(review).toContainText("1.234 (≈ CNY 8.88)")
+    await expect(review).toContainText(
       uiText(language, "modelPricing.rates.displayTitle").replace(
         "{{currency}}",
         "USD"

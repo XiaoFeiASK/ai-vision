@@ -326,7 +326,7 @@ export function RateSummary({
         {rateFields.map((field) => {
           const rate = rates[field]
           if (rate === null || rate === undefined) return null
-          const display = pricingCurrency.format(rate)
+          const display = pricingCurrency.format(rate.trim())
           return (
             <span key={field} className="whitespace-normal">
               {t(`modelPricing.rates.${field}`)}:{" "}
