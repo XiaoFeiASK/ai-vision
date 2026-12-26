@@ -52,6 +52,7 @@ from ..services.personal_diagnosis import (
 )
 from ..services.trace_assistant import (
     build_trace_trial,
+    token_summary,
     trace_answer,
     trace_trial_metrics,
 )
@@ -2179,6 +2180,9 @@ class TraceAssistantView(APIView):
                 metrics = trace_trial_metrics(response.json())
                 received = monotonic_ns()
                 answer = trace_answer(metrics, request.data["rows"])
+                summary = token_summary(body["test_input"]["spans"][0])
+                if summary is not None:
+                    answer["token_summary"] = summary
                 return success_response(answer)
         except http_requests.Timeout:
             timed_out = True

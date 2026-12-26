@@ -38,6 +38,7 @@ export interface OTelSpan {
   links?: unknown[]
   /** Server-projected call evidence; raw attributes remain unchanged. */
   usage?: {
+    total?: number | null
     cost?: {
       total: string | null
       source?: string | null

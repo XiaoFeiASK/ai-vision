@@ -80,7 +80,6 @@ def _extract_meta_span_id(observation: Mapping[str, object]) -> str | None:
 
 def _extract_span_link_parent_span_id(
     observation: Mapping[str, object],
-    meta_span_id: str | None,
 ) -> str | None:
     direct_value = _first_string(
         observation,
@@ -88,9 +87,6 @@ def _extract_span_link_parent_span_id(
     )
     if direct_value is not None:
         return direct_value
-
-    if meta_span_id is not None:
-        return None
 
     if _span_link_role(observation) == "child":
         return _sofa_span_id(observation)
@@ -151,6 +147,8 @@ def _find_fallback_parent_observation_id(
 
 def normalize_observation_tree_links(
     observations: list[dict[str, object]],
+    *,
+    mark_missing_parents: bool = False,
 ) -> list[object]:
     indexed_observations: list[tuple[int, Mapping[str, object]]] = [
         (index, observation)
@@ -173,10 +171,7 @@ def normalize_observation_tree_links(
             continue
 
         meta_span_id = _extract_meta_span_id(observation)
-        span_link_parent_span_id = _extract_span_link_parent_span_id(
-            observation,
-            meta_span_id,
-        )
+        span_link_parent_span_id = _extract_span_link_parent_span_id(observation)
         meta_span_ids[observation_id] = meta_span_id
         span_link_parent_span_ids[observation_id] = span_link_parent_span_id
 
@@ -190,6 +185,8 @@ def normalize_observation_tree_links(
             continue
 
         normalized_observation = dict(observation)
+        if mark_missing_parents:
+            normalized_observation.pop("parentMissing", None)
         observation_id = _observation_id(observation)
         if observation_id is None:
             normalized.append(normalized_observation)
@@ -207,21 +204,30 @@ def normalize_observation_tree_links(
             continue
 
         meta_span_id = meta_span_ids.get(observation_id)
-        fallback_parent_observation_id = _find_fallback_parent_observation_id(
+        path_parent = _find_fallback_parent_observation_id(
             meta_span_id,
             span_id_to_observation_id,
             own_observation_id=observation_id,
         )
-
-        if fallback_parent_observation_id is None and meta_span_id is None:
-            fallback_parent_observation_id = _find_fallback_parent_observation_id(
-                span_link_parent_span_ids.get(observation_id),
+        link_span_id = span_link_parent_span_ids.get(observation_id)
+        link_parent = None
+        if link_span_id and (meta_span_id is None or mark_missing_parents):
+            link_parent = _find_fallback_parent_observation_id(
+                link_span_id,
                 span_id_to_observation_id,
                 own_observation_id=observation_id,
                 include_self=True,
             )
 
-        normalized_observation["parentObservationId"] = fallback_parent_observation_id
+        # The span's own path wins for display. Conflicting fallbacks cannot
+        # establish a single parent for token aggregation.
+        parent = path_parent if meta_span_id else link_parent
+        normalized_observation["parentObservationId"] = parent
+        if mark_missing_parents and (
+            (parent is None and (parent_observation_id or link_span_id))
+            or (link_parent and link_parent != parent)
+        ):
+            normalized_observation["parentMissing"] = True
         normalized.append(normalized_observation)
 
     return normalized
@@ -229,6 +235,8 @@ def normalize_observation_tree_links(
 
 def normalize_trace_detail_tree_links(
     trace_detail: dict[str, object],
+    *,
+    mark_missing_parents: bool = False,
 ) -> dict[str, object]:
     observations = trace_detail.get("observations")
     if not isinstance(observations, list):
@@ -236,6 +244,6 @@ def normalize_trace_detail_tree_links(
 
     normalized_trace_detail = dict(trace_detail)
     normalized_trace_detail["observations"] = normalize_observation_tree_links(
-        observations
+        observations, mark_missing_parents=mark_missing_parents
     )
     return normalized_trace_detail

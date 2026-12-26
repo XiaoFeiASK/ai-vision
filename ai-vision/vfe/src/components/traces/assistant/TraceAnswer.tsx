@@ -32,13 +32,17 @@ export function TraceAnswer({
   onFilter?: (filters: CallFilters) => void
 }) {
   const { t, i18n } = useTranslation()
-  const { topic, selection } = answer
+  const { topic, selection, verifiedUsage } = answer
   // Do not enlarge journal entries or model context when browsing more calls.
   const [expanded, setExpanded] = useState<{ answer: Answer; refs: number[] }>()
   const refs = expanded?.answer === answer ? expanded.refs : answer.refs
   // A model may choose citations but never supplies chart values. References
   // were intersected with the submitted sample when parsing the answer.
-  const intent = answer.model ? localTopic(answer.question, scope) : topic
+  const intent = verifiedUsage
+    ? "tokens"
+    : answer.model
+      ? localTopic(answer.question, scope)
+      : topic
   const metric =
     selection?.filters.order ?? (intent === "tokens" ? "tokens" : "durationMs")
   const firstStart =
@@ -46,7 +50,9 @@ export function TraceAnswer({
   const ranked = topic === "tokens" || topic === "latency"
   const callType = answer.model ? requestedCallType(answer.question) : null
   const points =
-    answer.supported !== false && (intent === "tokens" || intent === "latency")
+    !verifiedUsage &&
+    answer.supported !== false &&
+    (intent === "tokens" || intent === "latency")
       ? refs
           .flatMap((ref) => {
             const row = rows[ref - 1]
@@ -80,7 +86,13 @@ export function TraceAnswer({
       </p>
       <div className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
         <Workflow aria-hidden="true" className="size-4 shrink-0 text-chart-1" />
-        {answer.model ? <ModelBadge model={answer.model} /> : "AVA"}
+        {verifiedUsage ? (
+          t("traceAssistant.tokenSummary.title")
+        ) : answer.model ? (
+          <ModelBadge model={answer.model} />
+        ) : (
+          "AVA"
+        )}
         {!!answer.attached && (
           <span>
             {t("traceAssistant.attached", { count: answer.attached })}
@@ -94,10 +106,19 @@ export function TraceAnswer({
           onChange={onFilter}
         />
       )}
-      {answer.supported === false && (
+      {!verifiedUsage && answer.supported === false && (
         <p className="font-medium">{t("traceAssistant.insufficient")}</p>
       )}
-      <p className="leading-relaxed whitespace-pre-wrap">{answer.text}</p>
+      {verifiedUsage ? (
+        <p
+          data-testid="recorded-tokens"
+          className="rounded-lg border bg-muted/40 px-3 py-2.5 leading-relaxed whitespace-pre-wrap tabular-nums first-line:font-semibold"
+        >
+          {answer.text}
+        </p>
+      ) : (
+        <p className="leading-relaxed whitespace-pre-wrap">{answer.text}</p>
+      )}
       <InsightResults answer={answer} total={rows.length} />
       {scope !== "spans" &&
         (topic === "errors" ||
@@ -109,7 +130,7 @@ export function TraceAnswer({
             {t("traceAssistant.rootStatus")}
           </p>
         )}
-      {answer.sampled && answer.sampled < rows.length && (
+      {!verifiedUsage && answer.sampled && answer.sampled < rows.length && (
         <p className="text-xs text-muted-foreground">
           {t("traceAssistant.sample", {
             shown: answer.sampled,

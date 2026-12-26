@@ -14,6 +14,7 @@ export interface LangfuseObservation {
   id: string
   traceId?: string
   parentObservationId: string | null
+  parentMissing?: boolean
   name: string | null
   type: string
   startTime: string

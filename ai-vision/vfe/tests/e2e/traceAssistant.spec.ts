@@ -148,6 +148,122 @@ async function mockModels(page: Page) {
   )
 }
 
+for (const single of [false, true]) {
+  test(
+    "verified token usage survives conflicting model prose, history and saving " +
+      (single ? "for one call" : "for loaded records"),
+    async ({ page }) => {
+      await prepare(page, "en-US")
+      await mcpPage(page, {
+        traceDetail: true,
+        navigate: false,
+        spacePermissions: [
+          "telemetry.trace.read",
+          "model_connection.read",
+          "diagnosis.execute",
+        ],
+      })
+      await mockModels(page)
+      const question = single
+        ? "How many tokens did [3] use?"
+        : "How many tokens were recorded?"
+      const summary = single
+        ? { scope: "call", ref: 3, tokens: 15 }
+        : {
+            scope: "loaded",
+            total_rows: 5,
+            measured_rows: 1,
+            model_calls: 1,
+            reported_model_calls: 1,
+            missing_model_calls: 0,
+            unknown_call_types: 2,
+            subtotal_status: "available",
+            reported_model_tokens: 15,
+          }
+      const conflict = "807 tokens. Only 1/3 reported usage [4]."
+      const requests: { history: { question: string; answer: string }[] }[] = []
+      await page.route("**/spaces/space-a/trace-assistant/ask", (route) => {
+        requests.push(route.request().postDataJSON())
+        const data =
+          requests.length === 1
+            ? { answer: conflict, supported: single, token_summary: summary }
+            : { answer: "Follow-up analysis [3].", supported: true }
+        return route.fulfill({ json: { code: 0, data } })
+      })
+      let saved: { answer: string; state: string } | undefined
+      await page.route(
+        "**/trace-assistant/agents/agent/signoz/runs",
+        (route) => {
+          if (route.request().method() === "POST")
+            saved = route.request().postDataJSON()
+          const item = {
+            ...saved,
+            uuid: "saved-1",
+            created_at: new Date().toISOString(),
+          }
+          return route.fulfill({
+            json: {
+              code: 0,
+              data:
+                route.request().method() === "POST"
+                  ? item
+                  : { items: saved ? [item] : [], limit: 40 },
+            },
+          })
+        }
+      )
+      await page.goto(traceUrl + "&traceId=" + trace.traceId)
+      const detail = page.getByTestId("native-trace-detail")
+      await detail.getByTestId("trace-assistant-open").click()
+      const panel = detail.getByTestId("trace-assistant")
+      await panel
+        .getByTestId("trace-assistant-model")
+        .selectOption(connection.uuid)
+      const input = panel.locator("textarea")
+      await input.fill(question)
+      await input.press("Enter")
+      const usage = panel.getByTestId("recorded-tokens")
+      await expect(usage).toContainText("15 tokens")
+      await expect(usage).toContainText("[3]")
+      if (single) {
+        await expect(usage).not.toContainText("1/5")
+      } else {
+        await expect(usage).toContainText("1/1")
+        await expect(usage).toContainText("1/5")
+        await expect(usage).toContainText("unknown")
+      }
+      await expect(panel).not.toContainText(conflict)
+      await expect(panel.getByTestId("trace-evidence")).toHaveText([
+        /chat-model/,
+      ])
+      const text = await usage.innerText()
+      expect(text.match(/\[\d+\]/g)).toEqual(["[3]"])
+      expect(text).not.toContain("chat-model")
+      const history = panel.getByTestId("question-history-open")
+      await history.click()
+      const recent = panel.getByTestId("question-run").first()
+      await recent.locator("summary").click()
+      await expect(recent).toContainText(text)
+      await recent.getByTestId("save-run").click()
+      await expect(recent.getByTestId("save-preview")).toContainText(text)
+      await recent.getByTestId("confirm-save-run").click()
+      await expect.poll(() => saved?.answer).toBe(text)
+      expect(saved?.state).toBe(single ? "answered" : "insufficient")
+      await panel.getByTestId("saved-runs-tab").click()
+      const item = panel.getByTestId("saved-run").first()
+      await item.locator("summary").click()
+      await expect(item).toContainText(text)
+      await expect(item).not.toContainText(conflict)
+      if (!single) await expect(item).toContainText("model explanation")
+      await history.click()
+      await input.fill("How long did that call take?")
+      await input.press("Enter")
+      await expect(panel).toContainText("Follow-up analysis")
+      expect(requests[1].history).toEqual([{ question, answer: text }])
+    }
+  )
+}
+
 test("starters protect the draft and wait for explicit submission of excerpts", async ({
   page,
 }) => {

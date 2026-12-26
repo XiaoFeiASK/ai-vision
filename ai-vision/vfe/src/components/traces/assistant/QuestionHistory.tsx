@@ -209,7 +209,11 @@ export function QuestionHistory({
                         <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
                           <span>{t("traceAssistant.scope." + run.scope)}</span>
                           <span>
-                            {t("traceAssistant.journal." + run.state)}
+                            {t(
+                              run.model && run.state === "insufficient"
+                                ? "traceAssistant.tokenSummary.modelInsufficient"
+                                : "traceAssistant.journal." + run.state
+                            )}
                           </span>
                           <time>
                             {new Date(run.started).toLocaleTimeString(

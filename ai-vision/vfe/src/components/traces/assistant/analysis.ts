@@ -283,6 +283,7 @@ export function requestedRefs(question: string, scope: Scope = "session") {
 export const errorTerms =
   /error|fail|exception|\bunsuccessful\b|错误|异常|失败|出错|报错|失敗|エラー|例外/i
 const successTerms = /\b(?:succeed\w*|success\w*)\b|成功|正常/i
+const tokenTerms = /tokens?|令牌|トークン/i
 export const millisecondTerms = /\b(?:milliseconds?|msecs?|ms)\b|毫秒|ミリ秒/i
 
 export function asksForLatency(question: string) {
@@ -320,7 +321,7 @@ export function requestedOrder(question: string) {
       question
     )
   const tokens =
-    /tokens?|令牌|トークン/i.test(question) &&
+    tokenTerms.test(question) &&
     /\b(?:most|highest|max(?:imum)?|largest)\b|最多|最高|最も多|一番多|最大/i.test(
       question
     )
@@ -433,7 +434,7 @@ export function localTopic(question: string, scope: Scope): Topic | null {
   )
     return "media"
   if (errorTerms.test(question)) return "errors"
-  if (/tokens?|令牌|トークン/i.test(question)) return "tokens"
+  if (tokenTerms.test(question)) return "tokens"
   if (asksForLatency(question)) return "latency"
   if (
     scope !== "traces" &&
@@ -460,7 +461,8 @@ export function modelRows(
   analysis: Analysis,
   question = "",
   previousRefs: number[] = [],
-  scope?: Scope
+  scope?: Scope,
+  standalone = true
 ) {
   const refs = new Map(rows.map((row, i) => [row.id, i + 1]))
   const priority = new Set([
@@ -560,13 +562,27 @@ export function modelRows(
   }
   const bounded = (text: string) =>
     Array.from(text.slice(0, 240)).slice(0, 120).join("")
+  const checkOverlap =
+    standalone &&
+    scope === "spans" &&
+    rows.length <= MODEL_ROW_LIMIT &&
+    tokenTerms.test(question) &&
+    analysis.byType.model.summary.tokens_count > 1 &&
+    rows.every(({ tokens }) => tokens === null || Number.isSafeInteger(tokens))
   return rows.flatMap((row, i) => {
     if (rows.length > MODEL_ROW_LIMIT && !priority.has(i + 1)) return []
+    // Langfuse can retain a display parent even when two fallback links
+    // disagree. Only the token snapshot needs to omit that uncertain edge.
+    const parentRef = row.parentId ? (refs.get(row.parentId) ?? null) : null
+    const parentMissing =
+      checkOverlap &&
+      (row.parentMissing || (row.parentId && parentRef === null))
     return [
       {
         ref: i + 1,
         name: bounded(row.name),
-        parent_ref: row.parentId ? (refs.get(row.parentId) ?? null) : null,
+        parent_ref: parentMissing ? null : parentRef,
+        ...(parentMissing ? { parent_missing: true } : {}),
         status: row.status,
         ...(row.callType ? { call_type: row.callType } : {}),
         duration_ms: row.durationMs,

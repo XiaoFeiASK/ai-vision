@@ -251,9 +251,12 @@ class UnifiedTraceDetailView(APIView):
 
         try:
             data = get_default_trace_query_service().get_trace_detail(
-                space=space, user=request.user,
-                trace_id=trace_id, query_params=request.query_params,
+                space=space,
+                user=request.user,
+                trace_id=trace_id,
+                query_params=request.query_params,
                 source_system_override=self.source_system,
+                mark_missing_parents=self.source_system == "langfuse",
             )
         except Exception as exc:
             return _handle_error(exc, "get trace detail")

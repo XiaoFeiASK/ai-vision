@@ -4909,6 +4909,26 @@
     "version": "Version"
   },
   "traceAssistant": {
+    "tokenSummary": {
+      "title": "AI Vision · Recorded usage",
+      "subtotal": "Recorded model subtotal · {{value}}",
+      "models": "Identified model calls reporting usage · {{reported}}/{{total}}",
+      "missing": "Identified model calls without usage data · {{total}}",
+      "records": "Loaded records with usage · {{measured}}/{{total}}",
+      "unclassified": "Records with unknown call type · {{total}}",
+      "actual": "Actual consumption for the full trace is unknown.",
+      "sources": "Usage sources · {{refs}}",
+      "partialSources": "Showing {{shown}} of {{total}} reporting calls · {{refs}}",
+      "unreported": "No identified model call reported token usage.",
+      "overlap": "No subtotal. Nested calls may report the same tokens.",
+      "missing_parent": "No subtotal. Incomplete or conflicting parent links make double counting possible.",
+      "unknown": "The subtotal is outside the supported numeric range.",
+      "call": "Call [{{ref}}] recorded {{value}}.",
+      "noReport": "Call [{{ref}}] has no recorded token count.",
+      "absent": "Call [{{ref}}] is outside the submitted records. Its token count is unknown.",
+      "sample": "Only {{shown}}/{{total}} loaded records were submitted. This sample cannot establish the subtotal or coverage for all loaded records.",
+      "modelInsufficient": "Insufficient evidence for the model explanation"
+    },
     "clarify": {
       "model": "Which model did you mean by “{{model}}”?",
       "missing": "{{period}} · {{percentile}} was requested. Only P95 is available for this range.",

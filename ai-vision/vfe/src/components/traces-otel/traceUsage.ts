@@ -98,7 +98,7 @@ function attrObject(rawValue: unknown): Record<string, unknown> {
     : {}
 }
 
-function normalizeParentSpanId(value: unknown): string | null {
+export function normalizeParentSpanId(value: unknown): string | null {
   const parent = attrText(value)
   return parent && !/^0+$/.test(parent) ? parent : null
 }

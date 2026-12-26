@@ -244,7 +244,13 @@ export function SavedRuns({
                 </p>
                 <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
                   <span>{t("traceAssistant.scope." + item.scope)}</span>
-                  <span>{t("traceAssistant.journal." + item.state)}</span>
+                  <span>
+                    {t(
+                      item.mode === "model" && item.state === "insufficient"
+                        ? "traceAssistant.tokenSummary.modelInsufficient"
+                        : "traceAssistant.journal." + item.state
+                    )}
+                  </span>
                   <time dateTime={item.created_at}>
                     {new Date(item.created_at).toLocaleString(i18n.language, {
                       dateStyle: "short",

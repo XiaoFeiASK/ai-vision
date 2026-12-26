@@ -443,6 +443,7 @@ class TraceQueryService:
         trace_id: str,
         query_params: Mapping[str, Any],
         source_system_override: str | None = None,
+        mark_missing_parents: bool = False,
     ) -> dict[str, Any]:
         query = TraceDetailQuery(
             space=space,
@@ -453,7 +454,9 @@ class TraceQueryService:
         return self._call_provider(
             query,
             "get_trace_detail",
-            lambda p, q: normalize_trace_detail_tree_links(p.get_trace_detail(q)),
+            lambda p, q: normalize_trace_detail_tree_links(
+                p.get_trace_detail(q), mark_missing_parents=mark_missing_parents
+            ),
             source_system_override=source_system_override,
         )
 

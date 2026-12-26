@@ -823,6 +823,7 @@ function Conversation({
       if (connection) {
         modelStarted = true
         answer = await askModel({
+          t,
           spaceId,
           connection,
           question,

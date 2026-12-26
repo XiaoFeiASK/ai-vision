@@ -4895,6 +4895,26 @@
     "version": "版本"
   },
   "traceAssistant": {
+    "tokenSummary": {
+      "title": "AI Vision · 已记录用量",
+      "subtotal": "模型调用已记录小计 · {{value}}",
+      "models": "已上报用量的模型调用 / 已识别的模型调用 · {{reported}}/{{total}}",
+      "missing": "未上报用量的模型调用数 · {{total}}",
+      "records": "有用量数据的记录 / 已加载记录 · {{measured}}/{{total}}",
+      "unclassified": "调用类型未知的记录数 · {{total}}",
+      "actual": "整条 Trace 的实际总消耗未知。",
+      "sources": "用量来源 · {{refs}}",
+      "partialSources": "共 {{total}} 次调用上报用量，仅展示其中 {{shown}} 次 · {{refs}}",
+      "unreported": "已识别的模型调用均未上报 Token 用量。",
+      "overlap": "嵌套调用可能重复上报同一笔用量，暂不合计。",
+      "missing_parent": "父级关联缺失或冲突，无法排除重复统计，暂不合计。",
+      "unknown": "小计超出支持的数值范围。",
+      "call": "调用 [{{ref}}] 已记录 {{value}}。",
+      "noReport": "调用 [{{ref}}] 未记录 Token 用量。",
+      "absent": "本次提交的记录不含调用 [{{ref}}]，无法确定其 Token 用量。",
+      "sample": "本次仅提交了 {{shown}}/{{total}} 条已加载记录，无法从样本确定全部已加载记录的小计或覆盖率。",
+      "modelInsufficient": "模型解释的证据不足"
+    },
     "clarify": {
       "model": "「{{model}}」匹配到多个模型，请选择完整名称。",
       "missing": "{{period}} · 你询问了 {{percentile}}，该时段仅提供 P95。",

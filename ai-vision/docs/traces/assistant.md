@@ -494,6 +494,26 @@ call type. The request summary still covers the full snapshot. Where possible,
 the client retains a measured P95 example, explicit references, recent model
 citations, adjacent session turns and parent branches. It replaces source IDs with numeric
 references. Names and questions can still contain sensitive text.
+
+The internal Langfuse detail view honors a valid `parentObservationId` first.
+If recovery fails despite an explicit parent reference or child link, the
+view sets `parentMissing: true`. A span path alone does not imply a missing
+parent. If the span's path and a child link resolve to different parents,
+the tree follows the span's path and sets the same marker because the parent
+is uncertain for aggregation. Child links can come from metadata or a
+top-level span link. Shared traces and public LangGraph responses keep their
+existing shape.
+
+For either data source, the client sends `parent_missing: true` alongside
+`parent_ref: null` for unresolved or conflicting parents. It does so only for
+standalone token questions with all loaded spans, integer measurements and
+at least two reporting model calls. Requests with history or excerpts omit
+the marker and retain any resolved display parent. Django removes the marker
+before building the model input. Upgrade the backend first because older
+servers reject unknown row fields. After upgrading the frontend,
+refresh any open Trace detail tabs before asking about token totals. An older
+client can still present a missing parent as a root and double-count usage.
+
 For unmasked detail with `telemetry.trace.read_sensitive`, users can
 [preview and select](../../vfe/src/components/traces/assistant/TraceExcerpts.tsx)
 plain-text prefixes for one question. Selection resets on send. Excerpts can be
@@ -508,10 +528,59 @@ samples can include a skill and media index. For session follow-ups, it links
 only consecutive turn numbers actually present. For a follow-up on a single
 trace or call, it resolves a unique prior citation against the current rows.
 These fields are server-derived. The client cannot submit its own indexes.
-Success returns `{code: 0, message: "success", data: {answer, supported}}`.
-`supported` is the model's assessment of evidence sufficiency. The server checks
-numeric citations against submitted rows. It cannot verify the client's snapshot
-or the model's conclusions. Stopping the browser request may leave inference running.
+
+For native Trace detail, the assistant reads each span's canonical
+`usage.total`. Zero is reported usage and null means unknown. Only spans
+without that field fall back to measurements from their attributes.
+
+For a Trace detail question mentioning tokens, Django derives `token_evidence`
+when all loaded spans are present and at least one model call is identified.
+It skips the trace-wide evidence for a question citing a call, history,
+excerpts, fractional token counts or a mismatch between the summary and the
+number of rows with token measurements.
+For trace-wide usage, the model should give the recorded subtotal when
+available and report coverage among identified model calls and across all
+loaded records. It should state how many records have unknown call types
+when that count is positive. Those records are separate from identified
+model calls without usage. An explicit zero counts as reported.
+The subtotal stays null if no model calls report usage, reports may overlap
+or their sum exceeds the safe integer range. The model receives
+`subtotal_status: overlap` for overlapping call paths or `missing_parent`
+when a missing or conflicting link could hide overlap between reporting
+branches. Both preserve the coverage counts. Independent siblings remain additive.
+
+For example, if the only identified model call reports 15 tokens and four
+other rows have no measurements, model coverage is 1/1 and loaded-row
+coverage is 1/5. Reports from other call types count only toward the latter.
+These figures describe submitted rows. Numeric references cannot establish
+unique source IDs, complete trace capture or actual consumption.
+
+On success, `data.answer` and `data.supported` contain the model's explanation
+and its assessment of evidence sufficiency. Django checks numeric citations
+against submitted rows. It cannot verify the original capture or the model's
+conclusions. Stopping the browser request may leave inference running.
+
+For a standalone factual token question in Trace detail, Django can also
+return `data.token_summary`. This response-only object comes from the validated
+snapshot. Neither the client nor the model supplies it.
+
+| `scope` | Evidence shown by the [application](../../vfe/src/components/traces/assistant/tokenSummary.ts) |
+| --- | --- |
+| `call` | The requested `ref` and its own `tokens`, including zero or null. A question about `[2]` can show 15 tokens even when all reporting calls together recorded 807. |
+| `unavailable` | The requested `ref` is absent from the submitted rows. |
+| `sample` | Only `sampled_rows` out of `total_rows` were submitted. No extrapolated coverage or subtotal. A single submitted call can still be answered by reference. |
+| `loaded` | The existing `token_evidence` counts, subtotal and status with `total_rows`. When the sum is unsafe, the application explains why and retains both coverage counts. |
+
+The browser checks the scope and counts against the request and displays one
+answer. A matching summary replaces model prose and citations even when
+`supported` is false. Related records come from the requested call or up to
+five reporting model calls. The summary includes their numeric references
+and indicates when only some reporting calls are shown. Question history,
+explicit bookmarks and subsequent model context retain the same text so a
+follow-up can refer to a single cited call. An insufficient verdict still refers
+to the model explanation. A user can ask for further analysis in a follow-up.
+Filtered or comparative questions, history and excerpts stay on the existing
+model path. Clients also use that path if a compatible summary is absent.
 
 ## Verification
 

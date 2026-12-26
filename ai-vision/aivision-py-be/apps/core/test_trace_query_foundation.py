@@ -45,7 +45,10 @@ from apps.core.views import (
     TraceUsageBatchView,
     TraceListView,
 )
-from apps.core.views.trace_unified import UnifiedSessionUsageBatchView
+from apps.core.views.trace_unified import (
+    UnifiedSessionUsageBatchView,
+    UnifiedTraceDetailView,
+)
 
 
 class DummyProvider:
@@ -323,6 +326,7 @@ class TraceQueryFoundationTests(SimpleTestCase):
                     "startTime": "2026-04-29T01:00:01Z",
                     "metadata": {"attributes": {"__meta__.spanId": "0.1"}},
                 },
+                {"id": "orphan", "parentObservationId": "missing-parent"},
             ],
         }
         registry.register("langfuse", provider, source_systems=("langfuse",))
@@ -339,12 +343,33 @@ class TraceQueryFoundationTests(SimpleTestCase):
                 query_params={},
             )
 
-        self.assertEqual(
-            result["observations"][1]["parentObservationId"],
-            "root",
-        )
+        root, recovered, orphan = result["observations"]
+        self.assertIsNone(root["parentObservationId"])
+        self.assertNotIn("parentMissing", root)
+        self.assertEqual(recovered["parentObservationId"], "root")
+        self.assertNotIn("parentMissing", recovered)
+        self.assertIsNone(orphan["parentObservationId"])
+        self.assertNotIn("missing-parent", str(result))
         provider.get_trace_detail.assert_called_once()
         provider.get_observation_detail.assert_not_called()
+
+        # Shared reads use the default shape. Only the internal detail view opts in.
+        self.assertNotIn("parentMissing", orphan)
+        view = "apps.core.views.trace_unified"
+        space = SimpleNamespace(type=2)
+        with (
+            patch(f"{view}._get_space_or_error", return_value=(space, None)),
+            patch(f"{view}._check_access", return_value=None),
+            patch(f"{view}.get_default_trace_query_service", return_value=service),
+        ):
+            request = SimpleNamespace(user=SimpleNamespace(), query_params={})
+            response = UnifiedTraceDetailView(source_system="langfuse").get(
+                request, "space-1", "trace-1"
+            )
+        self.assertEqual(
+            response.data["data"]["observations"],
+            [root, recovered, {**orphan, "parentMissing": True}],
+        )
 
     def test_trace_query_service_normalizes_public_trace_detail_tree_links_for_langgraph(
         self,
@@ -384,6 +409,7 @@ class TraceQueryFoundationTests(SimpleTestCase):
         )
 
         self.assertIsNone(result["observations"][0]["parentObservationId"])
+        self.assertNotIn("parentMissing", result["observations"][0])
         self.assertEqual(
             result["observations"][1]["parentObservationId"],
             "entrypoint",
@@ -597,6 +623,68 @@ class TraceQueryFoundationTests(SimpleTestCase):
 
         self.assertEqual(normalized[1]["parentObservationId"], "root")
         self.assertEqual(normalized[2]["parentObservationId"], "parent")
+
+    def test_span_link_parent_is_marked_only_when_recovery_fails(self):
+        root = {"id": "root", "metaSpanId": "1.2", "parentMissing": True}
+        middle = {"id": "middle", "parentObservationId": "root", "metaSpanId": "0.2"}
+        attrs = {"_internal.span_link.role": "child", "_internal.sofa.span_id": "0.2"}
+        for link in (
+            {"spanLinkParentSpanId": "0.2"},
+            {"metaSpanId": "0.2.1", "spanLinkParentSpanId": "0.9"},
+            {"metadata": {"attributes": attrs}},
+        ):
+            with self.subTest(link=link):
+                child = {"id": "child", **link}
+                linked = normalize_observation_tree_links(
+                    [root, middle, child], mark_missing_parents=True
+                )
+                self.assertEqual(linked[-1]["parentObservationId"], "middle")
+                self.assertNotIn("parentMissing", linked[-1])
+                independent, orphan = normalize_observation_tree_links(
+                    [root, child], mark_missing_parents=True
+                )
+                self.assertNotIn("parentMissing", independent)
+                self.assertIsNone(orphan["parentObservationId"])
+                self.assertIs(orphan["parentMissing"], True)
+
+    def test_metadata_child_link_survives_an_unresolved_own_path(self):
+        parent = {"id": "A", "metadata": {"attributes": {"__meta__.spanId": "0.2"}}}
+        link = {"_internal.span_link.role": "child", "_internal.sofa.span_id": "0.2"}
+        path = {"__meta__.spanId": "1.2.3"}
+        for attrs, expected_parent, missing in (
+            (link, "A", False),
+            ({**link, **path}, None, True),
+            (path, None, False),
+            ({**link, **path, "_internal.sofa.span_id": " "}, None, False),
+        ):
+            with self.subTest(attrs=attrs):
+                child = {"id": "B", "metadata": {"attributes": attrs}}
+                _, normalized = normalize_observation_tree_links(
+                    [parent, child], mark_missing_parents=True
+                )
+                self.assertEqual(normalized["parentObservationId"], expected_parent)
+                self.assertIs(normalized.get("parentMissing", False), missing)
+
+    def test_conflicting_fallback_parents_preserve_the_display_tree(self):
+        reporter = {"id": "A", "metaSpanId": "0.2"}
+        branch = {"id": "C", "metaSpanId": "1.2"}
+        for target, conflict in (("0.2", True), ("1.2", False)):
+            with self.subTest(target=target):
+                attrs = {
+                    "__meta__.spanId": "1.2.3",
+                    "_internal.span_link.role": "child",
+                    "_internal.sofa.span_id": target,
+                }
+                child = {"id": "B", "metadata": {"attributes": attrs}}
+                observations = [reporter, branch, child]
+                display = normalize_observation_tree_links(observations)[-1]
+                self.assertEqual(display["parentObservationId"], "C")
+                self.assertNotIn("parentMissing", display)
+                detail = normalize_observation_tree_links(
+                    observations, mark_missing_parents=True
+                )[-1]
+                self.assertEqual(detail["parentObservationId"], "C")
+                self.assertIs(detail.get("parentMissing", False), conflict)
 
     def test_normalize_trace_detail_tree_links_ignores_missing_observation_list(self):
         trace_detail = {"id": "trace-1", "observations": "not-a-list"}

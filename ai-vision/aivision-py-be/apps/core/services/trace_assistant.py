@@ -2,6 +2,8 @@
 
 import re
 
+from apps.core.trace_query.semantics.usage import ambiguous_call_ids, reported_usage
+
 _METRIC = "answer_supported"
 _PROMPT = """You are AI Vision's trace analysis assistant. Assess whether the
 current question can be answered from the supplied observation snapshot.
@@ -105,6 +107,38 @@ Only cite the requested records. Do not cite unrelated errors, siblings or
 later steps just because they occur nearby. Never append a second citation
 list. 缺少技能或媒体标记的行不能证明其存在。每条引用只放在对应的事实旁边。"""
 
+_TOKEN_RULE = """
+Use token_evidence for trace-wide usage only. For a call or subset use its rows.
+Judge the quantity requested. For recorded usage, if subtotal_status is
+available, return good and give reported_model_tokens, even for zero or
+partial coverage. For overlap, missing_parent, unreported or unknown, return
+bad for the subtotal and do not sum the rows. For overlap or missing_parent
+explain that a parent may include child usage even when all calls reported.
+For actual trace consumption return bad even if the recorded subtotal is known.
+
+Always include both coverage counts in trace-wide usage answers, even when
+naming calls. Use reported_model_calls/model_calls for identified model calls
+and measured_rows/total_rows for loaded records. If unknown_call_types is
+positive, separately state how many records have unknown call types. Omit
+field names. State that actual consumption is unknown.
+
+Illustrative pairs only. Use the current snapshot's values and citations.
+Q: 这条 Trace 记录了多少 Token？
+verdict: good
+reason: 已记录 8 Token。3 次已识别的模型调用中有 2 次上报，已加载的 6 条记录中有 2 条记录了用量。另有 2 条记录的调用类型未知。实际总消耗未知。
+Q: 这条 Trace 实际消耗了多少 Token？
+verdict: bad
+reason: 实际总消耗未知。3 次已识别的模型调用中有 2 次上报，共记录 8 Token。已加载的 6 条记录中有 2 条记录了用量，另有 2 条调用类型未知。
+
+Q: How many tokens were recorded in this trace?
+verdict: good
+reason: 0 tokens were recorded. 1 of 3 identified model calls reported usage.
+1 of 4 loaded records had a measurement. Actual consumption is unknown.
+Q: How many tokens did this trace actually consume?
+verdict: bad
+reason: Actual consumption is unknown. Only 1 of 3 identified model calls reported
+usage (0 tokens). 1 of 4 loaded records had a measurement."""
+
 
 def _last_citations(snapshot):
     if not snapshot.get("history"):
@@ -175,12 +209,18 @@ def _validate_snapshot(snapshot):
             isinstance(row, dict)
             and _ROW_FIELDS
             <= row.keys()
-            <= _ROW_FIELDS | {"skill", "media", "call_type"}
+            <= _ROW_FIELDS | {"skill", "media", "call_type", "parent_missing"}
         )
         ref, parent = row["ref"], row["parent_ref"]
         _require(type(ref) is int and 1 <= ref <= total and ref not in refs)
         refs.add(ref)
         _require(parent is None or (type(parent) is int and 1 <= parent <= total))
+        if "parent_missing" in row:
+            _require(
+                snapshot["scope"] == "spans"
+                and parent is None
+                and row["parent_missing"] is True
+            )
         _require(isinstance(row["name"], str) and len(row["name"]) <= 120)
         model = row["model"]
         _require(model is None or (isinstance(model, str) and len(model) <= 120))
@@ -231,6 +271,132 @@ def _validate_snapshot(snapshot):
         _require(isinstance(turn["answer"], str) and 0 < len(turn["answer"]) <= 4000)
 
 
+def _missing_parent_may_hide_overlap(observations, orphan_refs):
+    # A broken link can hide another reporter above this branch, but cannot
+    # make two siblings below the same visible root ancestors of each other.
+    if not orphan_refs:
+        return False
+    parents = {node["id"]: node["parentObservationId"] for node in observations}
+    roots = set()
+    for node in observations:
+        if "usage" not in node:
+            continue
+        ref = node["id"]
+        seen = set()
+        while parents[ref] is not None and ref not in seen:
+            seen.add(ref)
+            ref = parents[ref]
+        roots.add(ref)
+    return len(roots) > 1 and not roots.isdisjoint(orphan_refs)
+
+
+def _standalone_usage(snapshot):
+    return (
+        snapshot["scope"] == "spans"
+        and not snapshot.get("history")
+        and not snapshot.get("excerpts")
+        and re.search(r"token|令牌|トークン", snapshot["question"], re.I)
+    )
+
+
+def _token_evidence(snapshot, orphan_refs):
+    """Keep loaded-row coverage distinct from the model-only subtotal."""
+    rows = snapshot["rows"]
+    if not _standalone_usage(snapshot) or len(rows) != snapshot["total_rows"]:
+        return None
+    if re.search(r"\[\d+\]", snapshot["question"]):
+        # A trace-wide subtotal is not evidence about a cited call.
+        return None
+    model_calls = sum(row.get("call_type") == "model" for row in rows)
+    if not model_calls:
+        return None
+    measured_rows = sum(row["tokens"] is not None for row in rows)
+    if "summary" in snapshot and snapshot["summary"]["tokens_count"] != measured_rows:
+        return None
+
+    # Refs are unique within this snapshot. Keep intermediate parents, but
+    # mark only model rows with measurements as potential overlapping reporters.
+    observations = []
+    for row in rows:
+        tokens = row["tokens"]
+        if isinstance(tokens, float) and not tokens.is_integer():
+            return None
+        node = {"id": row["ref"], "parentObservationId": row["parent_ref"]}
+        if row.get("call_type") == "model" and tokens is not None:
+            node["type"] = "GENERATION"
+            node["usage"] = {"input": None, "output": None, "total": int(tokens)}
+        observations.append(node)
+
+    total = reported_usage(observations)["total"]
+    reported = total["reportedCalls"]
+    if not reported:
+        status = "unreported"
+    elif ambiguous_call_ids(observations):
+        status = "overlap"
+    elif _missing_parent_may_hide_overlap(observations, orphan_refs):
+        status = "missing_parent"
+    elif total["value"] > _MAX_INTEGER:
+        status = "unknown"
+    else:
+        status = "available"
+    return {
+        "measured_rows": measured_rows,
+        "model_calls": model_calls,
+        "reported_model_calls": reported,
+        "missing_model_calls": model_calls - reported,
+        "unknown_call_types": sum(
+            row.get("call_type", "unknown") == "unknown" for row in rows
+        ),
+        "reported_model_tokens": total["value"] if status == "available" else None,
+        "subtotal_status": status,
+    }
+
+
+# Only replace prose for a complete factual question. A token keyword alone
+# cannot rule out a filter, comparison, ranking or request for an explanation.
+_CALL = r"\[[1-9][0-9]{0,15}\]"
+_SUBJECT = rf"(?:this trace|(?:call )?{_CALL}(?: alone)?)"
+_USAGE_QUESTION = re.compile(
+    rf"how many tokens (?:were recorded(?: in total)?(?: (?:in|for|by) {_SUBJECT})?"
+    rf"|did {_SUBJECT} (?:actually )?(?:use|consume|record|report)(?: in total)?)"
+    r"(?:\? (?:include|list|show) (?:the names of )?the calls that reported (?:them|usage))?"
+    r"|(?:what is the )?(?:recorded |total )?token (?:usage|count|coverage)"
+    rf"(?: (?:in|of|for) {_SUBJECT})?"
+    rf"|(?:(?:这条\s*(?:trace|轨迹)|(?:调用\s*)?{_CALL})\s*的?\s*)?"
+    r"(?:(?:实际)?(?:一共|总共)?(?:消耗|已?记录|使用|上报)了?多少\s*token"
+    r"|(?:已记录的?)?token\s*(?:用量|总量|小计|覆盖率)(?:是多少)?)"
+    rf"|(?:(?:このトレース|{_CALL})の)?トークン(?:使用量|数|カバレッジ)(?:は(?:いくつ|どれくらい)ですか)?",
+    re.I,
+)
+
+
+def token_summary(snapshot):
+    """Project the validated Ask snapshot for display only, never for the model."""
+    question = " ".join(snapshot["question"].split()).rstrip("?？.。")
+    if not _standalone_usage(snapshot) or not _USAGE_QUESTION.fullmatch(question):
+        return None
+    rows = snapshot["rows"]
+    citation = re.search(_CALL, question)
+    if citation:
+        ref = int(citation[0][1:-1])
+        if ref > _MAX_INTEGER:
+            return None
+        row = next((row for row in rows if row["ref"] == ref), None)
+        if row is None:
+            return {"scope": "unavailable", "ref": ref}
+        tokens = row["tokens"]
+        if tokens is not None and int(tokens) != tokens:
+            return None
+        return {"scope": "call", "ref": ref, "tokens": tokens}
+
+    total = snapshot["total_rows"]
+    if len(rows) < total:
+        return {"scope": "sample", "sampled_rows": len(rows), "total_rows": total}
+    if "token_evidence" in snapshot:
+        return {"scope": "loaded", "total_rows": total, **snapshot["token_evidence"]}
+    return None
+
+
 def build_trace_trial(space_id, payload):
     """AgentLens resolves the available model in this space at execution time."""
     _require(isinstance(payload, dict))
@@ -241,6 +407,10 @@ def build_trace_trial(space_id, payload):
     )
     _validate_snapshot(snapshot)
     snapshot["rows"] = [{**row, "cite": f"[{row['ref']}]"} for row in snapshot["rows"]]
+    # Consume the browser-only marker on the copies before building model input.
+    orphan_refs = {
+        row["ref"] for row in snapshot["rows"] if row.pop("parent_missing", False)
+    }
     # Provide a small, deterministic error index. A sibling with the same name
     # can succeed even if a different branch fails. Never link an omitted parent.
     refs = {row["ref"] for row in snapshot["rows"]}
@@ -256,6 +426,10 @@ def build_trace_trial(space_id, payload):
     # Keep every untrusted string in the raw JSON variable. AgentLens renders
     # this fixed template once, without interpreting expressions inside values.
     prompt = _PROMPT
+    token_evidence = _token_evidence(snapshot, orphan_refs)
+    if token_evidence is not None:
+        snapshot["token_evidence"] = token_evidence
+        prompt += _TOKEN_RULE
     if len(snapshot["rows"]) < snapshot["total_rows"]:
         links = {
             field: [row["cite"] for row in snapshot["rows"] if row.get(field)]
