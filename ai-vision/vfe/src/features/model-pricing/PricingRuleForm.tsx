@@ -310,28 +310,38 @@ export function RateSummary({
 }) {
   const { t } = useTranslation()
   const pricingCurrency = usePricingCurrency()
-  const format = (amount: string) =>
-    preserveUsd ? { amount, currency: "USD" } : pricingCurrency.format(amount)
   const firstRate = rateFields
     .map((field) => rates[field])
     .find((value) => value !== null && value !== undefined)
-  const currency = firstRate ? format(firstRate).currency : "USD"
+  const currency =
+    preserveUsd || !firstRate
+      ? "USD"
+      : pricingCurrency.format(firstRate).currency
   return (
     <div className="space-y-1 text-xs">
       <p className="text-muted-foreground">
         {t("modelPricing.rates.displayTitle", { currency })}
       </p>
       <div className="flex flex-wrap gap-x-4 gap-y-1">
-        {rateFields.map(
-          (field) =>
-            rates[field] !== null &&
-            rates[field] !== undefined && (
-              <span key={field}>
-                {t(`modelPricing.rates.${field}`)}:{" "}
-                <span className="font-mono">{format(rates[field]).amount}</span>
+        {rateFields.map((field) => {
+          const rate = rates[field]
+          if (rate === null || rate === undefined) return null
+          const display = pricingCurrency.format(rate)
+          return (
+            <span key={field} className="whitespace-normal">
+              {t(`modelPricing.rates.${field}`)}:{" "}
+              <span className="font-mono break-all">
+                {preserveUsd ? rate : display.amount}
               </span>
-            )
-        )}
+              {preserveUsd && display.converted && (
+                <span className="text-muted-foreground">
+                  {" "}
+                  (≈ {display.currency} {display.amount})
+                </span>
+              )}
+            </span>
+          )
+        })}
       </div>
     </div>
   )

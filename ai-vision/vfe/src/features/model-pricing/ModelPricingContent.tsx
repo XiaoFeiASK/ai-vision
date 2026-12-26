@@ -631,7 +631,10 @@ export default function ModelPricingContent({ spaceId }: { spaceId: string }) {
                           {rule.kind === "subscription" ? (
                             <span className="text-muted-foreground">—</span>
                           ) : (
-                            <RateSummary rates={rule.rates} />
+                            <RateSummary
+                              rates={rule.rates}
+                              preserveUsd={rule.kind === "manual"}
+                            />
                           )}
                         </TableCell>
                         <TableCell className="text-xs whitespace-nowrap">

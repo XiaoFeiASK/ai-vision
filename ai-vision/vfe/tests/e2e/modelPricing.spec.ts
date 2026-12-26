@@ -400,6 +400,58 @@ async function addRule(page: Page, language = "en-US") {
   return page.getByRole("dialog")
 }
 
+test("manual rules keep exact USD rates after saving and switching currency", async ({
+  page,
+}) => {
+  await pricingPage(page)
+  const tiny = "0.000000000000000012345678"
+  for (const [date, input] of [
+    ["2026-11-01T00:00", "1.231"],
+    ["2026-12-01T00:00", "1.234"],
+  ]) {
+    const dialog = await addRule(page)
+    await dialog.locator("#pricing-provider").fill("supplier-a")
+    await dialog.locator("#pricing-model").fill("atlas-v1")
+    await dialog.locator("#pricing-effective").fill(date)
+    await dialog.locator("#rate-input").fill(input)
+    await dialog.locator("#rate-output").fill("0")
+    await dialog.locator("#rate-cacheReadInput").fill(tiny)
+    await dialog
+      .getByRole("button", {
+        name: uiText("en-US", "modelPricing.rule.review"),
+      })
+      .click()
+    const review = dialog.getByTestId("pricing-rule-review")
+    await expect(review).toContainText(input)
+    await expect(review).toContainText(tiny)
+    await dialog
+      .getByRole("button", {
+        name: uiText("en-US", "modelPricing.rule.confirm"),
+      })
+      .click()
+    await expect(dialog).toHaveCount(0)
+  }
+
+  const rows = page.getByRole("row").filter({ hasText: "atlas-v1" })
+  await expect(rows).toHaveCount(2)
+  const first = rows.filter({ hasText: "Input: 1.231" })
+  const second = rows.filter({ hasText: "Input: 1.234" })
+  await expect(first).toContainText("USD")
+  await expect(second).toContainText("USD")
+  await expect(second).toContainText("Output: 0")
+  await expect(second).toContainText(tiny)
+  await expect(second).not.toContainText("Reasoning")
+
+  await openOverview(page)
+  await page
+    .locator("[data-pricing-currency-compact] select")
+    .selectOption("CNY")
+  await openRules(page)
+  await expect(first).toContainText("USD")
+  await expect(second).toContainText("1.234 (≈ CNY 8.88)")
+  await expect(second).toContainText(tiny)
+})
+
 test("a scoped candidate is immediately usable and editing its identity requires another search", async ({
   page,
 }) => {
