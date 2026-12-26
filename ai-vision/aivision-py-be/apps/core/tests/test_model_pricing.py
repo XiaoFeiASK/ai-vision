@@ -312,6 +312,8 @@ class PricingApiTests(TestCase):
         second = self.client.post(self.base + '/rules', {**self.body, 'rates': {'input': '3', 'output': '4'}}, format='json')
         self.assertEqual(first.status_code, 200)
         self.assertEqual(second.status_code, 400)
+        self.assertEqual(second.data['code'], 1001)
+        self.assertEqual(second.data['data'], {'error_key': 'PRICING_RULE_CONFLICT'})
         self.assertIn('Deactivate', second.data['message'])
         self.client.delete(self.base + '/rules/' + first.data['data']['uuid'])
         replacement = self.client.post(self.base + '/rules', self.body, format='json')

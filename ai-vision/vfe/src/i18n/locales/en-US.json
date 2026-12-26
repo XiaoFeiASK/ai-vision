@@ -6408,6 +6408,7 @@
       "modelPlaceholder": "Model ID from telemetry",
       "identityHint": "Use the provider and model ID reported by the call. Do not use unknown. Sharing an API protocol does not mean the prices are the same.",
       "effectiveHint": "Required. Choose a past time deliberately for historical usage. Times use your device’s time zone.",
+      "conflict": "A rule with the same billing method already exists for this provider, model, and effective time. Go back to change the effective time or check the existing rule in the list.",
       "saveError": "Could not save the rule. Check the provider, model, rates, and effective time, then retry.",
       "back": "Back to edit",
       "saving": "Saving…",

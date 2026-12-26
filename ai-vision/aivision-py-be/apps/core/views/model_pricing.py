@@ -65,6 +65,8 @@ class ModelPricingRuleCreateView(APIView):
         ctx = _context(request, space_id, MODEL_PRICING_MANAGE)
         try:
             rule = pricing.create_rule(space=ctx.space, user=request.user, data=request.data)
+        except pricing.PricingRuleConflict as exc:
+            return error_response(exc.public_message, data={'error_key': 'PRICING_RULE_CONFLICT'})
         except pricing.PricingValidationError as exc:
             return error_response(exc.public_message)
         except pricing.PricingError as exc:

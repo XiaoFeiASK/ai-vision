@@ -6,7 +6,7 @@ import { PricingLabel as Label } from "./PricingLabel"
 import { Badge } from "@/components/ui/badge"
 import { Dialog, DialogTitle } from "@/components/ui/dialog"
 import { DialogContent } from "@/components/dialogs/DialogContent"
-import { createPricingRule } from "./api"
+import { createPricingRule, isPricingRuleConflict } from "./api"
 import {
   emptyRates,
   knownPricingIdentity,
@@ -46,7 +46,7 @@ export function PricingRuleForm({
   )
   const [review, setReview] = useState(false)
   const [saving, setSaving] = useState(false)
-  const [error, setError] = useState(false)
+  const [error, setError] = useState<"conflict" | "saveError" | null>(null)
   const effectiveDate = effective ? new Date(effective) : null
   const valid = Boolean(
     knownPricingIdentity(provider) &&
@@ -58,7 +58,7 @@ export function PricingRuleForm({
   const save = async () => {
     if (!valid || !review || saving) return
     setSaving(true)
-    setError(false)
+    setError(null)
     try {
       await createPricingRule(spaceId, {
         provider: provider.trim(),
@@ -77,8 +77,8 @@ export function PricingRuleForm({
       })
       await onSaved()
       onClose()
-    } catch {
-      setError(true)
+    } catch (cause) {
+      setError(isPricingRuleConflict(cause) ? "conflict" : "saveError")
     } finally {
       setSaving(false)
     }
@@ -273,14 +273,18 @@ export function PricingRuleForm({
         )}
         {error && (
           <p role="alert" className="text-sm text-destructive">
-            {t("modelPricing.rule.saveError")}
+            {t(`modelPricing.rule.${error}`)}
           </p>
         )}
         <div className="flex flex-wrap justify-end gap-2">
           <Button
             variant="outline"
             disabled={saving}
-            onClick={() => (review ? setReview(false) : onClose())}
+            onClick={() => {
+              if (!review) return onClose()
+              setError(null)
+              setReview(false)
+            }}
           >
             {t(review ? "modelPricing.rule.back" : "common.cancel")}
           </Button>

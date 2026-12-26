@@ -61,6 +61,10 @@ class PricingValidationError(PricingError):
         self.public_message = public_message
 
 
+class PricingRuleConflict(PricingValidationError):
+    """An active rule already occupies the requested effective time."""
+
+
 def _identity(value, name, maximum):
     if not isinstance(value, str) or not value.strip() or len(value.strip()) > maximum or any(ord(c) < 32 for c in value):
         raise PricingValidationError(f'Invalid {name}')
@@ -430,7 +434,7 @@ def create_rule(*, space, user, data):
         )
     if ModelPricingRule.objects.filter(space=space, provider=provider, model=model, kind=kind,
             effective_from=effective, gmt_deleted__isnull=True).exists():
-        raise PricingValidationError(
+        raise PricingRuleConflict(
             'Deactivate the existing rule for this model, kind and effective time before replacing it'
         )
     catalog_provider = catalog_model = catalog_snapshot = ''

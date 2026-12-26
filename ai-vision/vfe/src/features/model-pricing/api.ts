@@ -53,6 +53,16 @@ export async function syncPricingCatalog(
     await api.post<Envelope<unknown>>(`${base(spaceId)}/sync`, { source })
   ).data
 }
+export function isPricingRuleConflict(error: unknown): boolean {
+  return (
+    error instanceof ApiBusinessError &&
+    typeof error.data === "object" &&
+    error.data !== null &&
+    "error_key" in error.data &&
+    error.data.error_key === "PRICING_RULE_CONFLICT"
+  )
+}
+
 export async function createPricingRule(
   spaceId: string,
   input: PricingRuleInput
