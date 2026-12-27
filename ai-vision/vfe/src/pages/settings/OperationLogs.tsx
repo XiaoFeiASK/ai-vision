@@ -422,6 +422,10 @@ export default function OperationLogs() {
                 {items.map((item) => {
                   const style = getCategoryStyle(item.category)
                   const Icon = style.icon
+                  const nameWhitespace =
+                    item.action === "update_space"
+                      ? "whitespace-pre-wrap"
+                      : "whitespace-normal"
                   const avatarSrc = item.operator_avatar || ""
                   const initial = (item.operator_name || "U")
                     .slice(0, 1)
@@ -461,12 +465,16 @@ export default function OperationLogs() {
                           )}
                         </Badge>
                       </TableCell>
-                      <TableCell className="px-4 text-sm break-words whitespace-normal">
+                      <TableCell
+                        className={`px-4 text-sm break-words ${nameWhitespace}`}
+                      >
                         {item.action === "update_space"
                           ? item.target_display || "-"
                           : getTargetLabel(item.target_display)}
                       </TableCell>
-                      <TableCell className="px-4 text-sm break-words whitespace-normal text-muted-foreground">
+                      <TableCell
+                        className={`px-4 text-sm break-words text-muted-foreground ${nameWhitespace}`}
+                      >
                         {getDetailLabel(item)}
                       </TableCell>
                     </TableRow>
