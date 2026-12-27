@@ -7,11 +7,11 @@ test.use({ timezoneId: "UTC" })
 
 async function prepareJobPage(
   page: Page,
-  scheduleCron: string | null = weekdayCron
+  scheduleCron: string | null = weekdayCron,
+  { now = "2026-01-05T08:05:00Z", created = now, language = "en-US" } = {}
 ) {
-  const now = "2026-01-05T08:05:00Z"
   await page.clock.setFixedTime(new Date(now))
-  await prepare(page)
+  await prepare(page, language)
   await mcpPage(page, {
     navigate: false,
     spacePermissions: ["diagnosis.read", "diagnosis.job.manage"],
@@ -21,8 +21,8 @@ async function prepareJobPage(
     agent_uuid: "agent",
     creator: "reviewer",
     modifier: "reviewer",
-    gmt_create: now,
-    gmt_modified: now,
+    gmt_create: created,
+    gmt_modified: created,
     description: "",
     spec: {},
   }
@@ -81,6 +81,50 @@ async function prepareJobPage(
   })
   await page.goto("/diagnose-jobs?spaceId=space-a&agent=Codex&agent_uuid=agent")
   return { job, dataset }
+}
+
+const friday = {
+  created: "2026-12-25T09:45:00Z",
+  now: "2026-12-25T10:00:00Z",
+}
+
+for (const language of ["zh-CN", "en-US", "ja-JP"]) {
+  test(`weekday jobs preview Monday after Friday's run in ${language}`, async ({
+    page,
+  }) => {
+    await prepareJobPage(page, weekdayCron, { ...friday, language })
+    const row = page.getByRole("row", { name: /Weekday trace review/ })
+    await expect(row).toContainText(
+      uiText(language, "diagnose.job.cronLabel.weekdays")
+    )
+    await expect(row).toContainText("2026/12/28 09:30:00")
+  })
+}
+
+test("daily jobs still preview Saturday after Friday's run", async ({
+  page,
+}) => {
+  await prepareJobPage(page, "30 9 * * *", friday)
+  const row = page.getByRole("row", { name: /Weekday trace review/ })
+  await expect(row).toContainText("Daily")
+  await expect(row).toContainText("2026/12/26 09:30:00")
+})
+
+for (const cron of [
+  "30 9 1 * *",
+  "30 9 * 12 *",
+  "30 9 * * MON",
+  "30 9 * * * 15",
+  "60 9 * * *",
+]) {
+  test(`unsupported schedule ${cron} shows saved cron without a preview`, async ({
+    page,
+  }) => {
+    await prepareJobPage(page, cron, friday)
+    const row = page.getByRole("row", { name: /Weekday trace review/ })
+    await expect(row.getByText(cron, { exact: true })).toBeVisible()
+    await expect(row).toContainText("Awaiting first run")
+  })
 }
 
 async function openEditor(

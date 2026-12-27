@@ -1678,6 +1678,7 @@
         "every3Hours": "Every 3 hours",
         "every6Hours": "Every 6 hours",
         "every12Hours": "Every 12 hours",
+        "weekdays": "Monday to Friday",
         "daily": "Daily",
         "every1Min": "Every minute",
         "every2Min": "Every 2 minutes",

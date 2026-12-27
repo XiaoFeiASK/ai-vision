@@ -88,6 +88,10 @@ import {
   ExecutionHistoryDrawer,
   TaskStatusText,
 } from "@/components/diagnose/job/ExecutionHistoryDrawer"
+import {
+  getNextScheduledTime,
+  parseJobSchedule,
+} from "@/components/diagnose/job/jobSchedulePreview"
 import { JobDrawer } from "@/components/diagnose/job/JobDrawer"
 import type {
   CreateJobPayload,
@@ -774,11 +778,12 @@ function JobTableRow({
   const coveredDimensions = getCoveredDimensions(job, diagnoserMap)
   const isRunningTask = latestTask ? isUnfinished(latestTask.status) : false
   const canManualTrigger = job.trigger_type === "manual"
-  const schedule = getScheduleDisplay(job, t)
-  const upcomingScheduledAt =
-    !latestTask && job.trigger_type === "schedule"
-      ? getNextScheduledTime(job.schedule_cron)
+  const schedule =
+    job.trigger_type === "schedule"
+      ? parseJobSchedule(job.schedule_cron, t)
       : null
+  const upcomingScheduledAt =
+    !latestTask && schedule ? getNextScheduledTime(schedule) : null
 
   const toggleMutation = useMutation({
     mutationFn: async () => {
@@ -849,10 +854,18 @@ function JobTableRow({
       <TableCell>
         <div className="flex flex-col">
           <span className="text-sm leading-5 text-foreground">
-            {schedule.trigger}
+            {t(
+              canManualTrigger
+                ? "diagnose.job.scheduleManual"
+                : "diagnose.job.scheduleScheduled"
+            )}
           </span>
           <span className="text-xs leading-5 text-muted-foreground">
-            {schedule.detail}
+            {canManualTrigger
+              ? t("diagnose.job.scheduleManualDetail")
+              : (schedule?.label ??
+                (job.schedule_cron?.trim() ||
+                  t("diagnose.job.cronLabel.pendingConfig")))}
           </span>
         </div>
       </TableCell>
@@ -1203,180 +1216,6 @@ function resolveJobActorName(
 ): string {
   if (isPlatformManagedJob(job)) return PLATFORM_MANAGED_ACTOR_NAME
   return resolveCreatorName(job[field], creatorNameMap)
-}
-
-function getScheduleDisplay(
-  job: JobDTO,
-  t: (k: string, o?: Record<string, unknown>) => string
-): { trigger: string; detail: string } {
-  if (job.trigger_type === "manual") {
-    return {
-      trigger: t("diagnose.job.scheduleManual"),
-      detail: t("diagnose.job.scheduleManualDetail"),
-    }
-  }
-  return {
-    trigger: t("diagnose.job.scheduleScheduled"),
-    detail: formatScheduleCronLabel(job.schedule_cron, t),
-  }
-}
-
-function formatScheduleCronLabel(
-  cron: string | null | undefined,
-  t: (k: string, o?: Record<string, unknown>) => string
-): string {
-  if (!cron) return t("diagnose.job.cronLabel.pendingConfig")
-  const parts = cron.trim().split(/\s+/)
-  if (parts.length < 5) return t("diagnose.job.cronLabel.pendingConfig")
-  const minutePart = parts[0]
-  const hourPart = parts[1]
-  if (hourPart === "*") {
-    const minutes = parseCronMinutes(minutePart)
-    const minuteFrequency = detectMinuteCronFrequency(minutes, t)
-    if (minuteFrequency) return minuteFrequency
-    return t("diagnose.job.cronLabel.everyHour")
-  }
-  if (hourPart === "*/3" || hourPart.endsWith("/3"))
-    return t("diagnose.job.cronLabel.every3Hours")
-  if (hourPart === "*/6" || hourPart.endsWith("/6"))
-    return t("diagnose.job.cronLabel.every6Hours")
-  if (hourPart === "*/12" || hourPart.endsWith("/12"))
-    return t("diagnose.job.cronLabel.every12Hours")
-
-  const hours = hourPart.split(",").map(parseCronHour)
-  if (isRecurringCronHours(hours, 3))
-    return t("diagnose.job.cronLabel.every3Hours")
-  if (isRecurringCronHours(hours, 6))
-    return t("diagnose.job.cronLabel.every6Hours")
-  if (isRecurringCronHours(hours, 12))
-    return t("diagnose.job.cronLabel.every12Hours")
-  if (parseCronHour(hourPart) !== null) return t("diagnose.job.cronLabel.daily")
-  return t("diagnose.job.cronLabel.pendingConfig")
-}
-
-function detectMinuteCronFrequency(
-  minutes: number[],
-  t: (k: string, o?: Record<string, unknown>) => string
-): string | null {
-  if (minutes.length === 60) return t("diagnose.job.cronLabel.every1Min")
-  if (isRecurringCronMinutes(minutes, 2))
-    return t("diagnose.job.cronLabel.every2Min")
-  if (isRecurringCronMinutes(minutes, 3))
-    return t("diagnose.job.cronLabel.every3Min")
-  if (isRecurringCronMinutes(minutes, 5))
-    return t("diagnose.job.cronLabel.every5Min")
-  return null
-}
-
-function isRecurringCronMinutes(
-  minutes: number[],
-  interval: 2 | 3 | 5
-): boolean {
-  if (minutes.length === 0) return false
-  const remainder = minutes[0] % interval
-  return (
-    minutes.length === 60 / interval &&
-    minutes.every(
-      (minute) => Number.isInteger(minute) && minute >= 0 && minute <= 59
-    ) &&
-    minutes.every((minute) => minute % interval === remainder)
-  )
-}
-
-function parseCronHour(value: string): number | null {
-  if (!/^\d{1,2}$/.test(value)) return null
-  const hour = Number.parseInt(value, 10)
-  return hour >= 0 && hour <= 23 ? hour : null
-}
-
-function isRecurringCronHours(
-  hours: Array<number | null>,
-  interval: 3 | 6 | 12
-): boolean {
-  return (
-    hours.length === 24 / interval &&
-    hours.every((hour) => hour !== null) &&
-    hours.every((hour, index) => {
-      if (hour === null) return false
-      const prev = hours[index - 1]
-      return index === 0 || (prev !== null && hour === (prev + interval) % 24)
-    })
-  )
-}
-
-function getNextScheduledTime(
-  cron: string | null | undefined,
-  now = new Date()
-): Date | null {
-  if (!cron) return null
-  const parts = cron.trim().split(/\s+/)
-  if (parts.length < 5) return null
-  const minutes = parseCronMinutes(parts[0])
-  const hours = parseCronHours(parts[1])
-  if (minutes.length === 0 || hours.length === 0) return null
-
-  const sortedMinutes = [...new Set(minutes)].sort((a, b) => a - b)
-  const sortedHours = [...new Set(hours)].sort((a, b) => a - b)
-  for (let dayOffset = 0; dayOffset <= 2; dayOffset += 1) {
-    for (const hour of sortedHours) {
-      for (const minute of sortedMinutes) {
-        const candidate = new Date(now)
-        candidate.setDate(now.getDate() + dayOffset)
-        candidate.setHours(hour, minute, 0, 0)
-        if (candidate.getTime() >= now.getTime()) return candidate
-      }
-    }
-  }
-  return null
-}
-
-function parseCronMinutes(value: string): number[] {
-  if (value === "*") return Array.from({ length: 60 }, (_, minute) => minute)
-  const stepped = value.match(/^(\*|\d{1,2})\/(\d{1,2})$/)
-  if (stepped) {
-    const start = stepped[1] === "*" ? 0 : Number.parseInt(stepped[1], 10)
-    const step = Number.parseInt(stepped[2], 10)
-    if (start < 0 || start > 59 || step <= 0 || step > 59) return []
-    const normalizedStart = start % step
-    return Array.from(
-      { length: Math.ceil((60 - normalizedStart) / step) },
-      (_, index) => normalizedStart + index * step
-    ).filter((minute) => minute <= 59)
-  }
-  if (value.includes(",")) {
-    const minutes = value.split(",").map(parseCronMinute)
-    return minutes.every((minute) => minute !== null)
-      ? (minutes as number[])
-      : []
-  }
-  const minute = parseCronMinute(value)
-  return minute === null ? [] : [minute]
-}
-
-function parseCronMinute(value: string): number | null {
-  if (!/^\d{1,2}$/.test(value)) return null
-  const minute = Number.parseInt(value, 10)
-  return minute >= 0 && minute <= 59 ? minute : null
-}
-
-function parseCronHours(value: string): number[] {
-  if (value === "*") return Array.from({ length: 24 }, (_, hour) => hour)
-  const stepped = value.match(/^(\*|\d{1,2})\/(\d{1,2})$/)
-  if (stepped) {
-    const start = stepped[1] === "*" ? 0 : Number.parseInt(stepped[1], 10)
-    const step = Number.parseInt(stepped[2], 10)
-    if (start < 0 || start > 23 || step <= 0 || step > 23) return []
-    return Array.from(
-      { length: Math.ceil((24 - start) / step) },
-      (_, index) => start + index * step
-    ).filter((hour) => hour <= 23)
-  }
-  if (value.includes(",")) {
-    const hours = value.split(",").map(parseCronHour)
-    return hours.every((hour) => hour !== null) ? (hours as number[]) : []
-  }
-  const hour = parseCronHour(value)
-  return hour === null ? [] : [hour]
 }
 
 function isUnfinished(status: TaskRecord["status"]): boolean {

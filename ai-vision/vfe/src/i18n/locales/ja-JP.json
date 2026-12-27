@@ -1657,6 +1657,7 @@
         "every3Hours": "3 時間ごと",
         "every6Hours": "6 時間ごと",
         "every12Hours": "12 時間ごと",
+        "weekdays": "月曜〜金曜",
         "daily": "毎日",
         "every1Min": "1 分ごと",
         "every2Min": "2 分ごと",
