@@ -11,7 +11,9 @@ function parseTimeField(field: string, limit: number): number[] {
   if (stepped) {
     const start = stepped[1] === "*" ? 0 : Number(stepped[1])
     const step = Number(stepped[2])
-    if (start >= limit || step === 0 || step >= limit) return []
+    // croniter expands steps starting at the last value across the field.
+    // Fall back to the saved expression rather than predicting a single time.
+    if (start >= limit - 1 || step === 0 || step >= limit) return []
     return Array.from(
       { length: Math.ceil((limit - start) / step) },
       (_, i) => start + i * step

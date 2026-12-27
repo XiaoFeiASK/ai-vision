@@ -111,6 +111,9 @@ test("daily jobs still preview Saturday after Friday's run", async ({
 })
 
 for (const cron of [
+  "59/1 * * * *",
+  "59/5 * * * *",
+  "30 23/3 * * 1-5",
   "30 9 1 * *",
   "30 9 * 12 *",
   "30 9 * * MON",
