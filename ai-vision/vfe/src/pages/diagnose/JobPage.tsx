@@ -860,7 +860,7 @@ function JobTableRow({
         <CoverageDots covered={coveredDimensions} />
       </TableCell>
       <TableCell>
-        {tasksQuery.isLoading ? (
+        {tasksQuery.isPending ? (
           <span className="text-xs text-[var(--color-text-secondary)]">
             {t("common.loading")}
           </span>
@@ -874,19 +874,38 @@ function JobTableRow({
               message={latestTask.msg}
             />
           </div>
-        ) : upcomingScheduledAt ? (
+        ) : tasksQuery.isSuccess && upcomingScheduledAt ? (
           <div className="flex items-center gap-2">
             <span className="text-[var(--color-text-secondary)] tabular-nums">
               {formatAbsoluteTime(upcomingScheduledAt.toISOString())}
             </span>
             <PendingStartText />
           </div>
-        ) : (
+        ) : tasksQuery.isSuccess ? (
           <span className="text-muted-foreground">
             {job.trigger_type === "schedule"
               ? t("diagnose.job.awaitFirstRun")
               : "-"}
           </span>
+        ) : null}
+        {tasksQuery.isError && (
+          <div className="flex items-center gap-2 text-xs">
+            <span className="text-destructive">
+              {t("diagnose.job.latestExecutionLoadFailed")}
+            </span>
+            <Button
+              type="button"
+              variant="link"
+              className="h-auto p-0 text-xs"
+              disabled={tasksQuery.isFetching}
+              onClick={(event) => {
+                event.stopPropagation()
+                void tasksQuery.refetch()
+              }}
+            >
+              {t("common.retry")}
+            </Button>
+          </div>
         )}
       </TableCell>
       <TableCell>

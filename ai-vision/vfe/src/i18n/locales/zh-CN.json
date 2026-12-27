@@ -1656,6 +1656,7 @@
       "triggerNow": "立即触发",
       "builtin": "平台内置",
       "defaultReadonly": "平台内置任务不可操作",
+      "latestExecutionLoadFailed": "最近一次执行记录加载失败",
       "pendingStart": "待开始",
       "covered": "已覆盖",
       "uncovered": "未覆盖",

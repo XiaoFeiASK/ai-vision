@@ -231,6 +231,94 @@ async function openExecution(page: Page) {
   return dialog
 }
 
+test("a failed latest execution lookup retries only its row without opening job details", async ({
+  page,
+}) => {
+  const { job, task } = await fixture(page, null)
+  const scheduled = { ...job, schedule_cron: "*/5 * * * *" }
+  const empty = { ...scheduled, uuid: "new-job", name: "New check" }
+  await page.route("**/diagnose/jobs?*", (route) =>
+    route.fulfill({
+      json: { code: 0, data: { items: [scheduled, empty], total: 2 } },
+    })
+  )
+  let available = false
+  const lookups: string[] = []
+  await page.route("**/diagnose/tasks?*", (route) => {
+    const params = new URL(route.request().url()).searchParams
+    const id = params.get("job_uuid")
+    if (!id || params.get("limit") !== "10") return route.fallback()
+    lookups.push(id)
+    if (id === job.uuid && !available) {
+      return route.fulfill({ status: 503, json: { message: "Unavailable" } })
+    }
+    const items = id === job.uuid ? [{ ...task, status: "failed" }] : []
+    return route.fulfill({
+      json: { code: 0, data: { items, total: items.length } },
+    })
+  })
+
+  await page.goto(`/diagnose-jobs?${scope}`)
+  const row = page.getByRole("row").filter({ hasText: job.name })
+  const other = page.getByRole("row").filter({ hasText: empty.name })
+  const pending = uiText("en-US", "diagnose.job.pendingStart")
+  await expect(row).toContainText(
+    uiText("en-US", "diagnose.job.latestExecutionLoadFailed")
+  )
+  await expect(row).not.toContainText(pending)
+  await expect(other).toContainText(pending)
+
+  available = true
+  lookups.length = 0
+  await row
+    .getByRole("button", { name: uiText("en-US", "common.retry") })
+    .click()
+  await expect(row).toContainText(
+    uiText("en-US", "diagnose.scope.executionFailed")
+  )
+  await expect(page.getByRole("dialog")).toHaveCount(0)
+  expect(lookups).toEqual([job.uuid])
+})
+
+test("a failed background refresh keeps the cached execution visible alongside retry", async ({
+  page,
+}) => {
+  const { job, task } = await fixture(page, null)
+  await page.goto(`/diagnose-jobs?${scope}`)
+  const row = page.getByRole("row").filter({ hasText: job.name })
+  const cached = uiText("en-US", "diagnose.scope.executionEnded")
+  const error = uiText("en-US", "diagnose.job.latestExecutionLoadFailed")
+  await expect(row).toContainText(cached)
+
+  let available = false
+  await page.route("**/diagnose/tasks?*", (route) => {
+    if (!available) {
+      return route.fulfill({ status: 503, json: { message: "Unavailable" } })
+    }
+    return route.fulfill({
+      json: {
+        code: 0,
+        data: { items: [{ ...task, status: "failed" }], total: 1 },
+      },
+    })
+  })
+  // Refocus after the cached query has become stale.
+  await page.clock.setFixedTime(new Date("2026-11-30T10:01:00Z"))
+  await page.evaluate(() => window.dispatchEvent(new Event("visibilitychange")))
+  await expect(row).toContainText(error)
+  await expect(row).toContainText(cached)
+
+  available = true
+  await row
+    .getByRole("button", { name: uiText("en-US", "common.retry") })
+    .click()
+  await expect(row).toContainText(
+    uiText("en-US", "diagnose.scope.executionFailed")
+  )
+  await expect(row).not.toContainText(error)
+  await expect(row).not.toContainText(cached)
+})
+
 test("scheduled execution detail keeps metadata when its source data was deleted", async ({
   page,
 }, info) => {

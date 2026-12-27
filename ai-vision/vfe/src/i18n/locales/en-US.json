@@ -1664,6 +1664,7 @@
       "triggerNow": "Trigger Now",
       "builtin": "Platform built-in",
       "defaultReadonly": "Platform built-in jobs cannot be operated",
+      "latestExecutionLoadFailed": "Could not load latest execution",
       "pendingStart": "Pending",
       "covered": "covered",
       "uncovered": "not covered",

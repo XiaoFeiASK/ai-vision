@@ -1643,6 +1643,7 @@
       "triggerNow": "今すぐ実行",
       "builtin": "プラットフォーム組み込み",
       "defaultReadonly": "組み込みタスクは操作できません",
+      "latestExecutionLoadFailed": "最新の実行履歴を読み込めませんでした",
       "pendingStart": "開始待ち",
       "covered": "対象",
       "uncovered": "対象外",
