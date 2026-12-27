@@ -20,6 +20,7 @@ from apps.core.services.invitation_service import (
     accept_invitation,
     create_invitations,
     get_valid_invitation,
+    pending_member_roles,
     resend_invitation,
     revoke_invitation,
 )
@@ -36,11 +37,11 @@ def _error(error_key, status):
     )
 
 
-def _invitation_dto(invitation):
+def _invitation_dto(invitation, role=None):
     return {
         "invitation_uuid": invitation.invitation_uuid,
         "email": invitation.normalized_email,
-        "role": invitation.role,
+        "role": invitation.role if role is None else role,
         "status": invitation.status,
         "expires_at": invitation.expires_at,
         "invited_at": invitation.gmt_create,
@@ -75,7 +76,14 @@ class SpaceInvitationListCreateView(InvitationExceptionMixin, APIView):
         invitations = SpaceInvitation.objects.filter(space=ctx.space).order_by(
             "-gmt_create"
         )
-        return _success({"items": [_invitation_dto(item) for item in invitations]})
+        roles = pending_member_roles(ctx.space, invitations)
+        return _success(
+            {
+                "items": [
+                    _invitation_dto(item, roles.get(item.pk)) for item in invitations
+                ]
+            }
+        )
 
     def post(self, request, space_id):
         ctx = require_space_permission(
@@ -168,12 +176,13 @@ class InvitationCheckView(PublicInvitationView):
 
     def post(self, request):
         invitation = get_valid_invitation(request.data.get("token") or "")
+        roles = pending_member_roles(invitation.space, [invitation])
         return _success(
             {
                 "valid": True,
                 "space_name": invitation.space.name,
                 "email": invitation.normalized_email,
-                "role": invitation.role,
+                "role": roles[invitation.pk],
                 "account_exists": User.objects.filter(
                     normalized_email=invitation.normalized_email,
                     status=1,

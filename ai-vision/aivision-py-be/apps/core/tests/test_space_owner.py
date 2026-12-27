@@ -1,18 +1,20 @@
 from importlib import import_module
 from types import SimpleNamespace
+from unittest.mock import patch
+
 from django.apps import apps
 from django.db import connection
 from django.test import TestCase
 from rest_framework.test import APIClient
 
-from apps.core.models import Space, SpaceMember, SpaceInvitation, User
+from apps.core.models import Space, SpaceInvitation, SpaceMember, User
 from apps.core.permissions.space import SpaceAuthorizationError
 from apps.core.services.invitation_service import (
-    create_invitations,
+    InvitationServiceError,
     accept_invitation,
+    create_invitations,
     resend_invitation,
     revoke_invitation,
-    InvitationServiceError,
 )
 from apps.core.tests.helpers import create_local_user
 
@@ -87,8 +89,9 @@ class SpaceOwnerTests(TestCase):
                 403,
             )
         self.client.force_authenticate(self.owner)
-        from apps.core.views.space import SpaceMemberExitView
         from rest_framework.test import APIRequestFactory, force_authenticate
+
+        from apps.core.views.space import SpaceMemberExitView
 
         req = APIRequestFactory().post("/exit")
         force_authenticate(req, self.owner)
@@ -143,6 +146,140 @@ class SpaceOwnerTests(TestCase):
         self.invite(self.owner)
         self.invite(self.admin, 2, "dev@example.test")
         self.invite(self.admin, 3, "reader@example.test")
+
+    def test_pending_role_edit_keeps_original_link_and_is_scoped_to_space(self) -> None:
+        invitation, token = self.invite(self.owner, 2)
+        pending = User.objects.get(normalized_email=invitation.normalized_email)
+        other = Space.objects.create(
+            name="Other", type=2, creator=self.owner, owner=self.owner
+        )
+        SpaceMember.objects.create(space=other, user=self.owner, role=1)
+        other_invite, _ = create_invitations(
+            space=other,
+            invited_by=self.owner,
+            emails=[pending.normalized_email],
+            role=2,
+        )[0]
+
+        response = self.role(self.owner, pending, 3)
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data["data"]["role"], 3)
+        invitation.refresh_from_db()
+        other_invite.refresh_from_db()
+        self.assertEqual(invitation.role, 3)
+        self.assertEqual(other_invite.role, 2)
+        self.assertEqual(SpaceMember.objects.get(space=other, user=pending).role, 2)
+        self.assert_original_link_role(token, pending, 3)
+
+    def assert_original_link_role(
+        self, token: str, pending: User, role: int
+    ) -> None:
+        client = APIClient()
+        checked = client.post(
+            "/api/v1/invitations/check", {"token": token}, format="json"
+        )
+        self.assertEqual(checked.status_code, 200, checked.data)
+        self.assertEqual(checked.data["data"]["role"], role)
+        accepted = client.post(
+            "/api/v1/invitations/accept",
+            {
+                "token": token,
+                "name": "Pending",
+                "password": "Correct-Horse-123!",
+                "password_confirm": "Correct-Horse-123!",
+            },
+            format="json",
+        )
+        self.assertEqual(accepted.status_code, 200, accepted.data)
+        self.assertEqual(accepted.data["data"]["role"], role)
+        self.assertEqual(
+            SpaceMember.objects.get(space=self.space, user=pending).role, role
+        )
+        self.assertEqual(SpaceInvitation.objects.get(space=self.space).role, role)
+
+    def test_legacy_pending_edit_wins_over_original_invitation(self) -> None:
+        invitation, token = self.invite(self.owner, 2)
+        pending = User.objects.get(normalized_email=invitation.normalized_email)
+        SpaceMember.objects.filter(space=self.space, user=pending).update(role=3)
+        self.client.force_authenticate(self.owner)
+        response = self.client.get(f"{self.base}/invitations")
+        self.assertEqual(response.data["data"]["items"][0]["role"], 3)
+        self.assert_original_link_role(token, pending, 3)
+
+    def test_pending_role_update_rolls_back_on_membership_failure(self) -> None:
+        invitation, _ = self.invite(self.owner, 2)
+        pending = User.objects.get(normalized_email=invitation.normalized_email)
+        with patch.object(SpaceMember, "save", side_effect=RuntimeError("save failed")):
+            with self.assertRaisesRegex(RuntimeError, "save failed"):
+                self.role(self.owner, pending, 3)
+        invitation.refresh_from_db()
+        self.assertEqual(invitation.role, 2)
+
+    def test_sole_active_admin_can_downgrade_pending_admin(self) -> None:
+        self.assertEqual(self.role(self.owner, self.admin, 3).status_code, 200)
+        invitation, _ = self.invite(self.owner, 1)
+        pending = User.objects.get(normalized_email=invitation.normalized_email)
+        self.assertEqual(self.role(self.owner, pending, 3).status_code, 200)
+        invitation.refresh_from_db()
+        self.assertEqual(invitation.role, 3)
+
+    def test_invitation_actions_recheck_role_after_pending_promotion(self) -> None:
+        invitation, _ = self.invite(self.owner, 2)
+        pending = User.objects.get(normalized_email=invitation.normalized_email)
+        self.assertEqual(self.role(self.owner, pending, 1).status_code, 200)
+        with self.assertRaises(SpaceAuthorizationError):
+            resend_invitation(invitation, self.admin)
+        with self.assertRaises(SpaceAuthorizationError):
+            revoke_invitation(invitation, self.admin)
+        updated, _ = resend_invitation(invitation, self.owner)
+        self.assertEqual(updated.role, 1)
+
+    def test_pending_edit_requires_matching_live_invitation(self) -> None:
+        invitation, _ = self.invite(self.owner, 2)
+        pending = User.objects.get(normalized_email=invitation.normalized_email)
+        invitation.pending_marker = None
+        invitation.save(update_fields=["pending_marker"])
+        response = self.role(self.owner, pending, 3)
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.data["data"]["error_key"], "INVITATION_INVALID")
+        self.assertEqual(
+            SpaceMember.objects.get(space=self.space, user=pending).role, 2
+        )
+
+    def test_pending_edit_requires_original_inviter_authority(self) -> None:
+        invitation, _ = self.invite(self.admin, 2)
+        pending = User.objects.get(normalized_email=invitation.normalized_email)
+        self.assertEqual(self.role(self.owner, pending, 1).status_code, 403)
+        self.assertEqual(self.role(self.owner, self.admin, 3).status_code, 200)
+        response = self.role(self.owner, pending, 3)
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(
+            response.data["data"]["error_key"], "INVITATION_AUTHORITY_LOST"
+        )
+        invitation.refresh_from_db()
+        self.assertEqual(invitation.role, 2)
+        self.assertEqual(
+            SpaceMember.objects.get(space=self.space, user=pending).role, 2
+        )
+
+    def test_admin_cannot_edit_mismatched_owner_only_invitation(self) -> None:
+        invitation, _ = self.invite(self.owner, 1)
+        pending = User.objects.get(normalized_email=invitation.normalized_email)
+        SpaceMember.objects.filter(space=self.space, user=pending).update(role=2)
+        self.assertEqual(self.role(self.admin, pending, 3).status_code, 403)
+        invitation.refresh_from_db()
+        self.assertEqual(invitation.role, 1)
+        self.assertEqual(
+            SpaceMember.objects.get(space=self.space, user=pending).role, 2
+        )
+
+    def test_active_member_edit_leaves_outstanding_invitation_alone(self) -> None:
+        target = create_local_user("invited")
+        invitation, _ = self.invite(self.owner, 2, target.normalized_email)
+        SpaceMember.objects.create(space=self.space, user=target, role=2)
+        self.assertEqual(self.role(self.owner, target, 3).status_code, 200)
+        invitation.refresh_from_db()
+        self.assertEqual(invitation.role, 2)
 
     def test_invitation_cannot_overwrite_protected_member(self):
         with self.assertRaises(SpaceAuthorizationError):
@@ -215,8 +352,9 @@ class SpaceOwnerTests(TestCase):
         self.assertIsNone(other.owner_id)
 
     def test_explicit_owner_assignment_requires_existing_admin(self):
-        from django.core.management import call_command, CommandError
         from io import StringIO
+
+        from django.core.management import CommandError, call_command
 
         self.space.owner = None
         self.space.save()

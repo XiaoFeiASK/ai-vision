@@ -1,5 +1,6 @@
 import hashlib
 import secrets
+from collections.abc import Iterable
 from datetime import timedelta
 
 from django.core.exceptions import ValidationError
@@ -15,6 +16,7 @@ from apps.core.models import (
     User,
 )
 from apps.core.permissions.space import (
+    SpaceAuthorizationContext,
     SpaceAuthorizationError,
     lock_space_permission,
     require_member_authority,
@@ -115,6 +117,54 @@ def create_invitations(*, space, invited_by, emails, role):
     return results
 
 
+def sync_pending_invitation_role(
+    ctx: SpaceAuthorizationContext, target: SpaceMember, role: int
+) -> None:
+    """Run under the space and membership locks held by the role edit."""
+    if target.user.status != User.STATUS_PENDING:
+        return
+    invitation = (
+        SpaceInvitation.objects.select_for_update()
+        .filter(
+            space=ctx.space,
+            normalized_email=target.user.normalized_email,
+            status=SpaceInvitation.STATUS_PENDING,
+            pending_marker=1,
+        )
+        .first()
+    )
+    if invitation is None or target.user.gmt_deleted is not None:
+        raise InvitationServiceError("INVITATION_INVALID", status=409)
+    require_member_authority(ctx, role=invitation.role)
+    _require_inviter_authority(invitation, target=target, new_role=role)
+    invitation.role = role
+    invitation.save(update_fields=["role", "gmt_modified"])
+
+
+def pending_member_roles(
+    space: Space, invitations: Iterable[SpaceInvitation]
+) -> dict[int, int]:
+    """Earlier edits updated only the membership. Read those roles in one query."""
+    pending = [
+        invite
+        for invite in invitations
+        if invite.status == SpaceInvitation.STATUS_PENDING
+        and invite.pending_marker == 1
+    ]
+    roles = dict(
+        SpaceMember.objects.filter(
+            space=space,
+            user__normalized_email__in=[invite.normalized_email for invite in pending],
+            user__status=User.STATUS_PENDING,
+            user__gmt_deleted__isnull=True,
+            gmt_deleted__isnull=True,
+        ).values_list("user__normalized_email", "role")
+    )
+    return {
+        invite.pk: roles.get(invite.normalized_email, invite.role) for invite in pending
+    }
+
+
 def get_valid_invitation(raw_token, *, lock=False):
     queryset = SpaceInvitation.objects.select_related("space")
     if lock:
@@ -136,23 +186,28 @@ def get_valid_invitation(raw_token, *, lock=False):
 def resend_invitation(invitation, actor):
     with transaction.atomic():
         ctx = lock_space_permission(user=actor, space_id=invitation.space.uuid)
-        require_member_authority(ctx, role=invitation.role)
         locked = SpaceInvitation.objects.select_for_update().get(pk=invitation.pk)
-        if locked.status != SpaceInvitation.STATUS_PENDING:
+        if (
+            locked.status != SpaceInvitation.STATUS_PENDING
+            or locked.pending_marker != 1
+        ):
             raise InvitationServiceError("INVITATION_INVALID", status=409)
-        _require_inviter_authority(locked)
+        require_member_authority(ctx, role=locked.role)
+        target = _require_inviter_authority(locked)
+        require_member_authority(ctx, target=target)
+        _apply_pending_role(locked, target)
         raw_token = _new_token()
         locked.token_hash = _hash(raw_token)
         locked.expires_at = timezone.now() + timedelta(hours=72)
-        locked.save(update_fields=["token_hash", "expires_at", "gmt_modified"])
+        locked.save(update_fields=["role", "token_hash", "expires_at", "gmt_modified"])
         return locked, raw_token
 
 
 def revoke_invitation(invitation, revoked_by):
     with transaction.atomic():
         ctx = lock_space_permission(user=revoked_by, space_id=invitation.space.uuid)
-        require_member_authority(ctx, role=invitation.role)
         locked = SpaceInvitation.objects.select_for_update().get(pk=invitation.pk)
+        require_member_authority(ctx, role=locked.role)
         if locked.status != SpaceInvitation.STATUS_PENDING:
             raise InvitationServiceError("INVITATION_INVALID", status=409)
         locked.status = SpaceInvitation.STATUS_REVOKED
@@ -213,7 +268,8 @@ def accept_invitation(
         initial = get_valid_invitation(raw_token)
         Space.objects.select_for_update().get(pk=initial.space_id)
         invitation = get_valid_invitation(raw_token, lock=True)
-        _require_inviter_authority(invitation)
+        target = _require_inviter_authority(invitation)
+        _apply_pending_role(invitation, target)
         if (
             SpaceMember.objects.select_for_update()
             .filter(
@@ -306,28 +362,49 @@ def accept_invitation(
                 "pending_marker",
                 "accepted_by",
                 "accepted_at",
+                "role",
                 "gmt_modified",
             ]
         )
         return invitation, user, tokens
 
 
-def _require_inviter_authority(invitation):
+def _apply_pending_role(invitation: SpaceInvitation, target: SpaceMember | None) -> None:
+    """Repair legacy mismatches only after checking authority over both roles."""
+    if (
+        target
+        and target.gmt_deleted is None
+        and target.user.status == User.STATUS_PENDING
+    ):
+        invitation.role = target.role
+
+
+def _require_inviter_authority(
+    invitation: SpaceInvitation,
+    *,
+    target: SpaceMember | None = None,
+    new_role: int | None = None,
+) -> SpaceMember | None:
     try:
         ctx = lock_space_permission(
             user=invitation.invited_by,
             space_id=invitation.space.uuid,
         )
-        target = (
-            SpaceMember.objects.select_for_update()
-            .filter(
-                space=ctx.space,
-                user__normalized_email=invitation.normalized_email,
-                user__gmt_deleted__isnull=True,
+        if target is None:
+            target = (
+                SpaceMember.objects.select_for_update()
+                .select_related("user")
+                .filter(
+                    space=ctx.space,
+                    user__normalized_email=invitation.normalized_email,
+                    user__gmt_deleted__isnull=True,
+                )
+                .first()
             )
-            .first()
-        )
         require_member_authority(ctx, role=invitation.role, target=target)
+        if new_role is not None:
+            require_member_authority(ctx, role=new_role)
+        return target
     except SpaceAuthorizationError as exc:
         if exc.error_key == "SPACE_OWNER_UNRESOLVED":
             raise
