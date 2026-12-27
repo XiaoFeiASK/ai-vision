@@ -2627,6 +2627,7 @@
       },
       "details": {
         "changeRole": "{{from}} -> {{to}}",
+        "renameSpace": "スペース名を「{{from}}」から「{{to}}」に変更",
         "removeMember": "メンバーを削除",
         "memberLeave": "スペースから退出",
         "updateSpace": "スペース情報を更新",

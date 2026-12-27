@@ -2640,6 +2640,7 @@
       },
       "details": {
         "changeRole": "{{from}} -> {{to}}",
+        "renameSpace": "将空间名称从“{{from}}”改为“{{to}}”",
         "removeMember": "移除成员",
         "memberLeave": "主动退出空间",
         "updateSpace": "更新空间信息",

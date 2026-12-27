@@ -2648,6 +2648,7 @@
       },
       "details": {
         "changeRole": "{{from}} -> {{to}}",
+        "renameSpace": "Renamed space from “{{from}}” to “{{to}}”",
         "removeMember": "Removed member",
         "memberLeave": "Left the space",
         "updateSpace": "Updated space information",

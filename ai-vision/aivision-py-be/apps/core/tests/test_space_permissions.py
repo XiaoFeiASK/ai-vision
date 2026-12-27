@@ -1,9 +1,8 @@
 from django.test import TestCase
 from rest_framework.test import APIClient
 
-from apps.core.tests.helpers import create_test_space_member
-
 from apps.core.models import ObservationSubjectBinding, Space, SpaceMember, User
+from apps.core.tests.helpers import create_test_space_member
 
 
 class SpacePermissionAPITests(TestCase):
@@ -46,6 +45,69 @@ class SpacePermissionAPITests(TestCase):
         detail = self.client.get(f"/api/v1/spaces/{self.space.uuid}")
         self.assertEqual(detail.status_code, 200, detail.data)
         self.assertEqual(detail.data["data"]["role"], 3)
+
+    def test_space_renames_are_searchable_by_members_on_both_routes(self) -> None:
+        url = f"/api/v1/spaces/{self.space.uuid}"
+        old_name = self.space.name
+        for count, (suffix, name) in enumerate(
+            [("/settings", "团队 -> Beta"), ("", "Final")], start=1
+        ):
+            self.authenticate(self.admin)
+            payload = {"name": f" {name} "}
+            if suffix:
+                payload["description"] = "Updated"
+            response = self.client.patch(url + suffix, payload, format="json")
+            self.assertEqual(response.status_code, 200, response.data)
+            self.assertEqual(response.data["data"]["name"], name)
+            self.assertEqual(self.space.operation_logs.count(), count)
+            log = self.space.operation_logs.latest("id")
+            self.assertEqual(log.action, "update_space")
+            self.assertEqual(log.operator, self.admin)
+            self.assertEqual((log.detail, log.target_display), (old_name, name))
+
+            self.authenticate(self.member)
+            unfiltered = self.client.get(f"{url}/operation-logs")
+            self.assertEqual(unfiltered.data["data"]["pagination"]["total"], count)
+            for keyword in (old_name, name):
+                result = self.client.get(
+                    f"{url}/operation-logs",
+                    {"category": "space_info_change", "keyword": keyword},
+                )
+                self.assertEqual(result.status_code, 200, result.data)
+                item = result.data["data"]["items"][0]
+                self.assertEqual(item["id"], log.pk)
+                self.assertEqual(item["operator_name"], self.admin.name)
+                self.assertTrue(item["time"])
+            old_name = name
+
+    def test_space_updates_skip_failed_and_unchanged_requests(self) -> None:
+        url = f"/api/v1/spaces/{self.space.uuid}"
+        for endpoint in (url, f"{url}/settings"):
+            self.authenticate(self.member)
+            denied = self.client.patch(endpoint, {"name": "Denied"}, format="json")
+            self.assertEqual(denied.status_code, 403)
+            self.authenticate(self.admin)
+            for payload, status in [
+                ({"name": " "}, 422),
+                ({"name": "X" * 129}, 422),
+                ({"name": f" {self.space.name} "}, 200),
+                ({}, 200),
+            ]:
+                response = self.client.patch(endpoint, payload, format="json")
+                self.assertEqual(response.status_code, status, response.data)
+        self.assertFalse(self.space.operation_logs.exists())
+
+    def test_description_only_update_logs_once_without_rename(self) -> None:
+        url = f"/api/v1/spaces/{self.space.uuid}/settings"
+        self.authenticate(self.admin)
+        payload = {"description": "Updated"}
+        for _ in range(2):
+            response = self.client.patch(url, payload, format="json")
+            self.assertEqual(response.status_code, 200, response.data)
+            self.assertEqual(response.data["data"]["description"], "Updated")
+        log = self.space.operation_logs.get()
+        self.assertEqual(log.action, "update_space")
+        self.assertEqual(log.detail, "")
 
     def test_non_member_gets_non_disclosing_not_found(self):
         self.authenticate(self.outsider)
