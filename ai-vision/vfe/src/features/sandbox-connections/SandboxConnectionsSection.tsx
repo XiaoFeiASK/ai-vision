@@ -465,7 +465,7 @@ export function SandboxConnectionsSection({
       <AlertDialog
         open={!!deleteTarget}
         onOpenChange={(open) => {
-          if (!open) setDeleteTarget(null)
+          if (!open && !mutation.isPending) setDeleteTarget(null)
         }}
       >
         <AlertDialogContent>

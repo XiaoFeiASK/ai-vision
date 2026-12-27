@@ -515,9 +515,11 @@ test("sandbox failures stay with the action and delete confirmation that failed"
     route.fulfill({ status: 502, json: { code: 5001 } })
   )
   let deletes = 0
-  await page.route("**/sandbox-connection/sandbox-b", (route) => {
+  const firstDelete = Promise.withResolvers<void>()
+  await page.route("**/sandbox-connection/sandbox-b", async (route) => {
     expect(route.request().method()).toBe("DELETE")
     deletes++
+    if (deletes === 1) await firstDelete.promise
     return route.fulfill({ status: 409, json: { code: 4090 } })
   })
   const cards = page.getByTestId("sandbox-connection")
@@ -534,9 +536,19 @@ test("sandbox failures stay with the action and delete confirmation that failed"
   await expect(dialog.getByRole("alert")).toHaveCount(0)
   expect(deletes).toBe(0)
   await dialog.getByRole("button", remove).click()
+  try {
+    await expect.poll(() => deletes).toBe(1)
+    await expect(
+      dialog.getByRole("button", { name: text("common.cancel") })
+    ).toBeDisabled()
+    await page.keyboard.press("Escape")
+  } finally {
+    firstDelete.resolve()
+  }
   await expect(dialog.getByRole("alert")).toHaveText(
     text("sandbox.deleteError")
   )
+  expect(deletes).toBe(1)
   await dialog.getByRole("button", remove).click()
   await expect.poll(() => deletes).toBe(2)
   await dialog.getByRole("button", { name: text("common.cancel") }).click()
