@@ -245,6 +245,7 @@ export function SandboxConnectionsSection({
       await refresh()
     },
   })
+  const failedAction = mutation.isError ? mutation.variables : null
   return (
     <div className="space-y-6" data-testid="sandbox-integrations">
       <section className="space-y-5">
@@ -413,12 +414,21 @@ export function SandboxConnectionsSection({
                     size="sm"
                     variant="ghost"
                     disabled={mutation.isPending}
-                    onClick={() => setDeleteTarget(connection)}
+                    onClick={() => {
+                      if (failedAction?.action === "delete") mutation.reset()
+                      setDeleteTarget(connection)
+                    }}
                   >
                     {t("common.delete")}
                   </Button>
                 </div>
               )}
+              {failedAction?.connection.uuid === connection.uuid &&
+                failedAction.action !== "delete" && (
+                  <p role="alert" className="text-sm text-destructive">
+                    {t("sandbox.actionError")}
+                  </p>
+                )}
               {testResult?.uuid === connection.uuid &&
                 testResult.config_revision === connection.config_revision &&
                 testResult.status === connection.status && (
@@ -435,11 +445,6 @@ export function SandboxConnectionsSection({
           {mutation.isPending && (
             <p role="status" className="text-sm text-muted-foreground">
               {t("sandbox.working")}
-            </p>
-          )}
-          {mutation.isError && (
-            <p role="alert" className="text-sm text-destructive">
-              {t("sandbox.actionError")}
             </p>
           )}
         </div>
@@ -472,11 +477,12 @@ export function SandboxConnectionsSection({
               {t("sandbox.deleteHelp")}
             </AlertDialogDescription>
           </AlertDialogHeader>
-          {mutation.isError && (
-            <p role="alert" className="text-sm text-destructive">
-              {t("sandbox.actionError")}
-            </p>
-          )}
+          {failedAction?.action === "delete" &&
+            failedAction.connection.uuid === deleteTarget?.uuid && (
+              <p role="alert" className="text-sm text-destructive">
+                {t("sandbox.deleteError")}
+              </p>
+            )}
           <AlertDialogFooter>
             <AlertDialogCancel disabled={mutation.isPending}>
               {t("common.cancel")}

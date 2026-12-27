@@ -499,6 +499,58 @@ test("Plugins directory leads to Sandbox policy and OpenShell connection actions
   expect(state.unexpected).toEqual([])
 })
 
+test("sandbox failures stay with the action and delete confirmation that failed", async ({
+  page,
+}) => {
+  const { unexpected } = await setup(
+    page,
+    true,
+    "/plugins/sandbox/openshell?spaceId=space-a",
+    [
+      { ...savedConnection, name: "OpenShell A" },
+      { ...savedConnection, uuid: "sandbox-b", name: "OpenShell B" },
+    ]
+  )
+  await page.route("**/sandbox-connection/sandbox-a/test", (route) =>
+    route.fulfill({ status: 502, json: { code: 5001 } })
+  )
+  let deletes = 0
+  await page.route("**/sandbox-connection/sandbox-b", (route) => {
+    expect(route.request().method()).toBe("DELETE")
+    deletes++
+    return route.fulfill({ status: 409, json: { code: 4090 } })
+  })
+  const cards = page.getByTestId("sandbox-connection")
+  const a = cards.filter({ hasText: "OpenShell A" })
+  const b = cards.filter({ hasText: "OpenShell B" })
+  const dialog = page.getByRole("alertdialog")
+  const remove = { name: text("common.delete"), exact: true }
+  await a.getByRole("button", { name: text("sandbox.test") }).click()
+  await expect(a.getByRole("alert")).toHaveText(text("sandbox.actionError"))
+  await expect(b.getByRole("alert")).toHaveCount(0)
+
+  await b.getByRole("button", remove).click()
+  await expect(dialog).toBeVisible()
+  await expect(dialog.getByRole("alert")).toHaveCount(0)
+  expect(deletes).toBe(0)
+  await dialog.getByRole("button", remove).click()
+  await expect(dialog.getByRole("alert")).toHaveText(
+    text("sandbox.deleteError")
+  )
+  await dialog.getByRole("button", remove).click()
+  await expect.poll(() => deletes).toBe(2)
+  await dialog.getByRole("button", { name: text("common.cancel") }).click()
+
+  for (const card of [b, a]) {
+    await card.getByRole("button", remove).click()
+    await expect(dialog).toBeVisible()
+    await expect(dialog.getByRole("alert")).toHaveCount(0)
+    await page.keyboard.press("Escape")
+    await expect(dialog).toBeHidden()
+  }
+  expect(unexpected).toEqual([])
+})
+
 for (const reopen of [false, true]) {
   test(`late sandbox save refreshes the list and preserves ${reopen ? "a reopened editor" : "another editor"}`, async ({
     page,
