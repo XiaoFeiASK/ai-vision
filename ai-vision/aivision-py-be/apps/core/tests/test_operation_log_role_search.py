@@ -58,6 +58,34 @@ class OperationLogRoleSearchTests(TestCase):
                 items = self.search(keyword)["items"]
                 self.assertEqual([item["id"] for item in items], expected)
 
+    def test_initial_roles_and_later_changes_share_localized_results(self):
+        admin = self.log("Admin", action="member_join", target="江帆")
+        developer = self.log("Developer", action="member_join")
+        member = self.log("Member", action="member_join", target="Carol")
+        changed = self.log("开发者 -> 成员")
+        self.log("Admin", action="remove_member")
+        for labels, expected in [
+            (("Administrator", "管理员", "管理者"), [admin]),
+            (("Developer", "开发者", "開発者"), [changed, developer]),
+            (("Member", "成员", "メンバー"), [changed, member]),
+        ]:
+            for label in labels:
+                with self.subTest(label=label):
+                    for page, event_id in enumerate(expected, start=1):
+                        data = self.search(label, category="member_change", page=page, pageSize=1)
+                        self.assertEqual(data["pagination"]["total"], len(expected))
+                        self.assertEqual([row["id"] for row in data["items"]], [event_id])
+
+    def test_inviter_name_only_matches_join_events(self):
+        self.admin.name = "周宁"
+        self.admin.save(update_fields=["name"])
+        joined = self.log("Admin", action="member_join", target="江帆")
+        self.log("管理员 -> 成员")
+        for keyword in ("周宁", "宁", "江", "Adm"):
+            with self.subTest(keyword=keyword):
+                data = self.search(keyword)
+                self.assertEqual([row["id"] for row in data["items"]], [joined])
+
     def test_filter_precedes_count_and_pagination(self):
         older = self.log("成员 -> 开发者")
         self.log("开发者 -> 成员")

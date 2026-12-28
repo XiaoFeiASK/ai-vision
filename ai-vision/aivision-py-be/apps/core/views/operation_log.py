@@ -31,14 +31,15 @@ _VALID_CATEGORIES = {
 
 _KEYWORD_MAX_LEN = 100
 
-# change_role stores Chinese labels. Keep aliases aligned with spaceSettings.roles.
+# change_role stores Chinese labels, member_join stores SpaceMember role names.
 _ROLE_ALIASES = {
-    "administrator": "管理员",
-    "管理者": "管理员",
-    "developer": "开发者",
-    "開発者": "开发者",
-    "member": "成员",
-    "メンバー": "成员",
+    label.casefold(): (chinese, stored)
+    for chinese, stored, english, japanese in (
+        ("管理员", "Admin", "Administrator", "管理者"),
+        ("开发者", "Developer", "Developer", "開発者"),
+        ("成员", "Member", "Member", "メンバー"),
+    )
+    for label in (chinese, english, japanese)
 }
 
 
@@ -84,8 +85,12 @@ class SpaceOperationLogListView(APIView):
         ]
         if keyword:
             matches = Q(target_display__icontains=keyword) | Q(detail__icontains=keyword)
-            role = _ROLE_ALIASES.get(keyword.casefold())
-            if role:
+            joins = Q(category=SpaceOperationLog.CATEGORY_MEMBER_CHANGE, action="member_join")
+            matches |= joins & Q(operator__name__icontains=keyword)
+            roles = _ROLE_ALIASES.get(keyword.casefold())
+            if roles:
+                role, initial_role = roles
+                matches |= joins & Q(detail=initial_role)
                 matches |= Q(
                     category=SpaceOperationLog.CATEGORY_MEMBER_CHANGE,
                     action="change_role",
