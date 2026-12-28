@@ -41,7 +41,7 @@
     "test:decision": "node --experimental-strip-types --test tests/decision.test.ts tests/spanUsage.test.ts tests/spanTreeDom.test.ts tests/nativeGraph.test.ts",
     "test:mcp": "node --experimental-strip-types --test tests/mcpConfigImport.test.ts tests/mcpRegistryImport.test.ts tests/mcpDom.test.ts tests/memoryDisplay.test.ts tests/memoryResult.test.ts && node --experimental-strip-types --test tests/nativeMemory.test.ts",
     "test:skill": "node --experimental-strip-types --test tests/skillDisplay.test.ts tests/skillConfigImport.test.ts tests/skillImportDom.test.ts tests/skillUiCompliance.test.ts tests/skillApi.test.ts tests/skillTopic.test.ts tests/skillDefinitionDom.test.ts",
-    "test:platform-contract": "node --experimental-strip-types --test tests/platformAssertions.test.ts",
+    "test:platform-contract": "node --experimental-strip-types --test tests/platformAssertions.test.ts tests/operationLogTime.test.ts",
     "test:e2e": "npm run build:fixture && playwright test",
     "test:e2e:platform": "playwright test --config playwright.platform.config.ts",
     "test:onboarding": "node --experimental-strip-types --test tests/agentIntegrations.test.ts tests/agentIntegrationsDom.test.ts tests/hermesOnboarding.test.ts tests/hermesDashboardIdentity.test.ts tests/hermesDashboardIdentityDom.test.ts tests/pilotSetup.test.ts tests/onboardingVerification.test.ts tests/onboardingPagesDom.test.ts tests/highlightedCode.test.ts tests/onboardingTraceReport.test.ts tests/productGuide.test.ts",

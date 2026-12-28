@@ -15,6 +15,7 @@ import {
 import { api } from "@/lib/api"
 import { useSpace } from "@/contexts/SpaceContext"
 import { getPresetTimeWindow } from "@/lib/timeFilter"
+import { formatOperationLogTime } from "./operationLogTime"
 import {
   OperationLogsTimeFilter,
   type OperationLogsTimeValue,
@@ -45,6 +46,7 @@ import {
 interface OperationLogItem {
   id: number
   time: string
+  time_iso?: string | null
   operator_name: string
   operator_uuid: string
   operator_avatar: string | null
@@ -367,6 +369,9 @@ export default function OperationLogs() {
           value={timeValue}
           onChange={handleTimeChange}
         />
+        <span className="text-xs text-muted-foreground">
+          {Intl.DateTimeFormat().resolvedOptions().timeZone}
+        </span>
         {isFetching && (
           <span className="text-xs text-muted-foreground">
             {t("common.loading")}
@@ -433,7 +438,7 @@ export default function OperationLogs() {
                   return (
                     <TableRow key={item.id} className="h-14">
                       <TableCell className="px-4 font-mono text-xs whitespace-nowrap text-muted-foreground">
-                        {item.time}
+                        {formatOperationLogTime(item)}
                       </TableCell>
                       <TableCell className="px-4 whitespace-nowrap">
                         <div className="flex items-center gap-2">

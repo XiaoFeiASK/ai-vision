@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs"
 import { createRequire } from "node:module"
 import ts from "typescript"
+import * as operationLogTime from "../src/pages/settings/operationLogTime.ts"
 
 const require = createRequire(import.meta.url)
 
@@ -106,6 +107,7 @@ export function nativeUiHarness(boundaries: Record<string, unknown> = {}) {
     "@/features/telemetry-import/TelemetryImportShortcut": {
       ExternalLangfuseNotice: "ExternalLangfuseNotice",
     },
+    "./operationLogTime": operationLogTime,
     "radix-ui": require("radix-ui"),
     ...boundaries,
   }
