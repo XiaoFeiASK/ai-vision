@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo, useState } from "react"
 import { useQuery, keepPreviousData } from "@tanstack/react-query"
 import { useTranslation } from "react-i18next"
 import {
@@ -15,6 +15,7 @@ import {
 import { api } from "@/lib/api"
 import { useSpace } from "@/contexts/SpaceContext"
 import { getPresetTimeWindow } from "@/lib/timeFilter"
+import { formatOperationLogTime } from "./operationLogTime"
 import {
   OperationLogsTimeFilter,
   type OperationLogsTimeValue,
@@ -45,6 +46,7 @@ import {
 interface OperationLogItem {
   id: number
   time: string
+  time_iso?: string | null
   operator_name: string
   operator_uuid: string
   operator_avatar: string | null
@@ -85,10 +87,13 @@ const SEARCH_DEBOUNCE_MS = 350
 const SEARCH_MAX_LEN = 100
 const DEFAULT_TIME_RANGE = "3h"
 
-function buildInitialTimeValue(): OperationLogsTimeValue {
-  const window = getPresetTimeWindow(DEFAULT_TIME_RANGE)
+function buildPresetTimeValue(
+  timeRange = DEFAULT_TIME_RANGE,
+  now = new Date()
+): OperationLogsTimeValue {
+  const window = getPresetTimeWindow(timeRange, now)
   return {
-    timeRange: DEFAULT_TIME_RANGE,
+    timeRange,
     isCustom: false,
     fromTimestamp: window.from,
     toTimestamp: window.to,
@@ -149,10 +154,17 @@ export default function OperationLogs() {
   const [searchInput, setSearchInput] = useState("")
   const [searchTerm, setSearchTerm] = useState("")
   const [isComposing, setIsComposing] = useState(false)
-  const [timeValue, setTimeValue] = useState<OperationLogsTimeValue>(
-    buildInitialTimeValue
-  )
+  const [timeValue, setTimeValue] =
+    useState<OperationLogsTimeValue>(buildPresetTimeValue)
   const { fromTimestamp, toTimestamp } = timeValue
+
+  const restartSearch = useCallback(() => {
+    const now = new Date()
+    setTimeValue((value) =>
+      value.isCustom ? value : buildPresetTimeValue(value.timeRange, now)
+    )
+    setPage(1)
+  }, [])
 
   useEffect(() => {
     if (isComposing) return
@@ -160,10 +172,10 @@ export default function OperationLogs() {
     if (next === searchTerm) return
     const timer = window.setTimeout(() => {
       setSearchTerm(next)
-      setPage(1)
+      restartSearch()
     }, SEARCH_DEBOUNCE_MS)
     return () => window.clearTimeout(timer)
-  }, [searchInput, isComposing, searchTerm])
+  }, [searchInput, isComposing, searchTerm, restartSearch])
 
   const handleTimeChange = (value: OperationLogsTimeValue) => {
     setTimeValue(value)
@@ -223,7 +235,7 @@ export default function OperationLogs() {
 
   const handleCategoryChange = (value: string) => {
     setCategory(value)
-    setPage(1)
+    restartSearch()
   }
 
   const getCategoryLabel = (value: string, fallback?: string) =>
@@ -377,6 +389,9 @@ export default function OperationLogs() {
           value={timeValue}
           onChange={handleTimeChange}
         />
+        <span className="text-xs text-muted-foreground">
+          {Intl.DateTimeFormat().resolvedOptions().timeZone}
+        </span>
         {isFetching && (
           <span className="text-xs text-muted-foreground">
             {t("common.loading")}
@@ -443,7 +458,7 @@ export default function OperationLogs() {
                   return (
                     <TableRow key={item.id} className="h-14">
                       <TableCell className="px-4 font-mono text-xs whitespace-nowrap text-muted-foreground">
-                        {item.time}
+                        {formatOperationLogTime(item)}
                       </TableCell>
                       <TableCell className="px-4 whitespace-nowrap">
                         <div className="flex items-center gap-2">

@@ -31,6 +31,16 @@ _VALID_CATEGORIES = {
 
 _KEYWORD_MAX_LEN = 100
 
+# change_role stores Chinese labels. Keep aliases aligned with spaceSettings.roles.
+_ROLE_ALIASES = {
+    "administrator": "管理员",
+    "管理者": "管理员",
+    "developer": "开发者",
+    "開発者": "开发者",
+    "member": "成员",
+    "メンバー": "成员",
+}
+
 
 def _parse_iso_datetime(value: str | None) -> datetime | None:
     if not value:
@@ -73,10 +83,17 @@ class SpaceOperationLogListView(APIView):
             :_KEYWORD_MAX_LEN
         ]
         if keyword:
-            queryset = queryset.filter(
-                Q(target_display__icontains=keyword)
-                | Q(detail__icontains=keyword)
-            )
+            matches = Q(target_display__icontains=keyword) | Q(detail__icontains=keyword)
+            role = _ROLE_ALIASES.get(keyword.casefold())
+            if role:
+                matches |= Q(
+                    category=SpaceOperationLog.CATEGORY_MEMBER_CHANGE,
+                    action="change_role",
+                ) & (
+                    Q(detail__startswith=f"{role} -> ")
+                    | Q(detail__endswith=f" -> {role}")
+                )
+            queryset = queryset.filter(matches)
 
         from_dt = _parse_iso_datetime(request.query_params.get("from"))
         to_dt = _parse_iso_datetime(request.query_params.get("to"))

@@ -212,12 +212,16 @@ class SpaceOperationLogSerializer(serializers.ModelSerializer):
         source="get_category_display", read_only=True
     )
     time = serializers.SerializerMethodField()
+    time_iso = serializers.DateTimeField(
+        source="gmt_create", format="iso-8601", read_only=True
+    )
 
     class Meta:
         model = SpaceOperationLog
         fields = [
             "id",
             "time",
+            "time_iso",
             "operator_name",
             "operator_uuid",
             "operator_avatar",
