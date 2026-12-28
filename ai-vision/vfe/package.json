@@ -15,7 +15,7 @@
     "test:i18n": "node --experimental-strip-types --test tests/i18n.test.ts",
     "test:model-connections": "node --experimental-strip-types --test tests/modelProviders.test.ts tests/modelConnectionApi.test.ts tests/modelConnectionFormDom.test.ts tests/modelConnectionsPresentation.test.ts",
     "test:telemetry-import": "node --experimental-strip-types --test tests/telemetryImportApi.test.ts tests/telemetryImportDom.test.ts tests/telemetryImportMapping.test.ts",
-    "test:settings-credentials": "node --experimental-strip-types --test tests/settingsCredentialsDom.test.ts",
+    "test:settings-credentials": "node --experimental-strip-types --test tests/settingsCredentialsDom.test.ts tests/operationLogsSearchDom.test.ts",
     "test:sandbox-connections": "node --experimental-strip-types --test tests/sandboxConnections.test.ts tests/sandboxConnectionsDom.test.ts tests/openShellInstallation.test.ts tests/openShellInstallationDom.test.ts tests/openShellBootstrapDom.test.ts",
     "test:model-connections-navigation": "node --experimental-strip-types --test tests/modelConnectionNavigationDom.test.ts",
     "test:model-pricing": "node --experimental-strip-types --test tests/modelPricing.test.ts tests/modelPricingCurrency.test.ts tests/reportedCostDom.test.ts",
