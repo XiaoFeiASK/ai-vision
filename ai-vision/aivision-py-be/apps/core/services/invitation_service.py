@@ -13,6 +13,7 @@ from apps.core.models import (
     Space,
     SpaceInvitation,
     SpaceMember,
+    SpaceOperationLog,
     User,
 )
 from apps.core.permissions.space import (
@@ -27,6 +28,7 @@ from .account_service import (
     activate_pending_account,
     create_local_account,
 )
+from .operation_log_service import log_operation
 
 
 class InvitationServiceError(Exception):
@@ -352,10 +354,22 @@ def accept_invitation(
                 "gmt_deleted": None,
             },
         )
+        # Isolate database errors caught by log_operation in a savepoint.
+        with transaction.atomic():
+            joined = log_operation(
+                space=invitation.space,
+                operator=invitation.invited_by,
+                category=SpaceOperationLog.CATEGORY_MEMBER_CHANGE,
+                action="member_join",
+                target_display=user.name,
+                detail=membership.get_role_display(),
+            )
         invitation.status = SpaceInvitation.STATUS_ACCEPTED
         invitation.pending_marker = None
         invitation.accepted_by = user
-        invitation.accepted_at = timezone.now()
+        invitation.accepted_at = (
+            joined.gmt_create if joined is not None else timezone.now()
+        )
         invitation.save(
             update_fields=[
                 "status",

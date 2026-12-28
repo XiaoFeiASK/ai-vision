@@ -233,6 +233,9 @@ export default function OperationLogs() {
 
   const getRoleLabel = (value: string) => {
     const roleKeys: Record<string, string> = {
+      Admin: "admin",
+      Developer: "developer",
+      Member: "member",
       管理员: "admin",
       开发者: "developer",
       成员: "member",
@@ -246,6 +249,13 @@ export default function OperationLogs() {
       return t("spaceSettings.operationLogs.details.renameSpace", {
         from: item.detail,
         to: item.target_display,
+      })
+    }
+
+    if (item.action === "member_join") {
+      return t("spaceSettings.operationLogs.details.memberJoin", {
+        inviter: item.operator_name || item.operator_uuid,
+        role: getRoleLabel(item.detail),
       })
     }
 
@@ -468,7 +478,8 @@ export default function OperationLogs() {
                       <TableCell
                         className={`px-4 text-sm break-words ${nameWhitespace}`}
                       >
-                        {item.action === "update_space"
+                        {item.action === "update_space" ||
+                        item.action === "member_join"
                           ? item.target_display || "-"
                           : getTargetLabel(item.target_display)}
                       </TableCell>

@@ -2629,6 +2629,7 @@
         "changeRole": "{{from}} -> {{to}}",
         "renameSpace": "スペース名を「{{from}}」から「{{to}}」に変更",
         "removeMember": "メンバーを削除",
+        "memberJoin": "{{inviter}} の招待で{{role}}としてスペースに参加",
         "memberLeave": "スペースから退出",
         "updateSpace": "スペース情報を更新",
         "copyKey": "キーをコピー",

@@ -2650,6 +2650,7 @@
         "changeRole": "{{from}} -> {{to}}",
         "renameSpace": "Renamed space from “{{from}}” to “{{to}}”",
         "removeMember": "Removed member",
+        "memberJoin": "Joined as {{role}} by invitation from {{inviter}}",
         "memberLeave": "Left the space",
         "updateSpace": "Updated space information",
         "copyKey": "Copied key",
